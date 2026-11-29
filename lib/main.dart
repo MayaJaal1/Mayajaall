@@ -1168,8 +1168,8 @@ class LegalPolicyDialog {
         'We do not sell, rent or trade creator data, viewing history or engagement records to advertisers. We may disclose information in response to valid legal requests.',
       ),
       (
-        'Optional in-app advertising',
-        'Where enabled, MayaJaal uses InMobi to deliver and measure ads. The SDK may process advertising identifiers, device and network information for advertising and fraud prevention. Non-targeted ads may be enabled where permitted for the app audience and region. Where consent is required, ads remain disabled until an appropriate choice is made. Manage or withdraw your choice in App Settings > Privacy preferences. Watching optional ads never creates cash or creator-view earnings. External sites may have their own advertising and privacy policies.',
+        'In-app advertising and privacy',
+        'MayaJaal is supported by advertising from Start.io and InMobi and clearly labelled Adsterra sponsored links, where enabled. Ad SDKs may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. Limited ads may be delivered automatically where permitted for the audience and region. Where permission is required, the relevant SDK remains disabled until an appropriate choice is made. Manage or withdraw your data choice in App Settings > Privacy preferences. Sponsored links open external advertiser sites with their own privacy policies; clicks are optional and never required for playback, downloads or creator earnings.',
       ),
       (
         '5. Content and sharing',
@@ -5432,27 +5432,6 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
       backgroundColor: AppThemes.kBg,
       drawer: const MoreDrawer(),
       onDrawerChanged: (open) { if (mounted) setState(() => _adsDrawerOpen = open); },
-      floatingActionButton:
-          const bool.fromEnvironment('MAYA_ADS_TRIAL') && _currentIndex == 0
-              ? FloatingActionButton.extended(
-                  heroTag: 'mayajaal_ads_test_lab_home',
-                  backgroundColor: AppThemes.kGreen,
-                  foregroundColor: Colors.black,
-                  icon: const Icon(Icons.science_outlined),
-                  label: const Text('Ads Test Lab'),
-                  onPressed: () async {
-                    try {
-                      await const MethodChannel('mayajaal/ads_trial')
-                          .invokeMethod<void>('open');
-                    } catch (e) {
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Ads test unavailable: $e')),
-                      );
-                    }
-                  },
-                )
-              : null,
       body: IndexedStack(
         index: _currentIndex,
         children: [
@@ -6519,6 +6498,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
+              MayaSponsoredLink(active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 14),
                 child: Text(
@@ -7452,28 +7432,6 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       },
                     ),
                   ),
-                  if (const bool.fromEnvironment('MAYA_ADS_TRIAL'))
-                    _snakeItem(
-                      context,
-                      icon: Icons.science_outlined,
-                      color: AppThemes.kNeonCyan,
-                      title: 'Ads Test Lab',
-                      subtitle: 'InMobi SDK · developer testing only',
-                      onTap: () async {
-                        Navigator.pop(context);
-                        try {
-                          await const MethodChannel('mayajaal/ads_trial')
-                              .invokeMethod<void>('open');
-                        } catch (e) {
-                          final ctx = navigatorKey.currentContext;
-                          if (ctx != null && ctx.mounted) {
-                            ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(content: Text('Ads test unavailable: $e')),
-                            );
-                          }
-                        }
-                      },
-                    ),
                   _staggered(
                     index: 19,
                     child: _snakeItem(
@@ -13270,30 +13228,23 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           attempt != _playbackAttempt ||
           ModalRoute.of(context)?.isCurrent != true)
         return;
-      if (MayaAds.test) {
-        pausedForAd = true;
-        await _directPlayer?.pause();
-        await _betterPlayerController?.pause();
-        if (MayaAds.canShow) await MayaAds.playScheduledVideo();
-      } else {
-        await MayaAds.videoTransition(
-          context,
-          placement: placement,
-          prepared: seconds == 10 ? _firstVideoPreload : null,
-          mayDisplay:
-              () =>
-                  mounted &&
-                  attempt == _playbackAttempt &&
-                  _playing &&
-                  !_hasError,
-          beforeDisplay: () async {
-            if (!mounted || attempt != _playbackAttempt || !_playing) return;
-            pausedForAd = true;
-            await _directPlayer?.pause();
-            await _betterPlayerController?.pause();
-          },
-        );
-      }
+      await MayaAds.videoTransition(
+        context,
+        placement: placement,
+        prepared: seconds == 10 ? _firstVideoPreload : null,
+        mayDisplay:
+            () =>
+                mounted &&
+                attempt == _playbackAttempt &&
+                _playing &&
+                !_hasError,
+        beforeDisplay: () async {
+          if (!mounted || attempt != _playbackAttempt || !_playing) return;
+          pausedForAd = true;
+          await _directPlayer?.pause();
+          await _betterPlayerController?.pause();
+        },
+      );
     } catch (e) {
       debugPrint('Maya video ad: $e');
     } finally {
@@ -13441,8 +13392,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               _adPlayMs < 10000 &&
               _firstVideoPreload == null &&
               MayaAds.canShow &&
-              (MayaAds.startEnabled || MayaAds.inmobiEnabled) &&
-              !MayaAds.test) {
+              (MayaAds.startEnabled || MayaAds.inmobiEnabled)) {
             _firstVideoPreload = MayaAds.preloadFirstVideo(context);
           }
           if (MayaAds.scheduledVideoAvailable) {
