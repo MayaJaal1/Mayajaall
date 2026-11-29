@@ -13376,6 +13376,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   StreamSubscription? _unlikeSub;
 
   bool _viewReported = false;
+  bool _viewReportInFlight = false;
+  int _viewReportAttempts = 0;
+  DateTime _nextViewReport = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _watchTimer;
   int _watchedSeconds = 0;
 
@@ -13581,57 +13584,65 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     } catch (_) {}
   }
 
-  Future<void> _reportViewToBackend() async {
-    if (_social || _channelVideo) return;
-    if (_viewReported) return;
-    _viewReported = true;
 
+  Future<void> _reportViewToBackend() async {
+    if (_social || _channelVideo || _viewReported || _viewReportInFlight ||
+        _viewReportAttempts >= 4) return;
+    if (DateTime.now().isBefore(_nextViewReport)) return;
+    _viewReportInFlight = true;
+    _viewReportAttempts++;
+    _nextViewReport = DateTime.now().add(const Duration(seconds: 15));
     try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return;
+      final authToken = await user.getIdToken();
+      if (authToken == null || authToken.isEmpty) return;
       final uri = Uri.parse(widget.sourcePageUrl);
       final token = uri.queryParameters['t'] ?? uri.queryParameters['s'] ?? '';
+      if (token.isEmpty) return;
       final deviceId = await DeviceIdHelper.get();
-
-      final url =
-          token.isNotEmpty
-              ? '$kBackendBaseUrl/api/view/${widget.videoId}?t=$token'
-              : '$kBackendBaseUrl/api/view/${widget.videoId}';
-
+      final path = '/api/view/${Uri.encodeComponent(widget.videoId)}';
+      final url = Uri.parse('$kBackendBaseUrl$path').replace(queryParameters: {'t': token});
       final body = jsonEncode({
         'playedSeconds': _watchedSeconds,
         'deviceId': deviceId,
         'token': token,
       });
-
       final headers = SecurityGuard.signedHeaders(
-        method: 'POST',
-        path: '/api/view/${widget.videoId}',
-        body: body,
-        deviceId: deviceId,
-        uid: MayaJaalAccount.cachedUid,
+        method: 'POST', path: path, body: body,
+        deviceId: deviceId, uid: user.uid,
       );
-
-      await http
-          .post(Uri.parse(url), headers: headers, body: body)
-          .timeout(const Duration(seconds: 10));
-      debugPrint('✅ Qualified 10s View Reported to Server');
-    } catch (e) {
-      debugPrint('View report error: $e');
+      headers['Authorization'] = 'Bearer $authToken';
+      final response = await http.post(url, headers: headers, body: body)
+          .timeout(const Duration(seconds: 25));
+      if (response.statusCode == 200) {
+        final result = jsonDecode(response.body);
+        if (result is Map && result['success'] == true &&
+            result['counted'] is bool) {
+          _viewReported = true;
+          debugPrint(result['counted'] == true
+              ? 'Qualified view counted' : 'View already counted or unavailable');
+        }
+      }
+    } catch (_) {
+      debugPrint('View report not confirmed; retry scheduled');
+    } finally {
+      _viewReportInFlight = false;
     }
   }
 
   void _startWatchTracking() {
     _watchTimer?.cancel();
     _watchTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted) return;
-      final playing =
-          _directPlayer?.value.isPlaying ??
-          _betterPlayerController?.isPlaying() ??
-          false;
-      if (playing && _watchedSeconds < 10) {
-        _watchedSeconds++;
-        if (_watchedSeconds == 10 && !_viewReported) {
-          _reportViewToBackend();
-        }
+      if (!mounted || _social || _channelVideo) return;
+      final playing = _directPlayer?.value.isPlaying ??
+          _betterPlayerController?.isPlaying() ?? false;
+      if (!playing) return;
+      if (_watchedSeconds < 10) _watchedSeconds++;
+      if (_watchedSeconds >= 10 && !_viewReported &&
+          !_viewReportInFlight && _viewReportAttempts < 4 &&
+          !DateTime.now().isBefore(_nextViewReport)) {
+        _reportViewToBackend();
       }
     });
   }
