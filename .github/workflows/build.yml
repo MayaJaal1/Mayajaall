@@ -423,6 +423,7 @@ jobs:
         import com.startapp.sdk.adsbase.adlisteners.AdDisplayListener;
         import com.startapp.sdk.ads.banner.Banner;
         import com.startapp.sdk.ads.banner.Mrec;
+        import com.startapp.sdk.ads.banner.Cover;
         import com.startapp.sdk.ads.banner.BannerListener;
         import com.startapp.sdk.ads.nativead.StartAppNativeAd;
         import com.startapp.sdk.ads.nativead.NativeAdPreferences;
@@ -503,6 +504,7 @@ jobs:
                             if(allowed) preloadPrimary(); result.success(null); break;
                         case "showInterstitial": showPrimary(); result.success(null); break;
                         case "reward": rewardPrimary(result); break;
+                        case "offerwall": showOfferwall(result); break;
                         case "prepareTransitionVideo": prepareTransitionVideo(result); break;
                         case "showTransitionVideo": showTransitionVideo(result); break;
                         default: result.notImplemented();
@@ -727,8 +729,37 @@ jobs:
                 }
                 showInterstitial();
             }
+            private void showOfferwall(MethodChannel.Result result){
+                if(!canTransition() || !startAllowed || !startReady || transitionLoad!=null || transitionShow!=null){result.success("unavailable");return;}
+                if(System.currentTimeMillis()-lastTransitionRequest<30000){result.success("cooldown");return;}
+                lastTransitionRequest=System.currentTimeMillis();
+                final StartAppAd ad=new StartAppAd(activity);
+                transitionVideo=ad;transitionBackup=null;transitionLoadedAt=0;transitionShow=result;startShowing=true;
+                final boolean[] showing={false};
+                try {
+                    ad.loadAd(StartAppAd.AdMode.OFFERWALL,new AdEventListener(){
+                        public void onReceiveAd(Ad a){ui.post(()->{
+                            if(transitionShow!=result || transitionVideo!=ad)return;
+                            if(!allowed || !startAllowed || !visible() || !activity.hasWindowFocus()){finishTransitionShow("unavailable");return;}
+                            try {
+                                showing[0]=true;
+                                boolean ok=ad.showAd(new AdDisplayListener(){
+                                    public void adDisplayed(Ad a){ui.post(()->{if(transitionShow==result)lastInterstitial=System.currentTimeMillis();});}
+                                    public void adHidden(Ad a){ui.post(()->{if(transitionShow==result)finishTransitionShow("closed");});}
+                                    public void adClicked(Ad a){}
+                                    public void adNotDisplayed(Ad a){ui.post(()->{if(transitionShow==result)finishTransitionShow("unavailable");});}
+                                });
+                                if(!ok)finishTransitionShow("unavailable");
+                                ui.postDelayed(()->{if(transitionShow==result){safe(ad::close);finishTransitionShow("timeout");}},120000);
+                            }catch(RuntimeException | LinkageError e){finishTransitionShow("unavailable");}
+                        });}
+                        public void onFailedToReceiveAd(Ad a){ui.post(()->{if(transitionShow==result){Log.i(TAG,"Offerwall: "+adError(a));finishTransitionShow("unavailable");}});}
+                    });
+                    ui.postDelayed(()->{if(transitionShow==result && !showing[0])finishTransitionShow("timeout");},15000);
+                }catch(RuntimeException | LinkageError e){finishTransitionShow("unavailable");}
+            }
             private void rewardPrimary(MethodChannel.Result result){
-                if(!allowed || !visible() || startShowing || showingInterstitial || showingReward || pendingReward!=null){result.success(false);return;}
+                if(!allowed || !visible() || !videoFrequencyOk() || transitionLoad!=null || transitionShow!=null || startShowing || showingInterstitial || showingReward || pendingReward!=null){result.success(false);return;}
                 if(!startAllowed || !startReady){beginReward(result);return;}
                 pendingReward=result; final boolean[] completed={false}; final boolean[] displayed={false};
                 final boolean[] done={false};
@@ -744,12 +775,12 @@ jobs:
                             startShowing=true;
                             try{
                                 boolean ok=ad.showAd(new AdDisplayListener(){
-                                    public void adDisplayed(Ad x){ui.post(()->displayed[0]=true);}
+                                    public void adDisplayed(Ad x){ui.post(()->{displayed[0]=true;if(pendingReward==result)lastInterstitial=System.currentTimeMillis();});}
                                     public void adClicked(Ad x){}
                                     public void adNotDisplayed(Ad x){ui.post(fallback);}
                                     public void adHidden(Ad x){ui.post(()->{if(!done[0] && pendingReward==result){done[0]=true;startShowing=false;finishReward(completed[0] && allowed);}});}
                                 });
-                                if(!ok)fallback.run();else displayed[0]=true;
+                                if(!ok)fallback.run();else { displayed[0]=true; ui.postDelayed(()->{if(!done[0] && pendingReward==result){done[0]=true;safe(ad::close);finishReward(false);}},120000); }
                             }catch(RuntimeException | LinkageError err){fallback.run();}
                         });}
                     });
@@ -814,17 +845,19 @@ jobs:
                     @Override public PlatformView create(Context context,int id,Object args){
                         boolean nativeAd=args instanceof Map && Boolean.TRUE.equals(((Map<?,?>)args).get("native"));
                         boolean mrec=args instanceof Map && Boolean.TRUE.equals(((Map<?,?>)args).get("mrec"));
-                        Slot slot=new Slot(id,nativeAd,mrec);slots.add(slot);return slot;
+                        boolean cover=args instanceof Map && Boolean.TRUE.equals(((Map<?,?>)args).get("cover"));
+                        Slot slot=new Slot(id,nativeAd,mrec,cover);slots.add(slot);return slot;
                     }
                 };
             }
             private final class Slot implements PlatformView {
                 final FrameLayout root=new FrameLayout(activity);
                 final MethodChannel pipe;
-                final boolean nativeAd,mrec;
+                final boolean nativeAd,mrec,cover;
                 boolean disposed,started, triedStart, triedInMobi;
                 Banner startBanner;
                 Mrec startMrec;
+                Cover startCover;
                 StartAppNativeAd startNative;
                 NativeAdDetails startDetails;
                 boolean startFinished;
@@ -832,13 +865,13 @@ jobs:
                 InMobiBanner banner;
                 InMobiNative nativeUnit;
                 boolean inmobiLoaded;
-                Slot(int id,boolean isNative,boolean isMrec){
-                    nativeAd=isNative;mrec=isMrec;pipe=new MethodChannel(messenger,"mayajaal/ads/view/"+id);
+                Slot(int id,boolean isNative,boolean isMrec,boolean isCover){
+                    nativeAd=isNative;mrec=isMrec;cover=isCover;pipe=new MethodChannel(messenger,"mayajaal/ads/view/"+id);
                     pipe.setMethodCallHandler((call,result)->{
                         if(!"load".equals(call.method)){result.notImplemented();return;}
                         result.success(null);
                         if(disposed || started)return;started=true;
-                        boolean both=startAllowed && startReady && inmobiAllowed && !mrec;
+                        boolean both=startAllowed && startReady && inmobiAllowed && !mrec && !cover;
                         if(both && (slotNetworkSequence++ % 2 == 1)) loadBackup();
                         else if(startAllowed && startReady) loadStart();
                         else {
@@ -848,10 +881,10 @@ jobs:
                     });
                 }
                 int dp(int n){return Math.round(n*activity.getResources().getDisplayMetrics().density);}
-                void loaded(){if(!disposed)pipe.invokeMethod("loaded",startDetails!=null || startBanner!=null || startMrec!=null ? "Start.io" : "InMobi");}
+                void loaded(){if(!disposed)pipe.invokeMethod("loaded",startDetails!=null || startBanner!=null || startMrec!=null || startCover!=null ? "Start.io" : "InMobi");}
                 void status(String message){if(!disposed){Log.i(TAG,message);pipe.invokeMethod("status",message);}}
                 void loadBackup(){
-                    if(mrec){fail("No approved backup MREC placement");return;}
+                    if(mrec || cover){fail("No approved backup rectangle placement");return;}
                     if(triedInMobi || !inmobiAllowed){fail("InMobi not enabled or already attempted");return;}
                     triedInMobi=true;
                     status((primaryFailure.isEmpty()?"":primaryFailure+"; ")+"InMobi: initializing / requesting ad");
@@ -870,7 +903,7 @@ jobs:
                 }
                 void loadStart(){
                     triedStart=true;startFinished=false;
-                    status("Start.io: requesting "+(nativeAd?"native":mrec?"MREC":"banner")+" ad");
+                    status("Start.io: requesting "+(nativeAd?"native":mrec?"MREC":cover?"Cover":"banner")+" ad");
                     try{
                         if(nativeAd){
                             final StartAppNativeAd ad=new StartAppNativeAd(activity);startNative=ad;
@@ -889,6 +922,15 @@ jobs:
                                 });}
                                 public void onFailedToReceiveAd(Ad a){ui.post(()->startFailed("Native no fill"));}
                             });
+                        }else if(cover){
+                            startCover=new Cover(activity);
+                            startCover.setBannerListener(new BannerListener(){
+                                public void onReceiveAd(View v){ui.post(()->{if(!disposed && startCover==v && !startFinished){startFinished=true;loaded();}});}
+                                public void onFailedToReceiveAd(View v){ui.post(()->{if(startCover==v)startFailed("Cover no fill");});}
+                                public void onImpression(View v){}
+                                public void onClick(View v){}
+                            });
+                            root.addView(startCover,new FrameLayout.LayoutParams(dp(300),dp(157),Gravity.CENTER));
                         }else if(mrec){
                             startMrec=new Mrec(activity);
                             startMrec.setBannerListener(new BannerListener(){
@@ -912,7 +954,7 @@ jobs:
                 }
                 void stopStart(){
                     Banner old=startBanner;startBanner=null;startNative=null;startDetails=null;
-                    if(old!=null)safe(old::hideBanner); Mrec rect=startMrec;startMrec=null;if(rect!=null)safe(rect::hideBanner);root.removeAllViews();
+                    if(old!=null)safe(old::hideBanner); Mrec rect=startMrec;startMrec=null;if(rect!=null)safe(rect::hideBanner); Cover wide=startCover;startCover=null;if(wide!=null)safe(wide::hideBanner);root.removeAllViews();
                 }
                 void fail(String why){if(disposed)return;String report=(primaryFailure.isEmpty()?"":primaryFailure+"; ")+why;Log.i(TAG,report);stop();pipe.invokeMethod("failed",report);}
                 void loadBanner(){
