@@ -1825,20 +1825,27 @@ class SecurityGuard {
     };
   }
 
-  static Future<bool> validateSession() async {
+  static Future<bool> validateSession({bool refreshProfile = false}) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return false;
     if (!isGmailOnly(user.email)) return false;
     if (!isEmailVerified(user)) return false;
     if (!isGoogleProvider(user)) return false;
     try {
-      await user.reload();
+      // Android Firebase persists credentials. Avoid a remote reload for every
+      // video action; refresh the profile at the central authentication gate.
+      if (refreshProfile) await user.reload().timeout(const Duration(seconds: 12));
       final fresh = FirebaseAuth.instance.currentUser;
-      if (fresh == null) return false;
-      final token = await fresh.getIdToken(false);
+      if (fresh == null || fresh.uid != user.uid || !isGoogleProvider(fresh) ||
+          !isGmailOnly(fresh.email) || !isEmailVerified(fresh)) return false;
+      final token = await fresh.getIdToken(false).timeout(const Duration(seconds: 12));
       if (token == null || token.isEmpty) return false;
       return true;
+    } on FirebaseAuthException catch (e) {
+      debugPrint('MayaAuth: reload/token error ${e.code}');
+      return false;
     } catch (_) {
+      debugPrint('MayaAuth: session verification network/other error');
       return false;
     }
   }
@@ -1857,11 +1864,12 @@ class SecurityGuard {
       debugPrint('⚠️ Rooted device detected (logged, not blocked)');
     }
 
-    await validateAndBindDevice(user.uid, user.email ?? '');
-
-    final sessOk = await validateSession();
+    final sessOk = await validateSession(refreshProfile: true);
     if (!sessOk) return 'Session could not be verified. Check internet and retry. If the session has expired, sign in again.';
-
+    // Device binding is best-effort in the existing implementation. Do not
+    // hold a valid restored session hostage to an RTDB network timeout.
+    unawaited(validateAndBindDevice(user.uid, user.email ?? '').timeout(
+      const Duration(seconds: 15), onTimeout: () => {'ok': true, 'warning': 'binding_timeout'}));
     return null;
   }
 }
@@ -4089,9 +4097,27 @@ class _MyAppState extends State<MyApp> {
   Uri? _initialLink;
   bool _linkReady = false;
   String? _pendingVideoTargetUrl;
+  String? _authorizedUid;
+  String? _lastOpenedLink;
+  DateTime? _lastOpenedAt;
 
-  String? get pendingUrl => _pendingVideoTargetUrl;
-  void clearPending() => _pendingVideoTargetUrl = null;
+  void setAuthorizedUid(String? uid) {
+    _authorizedUid = uid;
+  }
+
+  void _flushPendingLink() {
+    final target = _pendingVideoTargetUrl;
+    final nav = navigatorKey.currentState;
+    if (!mounted || target == null || nav == null || _authorizedUid == null ||
+        FirebaseAuth.instance.currentUser?.uid != _authorizedUid) return;
+    _pendingVideoTargetUrl = null;
+    final now = DateTime.now();
+    if (_lastOpenedLink == target && _lastOpenedAt != null &&
+        now.difference(_lastOpenedAt!) < const Duration(seconds: 2)) return;
+    _lastOpenedLink = target;
+    _lastOpenedAt = now;
+    nav.push(MaterialPageRoute(builder: (_) => _mayaLinkScreen(target)));
+  }
 
   @override
   void initState() {
@@ -4103,7 +4129,7 @@ class _MyAppState extends State<MyApp> {
   Future<void> _initDeepLinks() async {
     _appLinks = AppLinks();
     try {
-      final initial = await _appLinks.getInitialLink();
+      final initial = await _appLinks.getInitialLink().timeout(const Duration(seconds: 5));
       if (initial != null) {
         _initialLink = initial;
         final url = _buildUrlFromLink(initial);
@@ -4149,34 +4175,10 @@ class _MyAppState extends State<MyApp> {
   void _handleDeepLink(Uri uri) {
     final target = _buildUrlFromLink(uri);
     if (target.isEmpty) return;
-
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) {
-      _pendingVideoTargetUrl = target;
-      navigatorKey.currentState?.push(
-        MaterialPageRoute(
-          builder:
-              (_) => LoginScreen(
-                onLoginSuccess: () {
-                  final pending = _pendingVideoTargetUrl;
-                  _pendingVideoTargetUrl = null;
-                  if (pending != null && pending.isNotEmpty) {
-                    navigatorKey.currentState?.pushReplacement(
-                      MaterialPageRoute(
-                        builder: (_) => _mayaLinkScreen(pending),
-                      ),
-                    );
-                  }
-                },
-              ),
-        ),
-      );
-      return;
-    }
-
-    navigatorKey.currentState?.push(
-      MaterialPageRoute(builder: (_) => _mayaLinkScreen(target)),
-    );
+    // A deep link must never open a second login route before Firebase restores.
+    _pendingVideoTargetUrl = target;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _flushPendingLink());
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
@@ -4305,7 +4307,6 @@ class _AuthGateState extends State<AuthGate> {
   String? _blockingError;
   int _generation = 0;
   bool _notificationRequestStarted = false;
-  bool _initialHandled = false;
   Timer? _restoreTimeout;
 
   Future<void> _requestNotificationPermission(String uid) async {
@@ -4353,12 +4354,17 @@ class _AuthGateState extends State<AuthGate> {
       (user) {
         _receivedAuth = true;
         _restoreTimeout?.cancel();
-        unawaited(_validate(user));
+        debugPrint('MayaAuth: auth event ${user == null ? "signed out" : "signed in"}');
+        // The native auth stream delivers restored state after startup.
+        // Never replace a current native user with a stale initial null event.
+        unawaited(_validate(user ?? FirebaseAuth.instance.currentUser));
       },
       onError: (Object error) {
         if (!mounted) return;
         _generation++;
+        _MyAppState.instance?.setAuthorizedUid(null);
         _restoreTimeout?.cancel();
+        debugPrint('MayaAuth: auth stream error');
         setState(() {
           _checking = false;
           _blockingError = 'Authentication service unavailable. Please retry.';
@@ -4370,6 +4376,7 @@ class _AuthGateState extends State<AuthGate> {
   Future<void> _validate(User? user) async {
     if (!mounted) return;
     final generation = ++_generation;
+    _MyAppState.instance?.setAuthorizedUid(null);
     setState(() {
       _user = user;
       _checking = user != null;
@@ -4382,6 +4389,11 @@ class _AuthGateState extends State<AuthGate> {
       MayaJaalAccount.cachedPhoto = null;
       MayaJaalAccount.cachedApiKey = null;
       _notificationRequestStarted = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && generation == _generation && FirebaseAuth.instance.currentUser == null) {
+          navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        }
+      });
       return;
     }
     String? error;
@@ -4396,17 +4408,26 @@ class _AuthGateState extends State<AuthGate> {
     if (error != null) {
       // Do not sign out or clear Firebase credentials on a network failure.
       // Protected screens stay blocked until validation succeeds.
+      debugPrint('MayaAuth: session verification blocked');
       setState(() { _blockingError = error; _checking = false; });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && generation == _generation && _blockingError != null) {
+          navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        }
+      });
       return;
     }
     MayaJaalAccount.cachedUid = user.uid;
     MayaJaalAccount.cachedEmail = user.email;
     MayaJaalAccount.cachedName = user.displayName;
     MayaJaalAccount.cachedPhoto = user.photoURL;
+    _MyAppState.instance?.setAuthorizedUid(user.uid);
+    debugPrint('MayaAuth: session verified');
     setState(() { _checking = false; });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || generation != _generation ||
           FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+      _MyAppState.instance?._flushPendingLink();
       unawaited(_requestNotificationPermission(user.uid));
       await MayaJaalAccount.syncUserToRTDB(user);
       if (!mounted || generation != _generation ||
@@ -4437,17 +4458,6 @@ class _AuthGateState extends State<AuthGate> {
       });
     }
     if (_user == null) return const LoginScreen();
-    final pending = _MyAppState.instance?.pendingUrl;
-    if (!_initialHandled && pending != null && pending.isNotEmpty) {
-      _initialHandled = true;
-      _MyAppState.instance?.clearPending();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_checking && _blockingError == null &&
-            FirebaseAuth.instance.currentUser?.uid == _user?.uid) {
-          navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => _mayaLinkScreen(pending)));
-        }
-      });
-    }
     return const MainNavigationHolder();
   }
 }
@@ -4616,6 +4626,7 @@ class _LoginScreenState extends State<LoginScreen>
     });
     try {
       final result = await MayaJaalAccount.signInWithGoogle();
+      if (!mounted) return;
       if (result == null) {
         setState(() => _loading = false);
         return;
@@ -4624,9 +4635,9 @@ class _LoginScreenState extends State<LoginScreen>
       if (!mounted) return;
       widget.onLoginSuccess?.call();
     } on FirebaseAuthException catch (e) {
-      setState(() => _error = '❌ ${e.message ?? _fbError(e.code)}');
+      if (mounted) setState(() => _error = '❌ ${e.message ?? _fbError(e.code)}');
     } catch (e) {
-      setState(() => _error = '❌ $e');
+      if (mounted) setState(() => _error = '❌ $e');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -5208,6 +5219,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
   @override
   void initState() {
     super.initState();
+    unawaited(MayaAds.load());
     _shareChannel.setMethodCallHandler((call) async {
       if (call.method == 'shareAvailable') await _openSharedLink();
     });
@@ -6284,7 +6296,7 @@ class _HomeScreenState extends State<HomeScreen>
               ),
 
               // A separate sponsored slot below the stream URL input.
-              MayaAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
+              MayaCombinedAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
               const SizedBox(height: 10),
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -6797,10 +6809,7 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
       builder: (_) => const MayaDeleteAccountDialog(),
     );
     if (deleted != true) return;
-    navigatorKey.currentState?.pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
-      (route) => false,
-    );
+    navigatorKey.currentState?.popUntil((route) => route.isFirst);
   }
 
   Widget _staggered({required int index, required Widget child}) {
@@ -7739,10 +7748,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             ),
           ),
         );
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const LoginScreen()),
-        );
+        // AuthGate owns the login screen; do not create an independent route.
+        Navigator.of(context).popUntil((route) => route.isFirst);
       });
       return;
     }
@@ -8497,7 +8504,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   ),
                   const SizedBox(height: 12),
 
-                  const MayaAdSlot(key: ValueKey('waiting_above_play')),
+                  const MayaCombinedAdSlot(key: ValueKey('waiting_above_play')),
                   const SizedBox(height: 16),
                   if (_isReadyToPlay && !_isResolving && _resolveError.isEmpty)
                     _buildRedSnakePlayButton()
@@ -8523,7 +8530,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                     ),
 
                   const SizedBox(height: 16),
-                  const MayaAdSlot(key: ValueKey('waiting_below_play')),
+                  const MayaCombinedAdSlot(key: ValueKey('waiting_below_play')),
                   const SizedBox(height: 14),
 
                   Container(
@@ -10884,7 +10891,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
                         Padding(
                           key: ValueKey('channel_ad_${entry.value['id']}'),
                           padding: const EdgeInsets.symmetric(vertical: 12),
-                          child: MayaAdSlot(
+                          child: MayaCombinedAdSlot(
                             placement: 'channel feed ${(entry.key + 1)}',
                             nativeAd: (entry.key + 1) % 9 != 6 && (entry.key + 1) % 9 != 0,
                             mrec: (entry.key + 1) % 9 == 0,
@@ -10899,7 +10906,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
                         ),
                       ),
                     if (_channel['visibility'] == 'public' && _search.text.isEmpty && _posts.length >= 4)
-                      const Padding(padding: EdgeInsets.only(top: 18), child: MayaAdSlot(key: ValueKey('channel_footer_banner'))),
+                      const Padding(padding: EdgeInsets.only(top: 18), child: MayaCombinedAdSlot(key: ValueKey('channel_footer_banner'))),
                   ],
                 ),
               ),
@@ -13066,9 +13073,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   int? _lastAdPosition;
   bool _adBreakRunning = false;
   Future<String?>? _firstVideoPreload;
+  int? _pendingAdBreak;
+  int _pendingAdDeadlineMs = 0;
 
   Future<void> _runScheduledAd(int seconds) async {
     final placement = 'playback ${seconds}s';
+    MayaAds.recordVideo('$placement: scheduled break reached');
     if (_adBreakRunning || !mounted || !_playing || !MayaAds.canShow || !MayaAds.scheduledVideoAvailable) {
       MayaAds.recordVideo('$placement: skipped (${!MayaAds.canShow ? 'ads not ready or permitted' : 'player not available'})');
       return;
@@ -13196,12 +13206,25 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         final advance = previous == null ? 0 : position - previous;
         if (active && elapsed > 0 && elapsed <= 1200 && advance > 0 && advance <= elapsed * 3 + 350) {
           _adPlayMs += elapsed;
-          if (_adPlayMs >= 2000 && _adPlayMs < 10000 && _firstVideoPreload == null && MayaAds.canShow && MayaAds.startEnabled && !MayaAds.test) {
+          if (_adPlayMs >= 2000 && _adPlayMs < 10000 && _firstVideoPreload == null && MayaAds.canShow && (MayaAds.startEnabled || MayaAds.inmobiEnabled) && !MayaAds.test) {
             _firstVideoPreload = MayaAds.preloadFirstVideo(context);
           }
           if (MayaAds.scheduledVideoAvailable) {
             final due = _adSchedule.add(elapsed);
-            if (due != null) unawaited(_runScheduledAd(due));
+            if (due != null) {
+              _pendingAdBreak = due;
+              _pendingAdDeadlineMs = _adPlayMs + 15000;
+            }
+            final pending = _pendingAdBreak;
+            if (pending != null) {
+              if (MayaAds.canShow) {
+                _pendingAdBreak = null;
+                unawaited(_runScheduledAd(pending));
+              } else if (_adPlayMs >= _pendingAdDeadlineMs) {
+                _pendingAdBreak = null;
+                MayaAds.recordVideo('playback ${pending}s: ${MayaAds.eligibilityStatus}');
+              }
+            }
           } else if (MayaAds.canShow && _adPlayMs >= 45000 && !_adPreloadRequested) {
             _adPreloadRequested = true;
             unawaited(MayaAds.prepareInterstitial());
@@ -14927,7 +14950,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             child: ListView(
               padding: EdgeInsets.symmetric(horizontal: ((MediaQuery.of(context).size.width - 320) / 2).clamp(0.0, 16.0).toDouble(), vertical: 16),
               children: [
-                const MayaAdSlot(key: ValueKey('player_banner')),
+                const MayaCombinedAdSlot(key: ValueKey('player_banner')),
                 Text(
                   widget.title,
                   style: const TextStyle(
@@ -15043,6 +15066,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ],
                 ),
+                const MayaSponsoredLink(),
                 const SizedBox(height: 10),
                 if (!_channelVideo)
                   InkWell(
