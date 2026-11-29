@@ -2344,55 +2344,45 @@ class MayaJaalAccount {
   }
 
   static Future<Map<String, dynamic>> getDashboard() async {
-    if (cachedUid == null) return {};
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || cachedUid != user.uid) return {};
     try {
-      final apiKey = cachedApiKey ?? await loadApiKey();
-
-      final url = Uri.parse(
-        '$kBackendBaseUrl/api/user-stats?key=$apiKey&uid=$cachedUid',
-      );
-      final response = await http.get(url).timeout(const Duration(seconds: 4));
-
-      if (response.statusCode == 200) {
-        final json = jsonDecode(response.body);
-        if (json['success'] == true && json['data'] != null) {
-          final d = Map<String, dynamic>.from(json['data']);
-          return {
-            'totalViews': (d['totalViews'] ?? d['views'] ?? 0) as int,
-            'todayViews': (d['todayViews'] ?? 0) as int,
-            'totalLinks': (d['totalLinks'] ?? d['links'] ?? 0) as int,
-          };
-        }
+      final token = await user.getIdToken();
+      if (token == null || token.isEmpty) return {};
+      final response = await http.get(
+        Uri.parse('$kBackendBaseUrl/api/account-stats'),
+        headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'},
+      ).timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) return {};
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map || decoded['success'] != true) return {};
+      final raw = decoded['data'];
+      final d = raw is Map ? raw : decoded;
+      if (d['uid'] != user.uid || FirebaseAuth.instance.currentUser?.uid != user.uid) return {};
+      int count(dynamic value) {
+        final n = num.tryParse('$value');
+        return n != null && n.isFinite && n >= 0 ? n.toInt() : 0;
       }
-    } catch (e) {
-      debugPrint('Web Server API stats fetch fallback: $e');
-    }
-
-    try {
-      final snap =
-          await _rtdb
-              .child('links')
-              .orderByChild('ownerUid')
-              .equalTo(cachedUid!)
-              .once();
-      int calculatedViews = 0;
-      int calculatedLinks = 0;
-      if (snap.snapshot.value != null && snap.snapshot.value is Map) {
-        final map = Map<String, dynamic>.from(snap.snapshot.value as Map);
-        calculatedLinks = map.length;
-        for (final v in map.values) {
-          if (v is Map && v['views'] is num) {
-            calculatedViews += (v['views'] as num).toInt();
-          }
-        }
+      double money(dynamic value) {
+        final n = double.tryParse('$value');
+        return n != null && n.isFinite && n >= 0 ? n : 0.0;
       }
       return {
-        'totalViews': calculatedViews,
-        'todayViews': 0,
-        'totalLinks': calculatedLinks,
+        'totalViews': count(d['totalViews'] ?? d['views']),
+        'todayViews': count(d['todayViews']),
+        'totalLinks': count(d['totalLinks'] ?? d['links']),
+        'todayLinks': count(d['todayLinks']),
+        'totalAppLogins': count(d['totalAppLogins'] ?? d['totalShares']),
+        'todayAppLogins': count(d['todayAppLogins'] ?? d['todayShares']),
+        'totalEarnings': money(d['totalEarnings'] ?? d['earnings']),
+        'todayEarnings': money(d['todayEarnings']),
+        'totalViewEarnings': money(d['totalViewEarnings']),
+        'todayViewEarnings': money(d['todayViewEarnings']),
+        'statsVerified': true,
       };
     } catch (_) {
-      return {'totalViews': 0, 'todayViews': 0, 'totalLinks': 0};
+      debugPrint('Account stats sync unavailable');
+      return {};
     }
   }
 
@@ -16187,6 +16177,15 @@ class _StatsScreenState extends State<StatsScreen>
       }
 
       final dash = await MayaJaalAccount.getDashboard();
+      if (dash.isEmpty) {
+        if (mounted) {
+          setState(() => _loading = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Account stats unavailable. Pull to refresh.')),
+          );
+        }
+        return;
+      }
       final links = await MayaJaalAccount.getUserLinks(limit: 50);
 
       final totalViews = (dash['totalViews'] ?? 0) as int;
@@ -16283,6 +16282,12 @@ class _StatsScreenState extends State<StatsScreen>
     final totalViews = (_dashboard['totalViews'] ?? 0) as int;
     final todayViews = (_dashboard['todayViews'] ?? 0) as int;
     final totalLinks = (_dashboard['totalLinks'] ?? 0) as int;
+    final todayLinks = (_dashboard['todayLinks'] ?? 0) as int;
+    final totalAppLogins = (_dashboard['totalAppLogins'] ?? 0) as int;
+    final todayAppLogins = (_dashboard['todayAppLogins'] ?? 0) as int;
+    final totalEarnings = (_dashboard['totalEarnings'] as num?)?.toDouble() ?? 0.0;
+    final todayEarnings = (_dashboard['todayEarnings'] as num?)?.toDouble() ?? 0.0;
+    String usd(double n) => n.toStringAsFixed(n > 0 && n < 1 ? 4 : 2);
     final rank = CyberRank.get(totalViews);
     final nextRank = CyberRank.next(totalViews);
     final rankColor = rank['color'] as Color;
@@ -16449,6 +16454,23 @@ class _StatsScreenState extends State<StatsScreen>
                       Expanded(child: _statChip('🔗 Links', '$totalLinks')),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: _statChip('Today links', '$todayLinks')),
+                    const SizedBox(width: 6),
+                    Expanded(child: _statChip('App logins', '$totalAppLogins')),
+                    const SizedBox(width: 6),
+                    Expanded(child: _statChip('Today logins', '$todayAppLogins')),
+                  ]),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: _statChip('Est. earnings', r'$' + usd(totalEarnings))),
+                    const SizedBox(width: 6),
+                    Expanded(child: _statChip('Today earnings', r'$' + usd(todayEarnings))),
+                  ]),
+                  const SizedBox(height: 6),
+                  const Text('Estimated earnings; legacy app-login counts require attribution verification.',
+                    style: TextStyle(color: Colors.white38, fontSize: 11)),
                 ],
               ),
             ),
