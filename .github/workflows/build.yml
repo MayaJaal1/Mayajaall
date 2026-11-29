@@ -1333,7 +1333,9 @@ jobs:
       shell: bash
       run: |
         cat > android/gradle.properties <<'EOF'
-        org.gradle.jvmargs=-Xmx2048M
+        org.gradle.jvmargs=-Xmx4096M -XX:MaxMetaspaceSize=1024m
+        org.gradle.workers.max=2
+        org.gradle.parallel=false
         android.useAndroidX=true
         android.enableJetifier=true
         android.enableR8.fullMode=false
