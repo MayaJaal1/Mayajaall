@@ -3,14 +3,10 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 /// Ads never gate playback, downloads, login, live rooms or creator earnings.
 class MayaAds {
   static const enabled = bool.fromEnvironment('MAYA_ADS_ENABLED');
-  static const adsterraEnabled = bool.fromEnvironment('MAYA_ADSTERRA_ENABLED');
-  static const _smartLink = 'https://asiafilm.org/4/f7bd6c5886121d8756d230b5c2575d36';
-  static bool get smartLinkAllowed => available && _loaded && adsterraEnabled && consent != false && !breakActive;
   static const test = false; // Production only; retained for source compatibility.
   // Enable only after verifying non-targeted delivery, audience and regional privacy requirements.
   static const contextualApproved = bool.fromEnvironment('MAYA_ADS_CONTEXTUAL_APPROVED');
@@ -27,7 +23,7 @@ class MayaAds {
   static int retryGeneration = 0;
   static DateTime? _lastManualRetry;
   static bool get breakActive => adFreeUntil?.isAfter(DateTime.now()) ?? false;
-  static String get networkNames => [if (_startPermitted) 'Start.io', if (_inmobiPermitted) 'InMobi', if (smartLinkAllowed) 'Adsterra SmartLink'].join(' → ');
+  static String get networkNames => [if (_startPermitted) 'Start.io', if (_inmobiPermitted) 'InMobi'].join(' → ');
   static bool? consent;
   static DateTime? adFreeUntil;
   static Timer? _expiry;
@@ -61,12 +57,12 @@ class MayaAds {
   static bool get available => enabled && Platform.isAndroid;
   static bool get _startPermitted => startEnabled && (consent == true || (startContextualApproved && consent == null));
   static bool get _inmobiPermitted => inmobiEnabled && (consent == true || (contextualApproved && consent == null));
-  static bool get permitted => available && (_startPermitted || _inmobiPermitted || smartLinkAllowed);
+  static bool get permitted => available && (_startPermitted || _inmobiPermitted);
   static bool get canShow => available && (_startPermitted || _inmobiPermitted) && sdkReady && !breakActive;
   static String get eligibilityStatus {
     if (!Platform.isAndroid) return 'Android ad SDK only';
     if (!enabled) return 'Ads disabled in this APK (build flag)';
-    if (!startEnabled && !inmobiEnabled && !adsterraEnabled) return 'No ad network enabled in this APK';
+    if (!startEnabled && !inmobiEnabled) return 'No ad network enabled in this APK';
     if (consent == false) return 'Ads disabled by saved privacy choice';
     if (!permitted) return 'No permitted ad network for the current privacy choice';
     if (breakActive) return 'Existing ad-free reward active until ${adFreeUntil!.toLocal()}';
@@ -280,8 +276,8 @@ class _AdsSettingsState extends State<_AdsSettings> {
       const SizedBox(height: 16),
       const Text('Advertising and data privacy', style: TextStyle(fontSize: 22, color: Colors.white, fontWeight: FontWeight.w700)),
       const SizedBox(height: 12),
-      const Text('MayaJaal is supported by ads. Limited advertising is automatic where permitted. Start.io and InMobi may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. You can choose whether to allow optional ad data processing. If you decline, SDKs that require your permission will not be used. Core features remain available. Sponsored links are optional and open external advertiser sites.', style: TextStyle(color: Colors.white70, height: 1.5)),
-      if (MayaAds.available && (MayaAds.startEnabled || MayaAds.inmobiEnabled || MayaAds.adsterraEnabled)) ...[
+      const Text('MayaJaal is supported by ads. Limited advertising is automatic where permitted. Start.io and InMobi may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. You can choose whether to allow optional ad data processing. If you decline, SDKs that require your permission will not be used. Core features remain available.', style: TextStyle(color: Colors.white70, height: 1.5)),
+      if (MayaAds.available && (MayaAds.startEnabled || MayaAds.inmobiEnabled)) ...[
         const SizedBox(height: 24),
         Text(MayaAds.consent == true ? 'Data choice: permission granted' : MayaAds.consent == false ? 'Data choice: permission declined' : 'Data choice: not set', style: const TextStyle(color: Colors.white70)),
         const SizedBox(height: 12),
@@ -439,49 +435,4 @@ class MayaVideoAdSchedule {
     }
     return due;
   }
-}
-
-/// Separate, clearly labelled optional advertiser link; never auto-opened.
-class MayaSponsoredLink extends StatefulWidget {
-  final bool active;
-  const MayaSponsoredLink({super.key, this.active = true});
-  @override State<MayaSponsoredLink> createState() => _MayaSponsoredLinkState();
-}
-
-class _MayaSponsoredLinkState extends State<MayaSponsoredLink> {
-  @override void initState() { super.initState(); unawaited(MayaAds.load()); }
-  @override Widget build(BuildContext context) => ValueListenableBuilder<int>(
-    valueListenable: MayaAds.changes,
-    builder: (context, _, __) {
-      if (!widget.active || !MayaAds.smartLinkAllowed || ModalRoute.of(context)?.isCurrent != true) return const SizedBox.shrink();
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        child: OutlinedButton.icon(
-          icon: const Icon(Icons.open_in_new, size: 16),
-          label: const Text('Sponsored · Visit advertiser'),
-          onPressed: () async {
-            if (!MayaAds.smartLinkAllowed || ModalRoute.of(context)?.isCurrent != true || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-            try {
-              final opened = await launchUrl(Uri.parse(MayaAds._smartLink), mode: LaunchMode.externalApplication);
-              debugPrint('MayaAds Adsterra external link launch: $opened');
-              if (!opened && context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Sponsored link unavailable')));
-            } catch (_) {
-              if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Sponsored link unavailable')));
-            }
-          },
-        ),
-      );
-    },
-  );
-}
-
-/// Retains the original SDK slot and adds one independently labelled link.
-class MayaCombinedAdSlot extends StatelessWidget {
-  final bool nativeAd, mrec, active;
-  final String? placement;
-  const MayaCombinedAdSlot({super.key, this.nativeAd = false, this.mrec = false, this.active = true, this.placement});
-  @override Widget build(BuildContext context) => Column(mainAxisSize: MainAxisSize.min, children: [
-    MayaAdSlot(key: key, nativeAd: nativeAd, mrec: mrec, active: active, placement: placement),
-    MayaSponsoredLink(active: active),
-  ]);
 }
