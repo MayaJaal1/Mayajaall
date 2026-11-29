@@ -14,7 +14,7 @@ name: Build MayaJaal APK
         type: boolean
         default: false
       ads_enabled:
-        description: Enable automatic Start.io and InMobi placements (test mode for trial; approval required for production)
+        description: Enable approved Start.io, InMobi and Adsterra placements (test mode for trial; approval required for production)
         type: boolean
         default: true
 permissions:
@@ -34,8 +34,8 @@ jobs:
         ADS_TRIAL: ${{ github.event_name == 'workflow_dispatch' && inputs.ads_trial && !inputs.publish_release }}
         PUBLISH_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
         TRIAL_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.ads_trial }}
-        ADS_REQUESTED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled) }}
-        ADS_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' }}
+        ADS_REQUESTED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled) }}
+        ADS_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true' }}
         START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
         INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' }}
       run: |
@@ -45,7 +45,7 @@ jobs:
           exit 1
         fi
         if [[ "$ADS_REQUESTED" == "true" && "$ADS_TRIAL" != "true" && "$ADS_APPROVED" != "true" ]]; then
-          echo "::error::Production ads are locked. Verify network live eligibility; set MAYA_STARTIO_APPROVED=true for Start.io or MAYA_ADS_PRODUCTION_APPROVED=true for InMobi. For testing select ads_trial."
+          echo "::error::Production ads are locked. Verify network live eligibility; set MAYA_STARTIO_APPROVED=true for Start.io or MAYA_ADS_PRODUCTION_APPROVED=true for InMobi. For Adsterra SmartLink set MAYA_ADSTERRA_APPROVED=true after confirming eligibility. For testing select ads_trial."
           exit 1
         fi
         if [[ "$ADS_TRIAL" == "true" ]]; then
@@ -194,7 +194,7 @@ jobs:
         MAYA_START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
         MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
         MAYA_NATIVE_TRIAL: ${{ github.event_name == 'workflow_dispatch' && inputs.ads_trial && !inputs.publish_release }}
-        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (inputs.ads_trial || (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true'))) }}
+        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (inputs.ads_trial || (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true'))) }}
       run: |
         set -euo pipefail
         # This workflow owns these generated Gradle files. Keep one DSL per generated file.
@@ -501,6 +501,9 @@ jobs:
             private boolean startAllowed, inmobiAllowed, startReady, startLoading, startShowing;
             private StartAppAd startFull;
             private StartAppAd transitionVideo;
+            private InMobiInterstitial transitionBackup;
+            private boolean transitionUsingBackup;
+            private boolean preferInMobiTransition=false, transitionTriedStart=false, transitionTriedInMobi=false;
             private MethodChannel.Result transitionLoad, transitionShow;
             private long transitionLoadedAt, lastTransitionRequest;
             private boolean transitionDisplayed;
@@ -538,7 +541,7 @@ jobs:
                             inmobiAllowed=MayaAdsMode.INMOBI && Boolean.TRUE.equals(cfg.get("inmobi"));
                             allowed=MayaAdsMode.ENABLED && (startAllowed || inmobiAllowed);
                             if (!allowed) { withdraw(); result.success(false); }
-                            else if(initStart()) result.success(true);
+                            else if(initStart()) { result.success(true); if(inmobiAllowed)ensure(ok->{}); }
                             else ensure(result::success);
                             break;
                         case "preload":
@@ -582,7 +585,7 @@ jobs:
             }
             private void withdraw() {
                 finishTransitionLoad("ads disabled");
-                if(transitionShow==null)transitionVideo=null;
+                if(transitionShow==null){transitionVideo=null;transitionBackup=null;transitionUsingBackup=false;}
                 startEpoch++; startFull=null;startLoading=false;
                 if(startReady)safe(()->StartAppSDK.setUserConsent(activity,"pas",System.currentTimeMillis(),false));
                 if(ready)safe(()->InMobiSdk.updateGDPRConsent(consent(false)));
@@ -600,62 +603,112 @@ jobs:
                 if(transitionVideo!=null && transitionShow!=null)safe(()->transitionVideo.onRestoreInstanceState(state));
             }
             private boolean canTransition(){
-                return allowed && startAllowed && startReady && visible() && activity.hasWindowFocus() && frequencyOk() && !startShowing && !showingInterstitial && !showingReward && pendingReward==null && pendingVideoTest==null;
+                return allowed && ((startAllowed && startReady) || inmobiAllowed) && visible() && activity.hasWindowFocus() && videoFrequencyOk() && !startShowing && !showingInterstitial && !showingReward && pendingReward==null && pendingVideoTest==null;
             }
             private void finishTransitionLoad(String status){
                 MethodChannel.Result r=transitionLoad; transitionLoad=null;
-                if(!"ready".equals(status) && transitionShow==null)transitionVideo=null;
+                if(!status.startsWith("ready") && transitionShow==null){transitionVideo=null;transitionBackup=null;transitionUsingBackup=false;}
                 Log.i(TAG,"Video load: "+status);
                 if(r!=null)safe(()->r.success(status));
             }
             private void finishTransitionShow(String status){
                 MethodChannel.Result r=transitionShow; transitionShow=null;
                 if(r==null)return;
-                startShowing=false; transitionVideo=null; transitionDisplayed=false;
+                startShowing=false; transitionVideo=null; transitionBackup=null; transitionUsingBackup=false; transitionDisplayed=false;
                 Log.i(TAG,"Video display: "+status);
                 safe(()->r.success(status));
             }
             private void prepareTransitionVideo(MethodChannel.Result result){
-                if(!allowed || !startAllowed || !startReady){result.success("Start.io disabled or SDK not ready");return;}
-                if(!visible() || !activity.hasWindowFocus()){result.success("Activity not focused/visible");return;}
-                if(!frequencyOk()){result.success("Full-screen frequency limit (180s)");return;}
-                if(!canTransition() || transitionLoad!=null || transitionShow!=null){result.success("Another full-screen ad is busy");return;}
+                if(!allowed || (!(startAllowed && startReady) && !inmobiAllowed)){result.success("No permitted network ready");return;}
+                if(!visible()){result.success("Activity not focused/visible");return;}
+                if(!videoFrequencyOk()){result.success("Video frequency limit (45s)");return;}
+                if(startShowing || showingInterstitial || showingReward || pendingReward!=null || pendingVideoTest!=null || transitionLoad!=null || transitionShow!=null){result.success("Another full-screen ad is busy");return;}
                 long now=System.currentTimeMillis();
-                if(transitionVideo!=null && now-transitionLoadedAt<60000){result.success("ready");return;}
+                if(now-transitionLoadedAt<60000){
+                    if(transitionVideo!=null){result.success("ready");return;}
+                    if(transitionBackup!=null && transitionBackup.isReady()){result.success("ready: InMobi interstitial");return;}
+                }
                 if(now-lastTransitionRequest<30000){result.success("Video request cooldown (30s)");return;}
-                lastTransitionRequest=now;transitionLoadedAt=0;transitionLoad=result;
-                Log.i(TAG,"Start.io video request sent");
+                lastTransitionRequest=now;transitionTriedStart=false;transitionTriedInMobi=false;transitionLoadedAt=0;transitionLoad=result;transitionVideo=null;transitionBackup=null;transitionUsingBackup=false;
+                ui.postDelayed(()->{if(transitionLoad==result)finishTransitionLoad("Video/fallback load timeout (24s)");},24000);
+                if(preferInMobiTransition && inmobiAllowed){loadTransitionBackup(result,"InMobi preferred");return;}
+                loadTransitionStart(result);
+            }
+            private void loadTransitionStart(MethodChannel.Result result){
+                if(transitionLoad!=result)return;
+                transitionUsingBackup=false;transitionBackup=null;transitionTriedStart=true;
+                if(!startAllowed || !startReady){loadTransitionBackup(result,"Start.io unavailable");return;}
+                Log.i(TAG,"Start.io VIDEO request sent");
                 try {
                     final StartAppAd ad=new StartAppAd(activity);transitionVideo=ad;
                     ad.loadAd(StartAppAd.AdMode.VIDEO,new AdEventListener(){
                         public void onReceiveAd(Ad a){ui.post(()->{
-                            if(transitionLoad!=result || transitionVideo!=ad)return;
+                            if(transitionLoad!=result || transitionVideo!=ad || transitionUsingBackup)return;
                             transitionLoadedAt=System.currentTimeMillis();finishTransitionLoad("ready");
                         });}
                         public void onFailedToReceiveAd(Ad a){ui.post(()->{
-                            if(transitionLoad==result && transitionVideo==ad)finishTransitionLoad("video no fill or load failed");
+                            if(transitionLoad==result && transitionVideo==ad)loadTransitionBackup(result,"Start.io VIDEO load failed");
                         });}
                     });
-                    ui.postDelayed(()->{if(transitionLoad==result)finishTransitionLoad("video load timeout (12s)");},12000);
-                }catch(RuntimeException | LinkageError e){Log.w(TAG,"Video transition load",e);finishTransitionLoad("video load error");}
+                    ui.postDelayed(()->{if(transitionLoad==result && transitionVideo==ad)loadTransitionBackup(result,"Start.io VIDEO load timeout");},10000);
+                }catch(RuntimeException | LinkageError e){Log.w(TAG,"Video transition load",e);loadTransitionBackup(result,"Start.io VIDEO load error");}
+            }
+            private void loadTransitionBackup(MethodChannel.Result result,String primary){
+                if(transitionLoad!=result || transitionUsingBackup)return;
+                if(transitionTriedInMobi){finishTransitionLoad(primary+"; both networks attempted");return;}
+                transitionTriedInMobi=true;transitionUsingBackup=true;transitionVideo=null;
+                Log.i(TAG,primary);
+                if(!inmobiAllowed || !allowed || !visible()){transitionInMobiFailed(result,primary+"; InMobi unavailable");return;}
+                ensure(ok->{
+                    if(transitionLoad!=result)return;
+                    if(!ok || !visible() || !allowed || !inmobiAllowed){transitionInMobiFailed(result,primary+"; InMobi SDK unavailable");return;}
+                    try{
+                        transitionBackup=new InMobiInterstitial(activity,INTERSTITIAL,new InterstitialAdEventListener(){
+                            @Override public void onAdLoadSucceeded(InMobiInterstitial a,AdMetaInfo info){ui.post(()->{
+                                if(transitionLoad==result && transitionBackup==a){transitionLoadedAt=System.currentTimeMillis();finishTransitionLoad("ready: InMobi interstitial");}
+                            });}
+                            @Override public void onAdLoadFailed(InMobiInterstitial a,InMobiAdRequestStatus status){ui.post(()->{
+                                if(transitionLoad==result && transitionBackup==a)transitionInMobiFailed(result,primary+"; InMobi: "+status.getMessage());
+                            });}
+                            @Override public void onAdDisplayFailed(InMobiInterstitial a){ui.post(()->{if(transitionBackup==a && transitionShow!=null)finishTransitionShow("InMobi interstitial display failed");});}
+                            @Override public void onAdDismissed(InMobiInterstitial a){ui.post(()->{if(transitionBackup==a && transitionShow!=null){preferInMobiTransition=false;finishTransitionShow("InMobi interstitial closed");}});}
+                        });
+                        transitionBackup.load();
+                    }catch(RuntimeException | LinkageError e){Log.w(TAG,"InMobi transition load",e);transitionInMobiFailed(result,primary+"; InMobi load error");}
+                });
+            }
+            private void transitionInMobiFailed(MethodChannel.Result result,String reason){
+                if(transitionLoad!=result)return;
+                if(!transitionTriedStart && startAllowed && startReady && visible()){loadTransitionStart(result);return;}
+                finishTransitionLoad(reason);
             }
             private void showTransitionVideo(MethodChannel.Result result){
-                if(!canTransition() || transitionLoad!=null || transitionShow!=null || transitionVideo==null || System.currentTimeMillis()-transitionLoadedAt>=60000){result.success("not ready or frequency limit");return;}
+                if(!canTransition() || transitionLoad!=null || transitionShow!=null || System.currentTimeMillis()-transitionLoadedAt>=60000){result.success("not ready or frequency limit");return;}
+                if(transitionBackup!=null){
+                    if(!inmobiAllowed || !transitionBackup.isReady()){transitionBackup=null;result.success("InMobi interstitial not ready");return;}
+                    transitionShow=result;startShowing=true;
+                    try{
+                        transitionBackup.show();lastInterstitial=System.currentTimeMillis();
+                        ui.postDelayed(()->{if(transitionShow==result)finishTransitionShow("InMobi interstitial callback timeout");},120000);
+                    }catch(RuntimeException | LinkageError e){Log.w(TAG,"InMobi transition show",e);finishTransitionShow("InMobi display error");}
+                    return;
+                }
+                if(transitionVideo==null || !startAllowed){result.success("Start.io video unavailable");return;}
                 final StartAppAd ad=transitionVideo;
                 transitionShow=result;transitionDisplayed=false;startShowing=true;
                 try{
                     boolean shown=ad.showAd(new AdDisplayListener(){
-                        public void adDisplayed(Ad a){ui.post(()->{if(transitionShow==result){transitionDisplayed=true;lastInterstitial=System.currentTimeMillis();}});}
-                        public void adHidden(Ad a){ui.post(()->{if(transitionShow==result)finishTransitionShow(transitionDisplayed?"displayed and closed":"closed");});}
+                        public void adDisplayed(Ad a){ui.post(()->{if(transitionShow==result){transitionDisplayed=true;preferInMobiTransition=true;lastInterstitial=System.currentTimeMillis();Log.i(TAG,"Start.io VIDEO displayed");}});}
+                        public void adHidden(Ad a){ui.post(()->{if(transitionShow==result)finishTransitionShow(transitionDisplayed?"Start.io VIDEO displayed and closed":"Start.io VIDEO closed");});}
                         public void adClicked(Ad a){}
-                        public void adNotDisplayed(Ad a){ui.post(()->{if(transitionShow==result)finishTransitionShow("display failed");});}
+                        public void adNotDisplayed(Ad a){ui.post(()->{if(transitionShow==result)finishTransitionShow("Start.io display failed");});}
                     });
-                    if(!shown){finishTransitionShow("display unavailable");return;}
-                    ui.postDelayed(()->{if(transitionShow==result){safe(ad::close);finishTransitionShow("display timeout");}},120000);
-                }catch(RuntimeException | LinkageError e){Log.w(TAG,"Video transition show",e);finishTransitionShow("display error");}
+                    if(!shown){finishTransitionShow("Start.io display unavailable");return;}
+                    ui.postDelayed(()->{if(transitionShow==result){safe(ad::close);finishTransitionShow("Start.io display timeout");}},120000);
+                }catch(RuntimeException | LinkageError e){Log.w(TAG,"Video transition show",e);finishTransitionShow("Start.io display error");}
             }
             private void preloadPrimary(){
-                if(!visible() || !allowed || !frequencyOk() || startShowing || showingInterstitial || showingReward || pendingReward!=null || pendingVideoTest!=null)return;
+                if(!visible() || !allowed || !frequencyOk() || transitionLoad!=null || transitionShow!=null || startShowing || showingInterstitial || showingReward || pendingReward!=null || pendingVideoTest!=null)return;
                 if(!startAllowed || !startReady){ensure(ok->{if(ok)preload();});return;}
                 if(startLoading || startFull!=null)return;
                 startLoading=true; final int epoch=++startEpoch;
@@ -674,7 +727,7 @@ jobs:
                 ensure(ok->{if(ok)preload();});
             }
             private void showPrimary(){
-                if(!allowed || !visible() || !activity.hasWindowFocus() || !frequencyOk() || startShowing || showingInterstitial || showingReward || pendingReward!=null || pendingVideoTest!=null)return;
+                if(!allowed || !visible() || !activity.hasWindowFocus() || !frequencyOk() || transitionLoad!=null || transitionShow!=null || startShowing || showingInterstitial || showingReward || pendingReward!=null || pendingVideoTest!=null)return;
                 if(startAllowed && startFull!=null && !startLoading){
                     StartAppAd ad=startFull;startFull=null; startShowing=true;
                     try{
@@ -720,6 +773,9 @@ jobs:
                 }catch(RuntimeException | LinkageError err){fallback.run();}
             }
             private boolean frequencyOk(){return System.currentTimeMillis()-lastInterstitial>=180000;}
+            // Explicit playback/download breaks use a separate 45-second minimum.
+            // Generic/exit fullscreens keep the more conservative three-minute cap.
+            private boolean videoFrequencyOk(){return System.currentTimeMillis()-lastInterstitial>=45000;}
             private void preload(){
                 if(!allowed || !inmobiAllowed || !ready || !visible() || loadingInterstitial || showingInterstitial || showingReward || pendingReward!=null || pendingVideoTest!=null || interstitial!=null || !frequencyOk())return;
                 loadingInterstitial=true;
@@ -1615,7 +1671,8 @@ jobs:
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
         MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (inputs.ads_trial || (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true'))) }}
+        MAYA_ADSTERRA_APPROVED: ${{ vars.MAYA_ADSTERRA_APPROVED }}
+        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (inputs.ads_trial || (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true'))) }}
       run: |
         set -euo pipefail
         args=(--release --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
@@ -1624,6 +1681,7 @@ jobs:
           if [[ -n "$MAYA_VAST_TEST_TAG" ]]; then args+=("--dart-define=MAYA_VAST_TEST_TAG=$MAYA_VAST_TEST_TAG"); fi
         fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_ENABLED=true); fi
+        if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADS_TRIAL" != "true" && "$MAYA_ADSTERRA_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADSTERRA_ENABLED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADS_TRIAL" != "true" && "$MAYA_ADS_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_CONTEXTUAL_APPROVED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then
           if [[ "$MAYA_ADS_TRIAL" == "true" || "$MAYA_STARTIO_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_ENABLED=true); fi
@@ -1669,7 +1727,8 @@ jobs:
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
         MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (inputs.ads_trial || (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true'))) }}
+        MAYA_ADSTERRA_APPROVED: ${{ vars.MAYA_ADSTERRA_APPROVED }}
+        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (inputs.ads_trial || (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true'))) }}
       run: |
         set -euo pipefail
         args=(--release --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
@@ -1678,6 +1737,7 @@ jobs:
           if [[ -n "$MAYA_VAST_TEST_TAG" ]]; then args+=("--dart-define=MAYA_VAST_TEST_TAG=$MAYA_VAST_TEST_TAG"); fi
         fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_ENABLED=true); fi
+        if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADS_TRIAL" != "true" && "$MAYA_ADSTERRA_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADSTERRA_ENABLED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADS_TRIAL" != "true" && "$MAYA_ADS_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_CONTEXTUAL_APPROVED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then
           if [[ "$MAYA_ADS_TRIAL" == "true" || "$MAYA_STARTIO_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_ENABLED=true); fi
