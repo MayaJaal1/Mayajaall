@@ -6714,7 +6714,12 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Use this API key in the Telegram bot — /api YOUR_KEY',
+                    '1. Tap COPY COMMAND below.\n'
+                    '2. Open the official MayaJaal Telegram bot in a private chat.\n'
+                    '3. Paste and send the full command. Do not add /api twice.\n'
+                    'Example only: /api MJ_DEMO_NOT_REAL\n'
+                    'Use your own copied command, not the example.\n'
+                    'After connection, send /account to verify. Never share your key.',
                     style: TextStyle(
                       color: Colors.white70,
                       fontSize: 11.5,
@@ -6758,13 +6763,13 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                   final key = MayaJaalAccount.cachedApiKey ?? '';
                   if (key.isNotEmpty) {
                     Haptic.medium();
-                    await Clipboard.setData(ClipboardData(text: key));
+                    await Clipboard.setData(ClipboardData(text: '/api ${key.trim()}'));
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
                           backgroundColor: AppThemes.kCardBg,
                           content: Text(
-                            '✅ API Key copied',
+                            '✅ Command copied. Paste and send it in the bot.',
                             style: TextStyle(color: AppThemes.kGreen),
                           ),
                         ),
@@ -6773,7 +6778,7 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                   }
                 },
                 child: const Text(
-                  'COPY',
+                  'COPY COMMAND',
                   style: TextStyle(color: AppThemes.kGreen),
                 ),
               ),
