@@ -12601,7 +12601,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
           ),
-          if (MayaAds.available) ...[
+          ...[
             const Divider(color: Colors.white10),
             ListTile(
               leading: const Icon(Icons.privacy_tip_outlined, color: AppThemes.kGreen, size: 20),
