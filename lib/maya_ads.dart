@@ -180,7 +180,7 @@ class MayaAds {
     }
   }
 
-  /// Start.io VIDEO, approved InMobi interstitial, then Start.io standard interstitial. Not VAST.
+  /// Start.io VIDEO, Start.io AUTOMATIC, then approved InMobi interstitial. Not VAST.
   /// Failure/no-fill never prevents playback or download. The native layer caps requests.
   static Future<void> videoTransition(BuildContext context, {
     required String placement, Future<void> Function()? beforeDisplay, bool Function()? mayDisplay,
@@ -209,10 +209,12 @@ class MayaAds {
           canShow && _visibleRoute(context) && (mayDisplay == null || mayDisplay())) {
         status = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 37));
       }
-      if (status != 'ready' && status != 'ready: InMobi interstitial' && status != 'ready: Start.io interstitial') {
+      final readyStatus = status?.split(' | ').first;
+      if (readyStatus != 'ready' && readyStatus != 'ready: InMobi interstitial' && readyStatus != 'ready: Start.io interstitial') {
         recordVideo('Full-screen ad ($placement): ${status ?? "unavailable"}');
         return;
       }
+      recordVideo('Full-screen load ($placement): $status');
       if (!canShow || !_visibleRoute(context) || (mayDisplay != null && !mayDisplay())) {
         recordVideo('$placement: loaded, skipped because playback or screen changed');
         return;
@@ -286,6 +288,15 @@ class _AdsSettingsState extends State<_AdsSettings> {
       ],
       if (busy) const LinearProgressIndicator(),
       if (message.isNotEmpty) Text(message, style: const TextStyle(color: Colors.white70)),
+      const SizedBox(height: 24),
+      const Text('Playback ad diagnostics (local)', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
+      ValueListenableBuilder<List<String>>(
+        valueListenable: MayaAds.videoHistory,
+        builder: (_, history, __) => SelectableText(
+          history.isEmpty ? 'No playback ad attempted yet.' : history.reversed.take(8).join('\n\n'),
+          style: const TextStyle(color: Colors.white54, fontSize: 12),
+        ),
+      ),
     ])),
   );
 }
