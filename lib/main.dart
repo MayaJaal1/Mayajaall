@@ -2379,6 +2379,11 @@ class MayaJaalAccount {
         'totalViewEarnings': money(d['totalViewEarnings']),
         'todayViewEarnings': money(d['todayViewEarnings']),
         'statsVerified': true,
+        'walletStatus': d['walletStatus'],
+        'approvedEarnings': d['approvedEarnings'],
+        'availableBalance': d['availableBalance'],
+        'pendingWithdrawal': d['pendingWithdrawal'],
+        'totalWithdrawn': d['totalWithdrawn'],
       };
     } catch (_) {
       debugPrint('Account stats sync unavailable');
@@ -16288,6 +16293,13 @@ class _StatsScreenState extends State<StatsScreen>
     final totalEarnings = (_dashboard['totalEarnings'] as num?)?.toDouble() ?? 0.0;
     final todayEarnings = (_dashboard['todayEarnings'] as num?)?.toDouble() ?? 0.0;
     String usd(double n) => n.toStringAsFixed(n > 0 && n < 1 ? 4 : 2);
+    String walletMoney(String key) {
+      final value = _dashboard[key];
+      if (_dashboard['walletStatus'] != 'ready' || value is! num ||
+          !value.isFinite || value < 0) return 'Unavailable';
+      final n = value.toDouble();
+      return r'$' + n.toStringAsFixed((n * 100).roundToDouble() == n * 100 ? 2 : 4);
+    }
     final rank = CyberRank.get(totalViews);
     final nextRank = CyberRank.next(totalViews);
     final rankColor = rank['color'] as Color;
@@ -16471,6 +16483,23 @@ class _StatsScreenState extends State<StatsScreen>
                   const SizedBox(height: 6),
                   const Text('Estimated earnings; legacy app-login counts require attribution verification.',
                     style: TextStyle(color: Colors.white38, fontSize: 11)),
+                  const SizedBox(height: 12),
+                  const Text('VERIFIED WALLET', style: TextStyle(color: AppThemes.kGreen, fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: _statChip('Lifetime approved', walletMoney('approvedEarnings'))),
+                    const SizedBox(width: 6),
+                    Expanded(child: _statChip('Available balance', walletMoney('availableBalance'))),
+                  ]),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: _statChip('Pending withdrawal', walletMoney('pendingWithdrawal'))),
+                    const SizedBox(width: 6),
+                    Expanded(child: _statChip('Total withdrawn', walletMoney('totalWithdrawn'))),
+                  ]),
+                  TextButton(onPressed: () async {
+                    await launchUrl(Uri.parse('$kBackendBaseUrl/dashboard.html'), mode: LaunchMode.externalApplication);
+                  }, child: const Text('Withdrawal & transaction history')),
                 ],
               ),
             ),
