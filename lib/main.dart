@@ -1169,7 +1169,7 @@ class LegalPolicyDialog {
       ),
       (
         'In-app advertising and privacy',
-        'MayaJaal is supported by advertising from Start.io and InMobi and clearly labelled Adsterra sponsored links, where enabled. Ad SDKs may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. Limited ads may be delivered automatically where permitted for the audience and region. Where permission is required, the relevant SDK remains disabled until an appropriate choice is made. Manage or withdraw your data choice in App Settings > Privacy preferences. Sponsored links open external advertiser sites with their own privacy policies; clicks are optional and never required for playback, downloads or creator earnings.',
+        'MayaJaal is supported by advertising from Start.io and InMobi, where enabled. Ad SDKs may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. Limited ads may be delivered automatically where permitted for the audience and region. Where permission is required, the relevant SDK remains disabled until an appropriate choice is made. Manage or withdraw your data choice in App Settings > Privacy preferences. Advertising clicks are optional and never required for playback, downloads or creator earnings.',
       ),
       (
         '5. Content and sharing',
@@ -6419,7 +6419,7 @@ class _HomeScreenState extends State<HomeScreen>
               ),
 
               // A separate sponsored slot below the stream URL input.
-              MayaCombinedAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
+              MayaAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
               const SizedBox(height: 10),
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -6498,7 +6498,6 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
-              MayaSponsoredLink(active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 14),
                 child: Text(
@@ -8606,7 +8605,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   ),
                   const SizedBox(height: 12),
 
-                  const MayaCombinedAdSlot(key: ValueKey('waiting_above_play')),
+                  const MayaAdSlot(key: ValueKey('waiting_above_play')),
                   const SizedBox(height: 16),
                   if (_isReadyToPlay && !_isResolving && _resolveError.isEmpty)
                     _buildRedSnakePlayButton()
@@ -8632,7 +8631,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                     ),
 
                   const SizedBox(height: 16),
-                  const MayaCombinedAdSlot(key: ValueKey('waiting_below_play')),
+                  const MayaAdSlot(key: ValueKey('waiting_below_play')),
                   const SizedBox(height: 14),
 
                   Container(
@@ -10993,7 +10992,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
                         Padding(
                           key: ValueKey('channel_ad_${entry.value['id']}'),
                           padding: const EdgeInsets.symmetric(vertical: 12),
-                          child: MayaCombinedAdSlot(
+                          child: MayaAdSlot(
                             placement: 'channel feed ${(entry.key + 1)}',
                             nativeAd: (entry.key + 1) % 9 != 6 && (entry.key + 1) % 9 != 0,
                             mrec: (entry.key + 1) % 9 == 0,
@@ -11008,7 +11007,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
                         ),
                       ),
                     if (_channel['visibility'] == 'public' && _search.text.isEmpty && _posts.length >= 4)
-                      const Padding(padding: EdgeInsets.only(top: 18), child: MayaCombinedAdSlot(key: ValueKey('channel_footer_banner'))),
+                      const Padding(padding: EdgeInsets.only(top: 18), child: MayaAdSlot(key: ValueKey('channel_footer_banner'))),
                   ],
                 ),
               ),
@@ -13206,6 +13205,71 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<String?>? _firstVideoPreload;
   int? _pendingAdBreak;
   int _pendingAdDeadlineMs = 0;
+  Duration? _resumeAdPosition;
+  int? _resumeAdAttempt;
+  bool _resumeAdBusy = false;
+  Timer? _resumeAdTimer;
+
+  // Keep the exact content position before an external ad covers the player.
+  // Do not rely on the SDK dismissal callback arriving after Android resumes.
+  void _rememberAdPlayback() {
+    if (!_playing || _resumeAdPosition != null) return;
+    _resumeAdPosition = _position;
+    _resumeAdAttempt = _playbackAttempt;
+  }
+
+  void _queueAdResume() {
+    if (!mounted || _resumeAdPosition == null || _resumeAdBusy ||
+        _adBreakRunning || _downloadOpening) return;
+    if (_resumeAdAttempt != _playbackAttempt) {
+      _resumeAdPosition = null;
+      _resumeAdAttempt = null;
+      return;
+    }
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        ModalRoute.of(context)?.isCurrent != true) return;
+    if (_resumeAdTimer?.isActive ?? false) return;
+    _resumeAdTimer = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted || _resumeAdBusy || _adBreakRunning || _downloadOpening ||
+          _resumeAdPosition == null || _resumeAdAttempt != _playbackAttempt ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+      unawaited(_restoreAfterAd());
+    });
+  }
+
+  Future<void> _restoreAfterAd() async {
+    final position = _resumeAdPosition;
+    if (position == null || !mounted) return;
+    _resumeAdPosition = null;
+    _resumeAdAttempt = null;
+    _resumeAdBusy = true;
+    _pendingPlay = true;
+    try {
+      // Recreate the decoder/texture: play() alone can leave a black surface
+      // after an Android full-screen advertising activity returns.
+      await _initVideo(startPosition: position, playWhenReady: true);
+      final attempt = _playbackAttempt;
+      for (var i = 0; i < 160 && mounted && attempt == _playbackAttempt &&
+          !_isInitialized && !_hasError; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+      if (mounted && attempt == _playbackAttempt && _isInitialized && !_hasError) {
+        _resetControlTimer();
+        unawaited(_mayaKeepAwake(_playing));
+      }
+    } catch (e) {
+      debugPrint('Maya playback restoration: $e');
+      if (mounted) setState(() {
+        _hasError = true;
+        _streamError = 'Could not restore playback. Tap Retry.';
+      });
+    } finally {
+      _lastAdPosition = null;
+      _lastAdTick = _adClock.elapsedMilliseconds;
+      _resumeAdBusy = false;
+    }
+  }
 
   Future<void> _runScheduledAd(int seconds) async {
     final placement = 'playback ${seconds}s';
@@ -13222,7 +13286,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     final attempt = _playbackAttempt;
     _adBreakRunning = true;
-    var pausedForAd = false;
     try {
       if (!mounted ||
           attempt != _playbackAttempt ||
@@ -13240,7 +13303,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 !_hasError,
         beforeDisplay: () async {
           if (!mounted || attempt != _playbackAttempt || !_playing) return;
-          pausedForAd = true;
+          _rememberAdPlayback();
           await _directPlayer?.pause();
           await _betterPlayerController?.pause();
         },
@@ -13248,30 +13311,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     } catch (e) {
       debugPrint('Maya video ad: $e');
     } finally {
-      // Activity results can arrive just before Flutter is resumed.
-      for (
-        var i = 0;
-        i < 12 &&
-            mounted &&
-            WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
-        i++
-      ) {
-        await Future<void>.delayed(const Duration(milliseconds: 150));
-      }
-      if (pausedForAd &&
-          mounted &&
-          attempt == _playbackAttempt &&
-          !_hasError &&
-          ModalRoute.of(context)?.isCurrent == true &&
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        try {
-          await _directPlayer?.play();
-          await _betterPlayerController?.play();
-        } catch (_) {}
-      }
       _lastAdPosition = null;
       _lastAdTick = _adClock.elapsedMilliseconds;
       _adBreakRunning = false;
+      if (mounted) _queueAdResume();
     }
   }
 
@@ -13367,6 +13410,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _loadRelatedVideos();
     }
     _positionTicker = Timer.periodic(const Duration(milliseconds: 350), (_) {
+      if (mounted) _queueAdResume();
       if (mounted && _isInitialized) {
         final tick = _adClock.elapsedMilliseconds;
         final elapsed = tick - _lastAdTick;
@@ -13376,6 +13420,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _lastAdPosition = position;
         final active =
             !_adBreakRunning &&
+            !_resumeAdBusy &&
+            _resumeAdPosition == null &&
+            !_downloadOpening &&
             _playing &&
             !_hasError &&
             ModalRoute.of(context)?.isCurrent == true &&
@@ -13434,11 +13481,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
+      if (_isInitialized && !_hasError && !_resumeAdBusy &&
+          ModalRoute.of(context)?.isCurrent == true) _rememberAdPlayback();
+      _resumeAdTimer?.cancel();
       _directPlayer?.pause();
       _betterPlayerController?.pause();
       unawaited(_mayaKeepAwake(false));
     } else {
-      unawaited(_mayaKeepAwake(_isInitialized && !_hasError));
+      _queueAdResume();
+      unawaited(_mayaKeepAwake(_isInitialized && !_hasError && _playing));
     }
   }
 
@@ -13941,6 +13992,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         showControls: false,
       ),
       allowedScreenSleep: false,
+      handleLifecycle: false,
       autoDispose: false,
       autoPlay: false,
       aspectRatio: null,
@@ -14032,13 +14084,19 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 attempt != _playbackAttempt ||
                 !identical(_betterPlayerController, controller))
               return;
-            if (playWhenReady) await controller.play();
+            await controller.setVolume(_volume);
+            await controller.setSpeed(_playbackSpeed);
+            if (playWhenReady && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await controller.play();
             if (!mounted ||
                 attempt != _playbackAttempt ||
                 !identical(_betterPlayerController, controller))
               return;
             if (!initialized.isCompleted) initialized.complete();
             setState(() => _isInitialized = true);
+            if (playWhenReady && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+              _resumeAdPosition = startPosition;
+              _resumeAdAttempt = attempt;
+            }
             _resetControlTimer();
             _startWatchTracking();
             unawaited(_recordStarted());
@@ -14098,12 +14156,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       });
       await direct.seekTo(startPosition);
       if (!isActive()) return;
-      if (playWhenReady) await direct.play();
+      await direct.setVolume(_volume);
+      await direct.setPlaybackSpeed(_playbackSpeed);
+      if (playWhenReady && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await direct.play();
       if (!isActive() || _hasError) return;
       setState(() {
         _directPlayerReady = true;
         _isInitialized = true;
       });
+      if (playWhenReady && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        _resumeAdPosition = startPosition;
+        _resumeAdAttempt = attempt;
+      }
       _startWatchTracking();
       _resetControlTimer();
       unawaited(_recordStarted());
@@ -14360,6 +14424,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _positionTicker?.cancel();
+    _resumeAdTimer?.cancel();
     if (!MayaAds.scheduledVideoAvailable &&
         _adPlayMs >= 60000 &&
         !_hasError &&
@@ -14390,6 +14455,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _togglePlayback() async {
+    if (_resumeAdBusy) return;
+    _resumeAdTimer?.cancel();
+    _resumeAdPosition = null;
+    _resumeAdAttempt = null;
     _pendingPlay = !_playing;
     if (_playing) {
       await _directPlayer?.pause();
@@ -14406,6 +14475,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _seekTo(Duration position) async {
+    if (_resumeAdBusy) return;
+    _resumeAdTimer?.cancel();
+    _resumeAdPosition = null;
+    _resumeAdAttempt = null;
     _lastAdPosition = null;
     final end = _duration;
     final target =
@@ -14762,10 +14835,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       await _startInAppDownloadImpl();
     } finally {
       _downloadOpening = false;
+      if (mounted) _queueAdResume();
     }
   }
 
   Future<void> _pauseForDownloadAd() async {
+    _rememberAdPlayback();
     await _directPlayer?.pause();
     await _betterPlayerController?.pause();
   }
@@ -14970,7 +15045,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         variant.url.toString() == (_qualityUrl ?? widget.videoUrl))
       return;
     final position = _position;
-    final wasPlaying = _playing;
+    final wasPlaying = _playing || _resumeAdPosition != null;
+    _resumeAdTimer?.cancel();
+    _resumeAdPosition = null;
+    _resumeAdAttempt = null;
     final previous = _qualityUrl;
     final previousLabel = _selectedQuality;
     _qualityChanging = true;
@@ -15208,7 +15286,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 vertical: 16,
               ),
               children: [
-                const MayaCombinedAdSlot(key: ValueKey('player_banner')),
+                const MayaAdSlot(key: ValueKey('player_banner')),
                 Text(
                   widget.title,
                   style: const TextStyle(
@@ -15324,7 +15402,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ],
                 ),
-                const MayaSponsoredLink(),
+
                 const SizedBox(height: 10),
                 if (!_channelVideo)
                   InkWell(
