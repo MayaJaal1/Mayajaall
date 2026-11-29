@@ -6420,6 +6420,7 @@ class _HomeScreenState extends State<HomeScreen>
 
               // A separate sponsored slot below the stream URL input.
               MayaAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
+              MayaOptionalAds(active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
               const SizedBox(height: 10),
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -10995,6 +10996,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
                           child: MayaAdSlot(
                             placement: 'channel feed ${(entry.key + 1)}',
                             nativeAd: (entry.key + 1) % 9 != 6 && (entry.key + 1) % 9 != 0,
+                            cover: (entry.key + 1) % 9 == 6,
                             mrec: (entry.key + 1) % 9 == 0,
                           ),
                         ),
