@@ -36,6 +36,8 @@ jobs:
         TRIAL_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.ads_trial }}
         ADS_REQUESTED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled) }}
         ADS_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' }}
+        START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
+        INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' }}
       run: |
         set -euo pipefail
         if [[ "$PUBLISH_RELEASE" == "true" && "$TRIAL_REQUESTED" == "true" ]]; then
@@ -53,6 +55,7 @@ jobs:
           echo "Ads Test Lab: DISABLED" | tee -a "$GITHUB_STEP_SUMMARY"
           if [[ "$ADS_REQUESTED" == "true" && "$ADS_APPROVED" == "true" ]]; then
             echo "Approved ad networks enabled. Confirm live mode in provider dashboards." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "Start.io enabled: $START_APPROVED / InMobi enabled: $INMOBI_APPROVED" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "Ads disabled for this build (no production approval or ads not requested)." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
