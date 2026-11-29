@@ -294,10 +294,11 @@ class _AdsSettingsState extends State<_AdsSettings> {
 class MayaAdSlot extends StatefulWidget {
   final bool nativeAd;
   final bool mrec;
+  final bool cover;
   final bool active;
   final bool retryAutomatically;
   final String? placement;
-  const MayaAdSlot({super.key, this.nativeAd = false, this.mrec = false, this.active = true, this.retryAutomatically = true, this.placement}) : assert(!(nativeAd && mrec));
+  const MayaAdSlot({super.key, this.nativeAd = false, this.mrec = false, this.cover = false, this.active = true, this.retryAutomatically = true, this.placement}) : assert(!(nativeAd && mrec) && !(cover && (nativeAd || mrec)));
   @override State<MayaAdSlot> createState() => _MayaAdSlotState();
 }
 class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
@@ -308,7 +309,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
   Timer? _retry;
   int _attempt = 0;
   int _generation = MayaAds.retryGeneration;
-  String get _placement => widget.placement ?? (widget.key is ValueKey ? (widget.key as ValueKey).value.toString() : widget.nativeAd ? 'native feed' : widget.mrec ? 'MREC feed' : 'banner');
+  String get _placement => widget.placement ?? (widget.key is ValueKey ? (widget.key as ValueKey).value.toString() : widget.nativeAd ? 'native feed' : widget.mrec ? 'MREC feed' : widget.cover ? 'Cover feed' : 'banner');
   String? _widthNote;
   String? _blockedNote;
   void _recordBlocked(String message) {
@@ -358,7 +359,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
   @override void didUpdateWidget(covariant MayaAdSlot oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.active && !oldWidget.active) { failed = false; _retry?.cancel(); }
-    if (widget.nativeAd != oldWidget.nativeAd || widget.mrec != oldWidget.mrec) { failed = false; _retry?.cancel(); _attempt = 0; _forgetView(); }
+    if (widget.nativeAd != oldWidget.nativeAd || widget.mrec != oldWidget.mrec || widget.cover != oldWidget.cover) { failed = false; _retry?.cancel(); _attempt = 0; _forgetView(); }
     if (!widget.active) _retry?.cancel();
   }
   void _forgetView() { _timeout?.cancel(); _channel?.setMethodCallHandler(null); _channel = null; _viewId = null; }
@@ -376,14 +377,14 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
       if (call.method == 'loaded') {
         _timeout?.cancel();
         _attempt = 0;
-        MayaAds.deliveryStatus.value = '${call.arguments ?? 'Ad network'}: ${widget.nativeAd ? 'Native ad loaded' : widget.mrec ? 'MREC loaded' : 'Banner loaded'}';
+        MayaAds.deliveryStatus.value = '${call.arguments ?? 'Ad network'}: ${widget.nativeAd ? 'Native ad loaded' : widget.mrec ? 'MREC loaded' : widget.cover ? 'Cover loaded' : 'Banner loaded'}';
         _record(MayaAds.deliveryStatus.value);
       }
       if (call.method == 'failed') {
         _failed('${call.arguments ?? 'Ad request failed'}');
       }
     });
-    MayaAds.deliveryStatus.value = 'Requesting ${widget.nativeAd ? 'native' : widget.mrec ? 'MREC' : 'banner'} via ${MayaAds.networkNames}';
+    MayaAds.deliveryStatus.value = 'Requesting ${widget.nativeAd ? 'native' : widget.mrec ? 'MREC' : widget.cover ? 'Cover' : 'banner'} via ${MayaAds.networkNames}';
     _record(MayaAds.deliveryStatus.value);
     _timeout = Timer(const Duration(seconds: 55), () { if (mounted && _viewId == id) { _failed('Ad request timed out'); } });
     unawaited(ch.invokeMethod<void>('load').catchError((Object e) { if (mounted && _viewId == id) { _failed('Ad bridge error: $e'); } }));
@@ -394,15 +395,15 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
   }
   @override Widget build(BuildContext context) {
     if (!widget.active || !foreground || ModalRoute.of(context)?.isCurrent != true) { _forgetView(); return const SizedBox.shrink(); }
-    if (!MayaAds.canShow || (widget.mrec && !MayaAds._startPermitted)) {
-      _recordBlocked(widget.mrec && !MayaAds._startPermitted ? 'Start.io MREC not permitted' : MayaAds.eligibilityStatus);
+    if (!MayaAds.canShow || ((widget.mrec || widget.cover) && !MayaAds._startPermitted)) {
+      _recordBlocked((widget.mrec || widget.cover) && !MayaAds._startPermitted ? 'Start.io rectangle not permitted' : MayaAds.eligibilityStatus);
       _forgetView(); return const SizedBox.shrink();
     }
     _blockedNote = null;
     if (failed) { _forgetView(); return const SizedBox.shrink(); }
     return LayoutBuilder(builder: (_, box) {
-      if (box.maxWidth < (widget.nativeAd ? 260 : widget.mrec ? 300 : 320)) {
-        final note = 'Insufficient width: ${box.maxWidth.toStringAsFixed(0)}dp; requires ${widget.nativeAd ? 260 : widget.mrec ? 300 : 320}dp';
+      if (box.maxWidth < (widget.nativeAd ? 260 : (widget.mrec || widget.cover) ? 300 : 320)) {
+        final note = 'Insufficient width: ${box.maxWidth.toStringAsFixed(0)}dp; requires ${widget.nativeAd ? 260 : (widget.mrec || widget.cover) ? 300 : 320}dp';
         if (_widthNote != note) {
           _widthNote = note;
           WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && _widthNote == note) _record(note); });
@@ -413,8 +414,8 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
       _widthNote = null;
       return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Text('Sponsored', style: TextStyle(fontSize: 10, color: Colors.white54)),
-        SizedBox(height: widget.nativeAd ? 320 : widget.mrec ? 250 : 50, width: widget.nativeAd ? box.maxWidth : widget.mrec ? 300 : 320,
-          child: AndroidView(key: ValueKey('$_generation:${widget.nativeAd}:${widget.mrec}'), viewType: 'mayajaal/inmobi_slot', creationParams: {'native': widget.nativeAd, 'mrec': widget.mrec}, creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: _onView)),
+        SizedBox(height: widget.nativeAd ? 320 : widget.mrec ? 250 : widget.cover ? 157 : 50, width: widget.nativeAd ? box.maxWidth : (widget.mrec || widget.cover) ? 300 : 320,
+          child: AndroidView(key: ValueKey('$_generation:${widget.nativeAd}:${widget.mrec}:${widget.cover}'), viewType: 'mayajaal/inmobi_slot', creationParams: {'native': widget.nativeAd, 'mrec': widget.mrec, 'cover': widget.cover}, creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: _onView)),
       ]));
     });
   }
@@ -435,4 +436,58 @@ class MayaVideoAdSchedule {
     }
     return due;
   }
+}
+
+/// Optional offers; no ad clicks or app purchases are required to earn a local star.
+class MayaOptionalAds extends StatefulWidget {
+  final bool active;
+  const MayaOptionalAds({super.key, this.active = true});
+  @override State<MayaOptionalAds> createState() => _MayaOptionalAdsState();
+}
+class _MayaOptionalAdsState extends State<MayaOptionalAds> {
+  bool busy = false;
+  int stars = 0;
+  @override void initState() { super.initState(); unawaited(_restore()); }
+  Future<void> _restore() async {
+    final p = await SharedPreferences.getInstance();
+    if (mounted) setState(() => stars = p.getInt('maya_local_supporter_stars') ?? 0);
+  }
+  Future<void> _open(bool reward) async {
+    if (busy || !widget.active || !MayaAds.canShow || !MayaAds._visibleRoute(context)) return;
+    setState(() => busy = true);
+    String message = 'No ad available right now.';
+    try {
+      if (reward) {
+        final done = await MayaAds._bridge.invokeMethod<bool>('reward').timeout(const Duration(seconds: 150));
+        if (done == true) {
+          final p = await SharedPreferences.getInstance();
+          final next = (p.getInt('maya_local_supporter_stars') ?? 0) + 1;
+          if (await p.setInt('maya_local_supporter_stars', next)) {
+            if (mounted) setState(() => stars = next);
+            message = 'One supporter star earned!';
+          } else { message = 'Could not save your supporter star.'; }
+        }
+      } else {
+        final status = await MayaAds._bridge.invokeMethod<String>('offerwall').timeout(const Duration(seconds: 145));
+        if (status == 'closed') message = 'Offers closed.';
+      }
+    } catch (e) { debugPrint('MayaAds optional: $e'); }
+    finally {
+      if (mounted) {
+        setState(() => busy = false);
+        if (MayaAds._visibleRoute(context)) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      }
+    }
+  }
+  @override Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: MayaAds.changes,
+    builder: (context, _, __) {
+      if (!widget.active || !MayaAds.canShow || !MayaAds._visibleRoute(context)) return const SizedBox.shrink();
+      return Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), child: Column(children: [
+        if (MayaAds._startPermitted) OutlinedButton.icon(onPressed: busy ? null : () => _open(false), icon: const Icon(Icons.local_offer_outlined), label: const Text('Sponsored offers')),
+        OutlinedButton.icon(onPressed: busy ? null : () => _open(true), icon: const Icon(Icons.stars_outlined), label: const Text('Watch an ad · earn 1 supporter star')),
+        Text('Supporter stars: $stars · cosmetic only, no cash value', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+      ]));
+    },
+  );
 }
