@@ -60,6 +60,17 @@ class MayaAds {
   static bool get _inmobiPermitted => inmobiEnabled && (consent == true || (!test && contextualApproved && consent == null));
   static bool get permitted => available && (_startPermitted || _inmobiPermitted);
   static bool get canShow => permitted && sdkReady && !breakActive;
+  static String get eligibilityStatus {
+    if (!Platform.isAndroid) return 'Android ad SDK only';
+    if (!enabled) return 'Ads disabled in this APK (build flag)';
+    if (!startEnabled && !inmobiEnabled) return 'No ad network enabled in this APK';
+    if (consent == false) return 'Ads disabled by saved privacy choice';
+    if (!permitted) return 'No permitted ad network for the current privacy choice';
+    if (breakActive) return 'Existing ad-free reward active until ${adFreeUntil!.toLocal()}';
+    if (configuring) return 'Initializing SDK';
+    if (!sdkReady) return sdkStatus;
+    return 'Eligible to request ads';
+  }
 
   static Future<void> load() => _loading ??= _load();
   static Future<void> _load() async {
@@ -268,6 +279,9 @@ class _AdsSettingsState extends State<_AdsSettings> {
       OutlinedButton(onPressed: busy ? null : () => _choose(false), child: const Text('Do not allow ads')),
       const SizedBox(height: 12),
       Text(MayaAds.permitted ? 'Ads enabled' : 'Ads disabled', style: const TextStyle(color: Colors.white70)),
+      Text('Build: ${MayaAds.test ? 'Test' : 'Production'}; ads ${MayaAds.enabled ? 'ON' : 'OFF'}', style: const TextStyle(color: Colors.white70)),
+      Text('Networks in APK: Start.io ${MayaAds.startEnabled ? 'ON' : 'OFF'} / InMobi ${MayaAds.inmobiEnabled ? 'ON' : 'OFF'}', style: const TextStyle(color: Colors.white70)),
+      Text('Eligibility: ${MayaAds.eligibilityStatus}', style: const TextStyle(color: Colors.white70)),
       const SizedBox(height: 12),
       Text('SDK: ${MayaAds.sdkStatus}', style: const TextStyle(color: Colors.white70)),
       ValueListenableBuilder<String>(valueListenable: MayaAds.deliveryStatus, builder: (_, value, __) => Text('Ad delivery: $value', style: const TextStyle(color: Colors.white70))),
@@ -307,6 +321,14 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
   int _generation = MayaAds.retryGeneration;
   String get _placement => widget.placement ?? (widget.key is ValueKey ? (widget.key as ValueKey).value.toString() : widget.nativeAd ? 'native feed' : widget.mrec ? 'MREC feed' : 'banner');
   String? _widthNote;
+  String? _blockedNote;
+  void _recordBlocked(String message) {
+    if (_blockedNote == message) return;
+    _blockedNote = message;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _blockedNote == message) _record(message);
+    });
+  }
   void _record(String message) => MayaAds.recordSlot(_placement, message);
   @override void initState() {
     super.initState(); WidgetsBinding.instance.addObserver(this);
@@ -382,8 +404,13 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this); super.dispose();
   }
   @override Widget build(BuildContext context) {
-    if (!MayaAds.available || !widget.active || !foreground || ModalRoute.of(context)?.isCurrent != true) { _forgetView(); return const SizedBox.shrink(); }
-    if (!MayaAds.canShow || failed || (widget.mrec && !MayaAds._startPermitted)) { _forgetView(); return const SizedBox.shrink(); }
+    if (!widget.active || !foreground || ModalRoute.of(context)?.isCurrent != true) { _forgetView(); return const SizedBox.shrink(); }
+    if (!MayaAds.canShow || (widget.mrec && !MayaAds._startPermitted)) {
+      _recordBlocked(widget.mrec && !MayaAds._startPermitted ? 'Start.io MREC not permitted' : MayaAds.eligibilityStatus);
+      _forgetView(); return const SizedBox.shrink();
+    }
+    _blockedNote = null;
+    if (failed) { _forgetView(); return const SizedBox.shrink(); }
     return LayoutBuilder(builder: (_, box) {
       if (box.maxWidth < (widget.nativeAd ? 260 : widget.mrec ? 300 : 320)) {
         final note = 'Insufficient width: ${box.maxWidth.toStringAsFixed(0)}dp; requires ${widget.nativeAd ? 260 : widget.mrec ? 300 : 320}dp';
