@@ -1938,6 +1938,109 @@ class CyberRank {
 // ═══════════════════════════════════════════════════════════════════════════════
 // MAYAJAAL ACCOUNT SERVICE (NO WITHDRAWAL · PLAY STORE SAFE · ACCOUNT DELETION)
 // ═══════════════════════════════════════════════════════════════════════════════
+// Firebase owns the persisted credentials. Preferences below remember only the
+// expected identity and explicit logout intent; they never authorize a user.
+class MayaAuthSession {
+  static const _uidKey = 'mj_session_uid_v1';
+  static const _emailKey = 'mj_session_email_v1';
+  static const _logoutKey = 'mj_session_explicit_logout_v1';
+  static Future<User?>? _restoreFuture;
+  static int _generation = 0;
+  static bool _signedOut = false;
+
+  static Future<void> beginInteractiveSignIn() async {
+    _generation++;
+    _signedOut = false;
+    try { await _restoreFuture; } catch (_) {}
+  }
+
+  static Future<void> remember(User user) async {
+    final generation = _generation;
+    if (_signedOut || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (_signedOut || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+    await prefs.setString(_uidKey, user.uid);
+    if (_signedOut || generation != _generation) return;
+    await prefs.setString(_emailKey, (user.email ?? '').trim().toLowerCase());
+    if (_signedOut || generation != _generation) return;
+    await prefs.setBool(_logoutKey, false);
+  }
+
+  static Future<void> prepareSignOut() async {
+    _signedOut = true;
+    _generation++;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_logoutKey, true);
+    await prefs.remove(_uidKey);
+    await prefs.remove(_emailKey);
+    // A credential request already sent to Firebase cannot be cancelled. Wait
+    // for that operation before the caller performs the real logout.
+    try { await _restoreFuture; } catch (_) {}
+  }
+
+  static Future<User?> restoreSilently() {
+    final current = FirebaseAuth.instance.currentUser;
+    if (current != null) return Future<User?>.value(current);
+    if (_signedOut) return Future<User?>.value(null);
+    if (_restoreFuture != null) return _restoreFuture!;
+    late final Future<User?> future;
+    future = _restore(_generation).whenComplete(() {
+      if (identical(_restoreFuture, future)) _restoreFuture = null;
+    });
+    _restoreFuture = future;
+    return future;
+  }
+
+  static Future<User?> _restore(int generation) async {
+    bool cancelled() => _signedOut || generation != _generation;
+    final prefs = await SharedPreferences.getInstance();
+    if (cancelled() || prefs.getBool(_logoutKey) == true) return null;
+    final uid = prefs.getString(_uidKey);
+    final email = prefs.getString(_emailKey);
+    // Never silently create an account on a new install, or select a different
+    // account just because it is available on the device.
+    if (uid == null || uid.isEmpty || email == null || email.isEmpty) return null;
+    var current = FirebaseAuth.instance.currentUser;
+    if (current != null) return current;
+    final google = GoogleSignIn(serverClientId: webClientId);
+    GoogleSignInAccount? account;
+    try {
+      account = await google.signInSilently(suppressErrors: false)
+          .timeout(const Duration(seconds: 12));
+    } on PlatformException catch (error) {
+      if (const {'sign_in_required', 'sign_in_canceled', 'sign_in_cancelled'}
+          .contains(error.code)) return null;
+      rethrow;
+    }
+    if (cancelled()) return null;
+    current = FirebaseAuth.instance.currentUser;
+    if (current != null) return current;
+    if (account == null || account.email.trim().toLowerCase() != email) return null;
+    final auth = await account.authentication.timeout(const Duration(seconds: 12));
+    if (cancelled()) return null;
+    current = FirebaseAuth.instance.currentUser;
+    if (current != null) return current;
+    if (auth.idToken == null || auth.idToken!.isEmpty) {
+      throw FirebaseAuthException(code: 'network-request-failed',
+          message: 'Could not restore your Google session. Please retry.');
+    }
+    final credential = GoogleAuthProvider.credential(
+        idToken: auth.idToken, accessToken: auth.accessToken);
+    // Do not put a timeout around a credential mutation: the native operation
+    // could complete after timeout and silently reverse an explicit logout.
+    final result = await FirebaseAuth.instance.signInWithCredential(credential);
+    if (cancelled()) return null;
+    final user = result.user;
+    if (user == null) return null;
+    if (user.uid != uid) {
+      await FirebaseAuth.instance.signOut();
+      return null;
+    }
+    return user; // AuthGate still performs full security validation.
+  }
+}
+
+
 class MayaJaalAccount {
   static String? cachedUid;
   static String? cachedEmail;
@@ -2036,6 +2139,7 @@ class MayaJaalAccount {
       );
     }
     await SecurityGuard.recordLoginAttempt();
+    await MayaAuthSession.beginInteractiveSignIn();
 
     final googleSignIn = GoogleSignIn(serverClientId: webClientId);
     final googleUser = await googleSignIn.signIn();
@@ -2081,6 +2185,7 @@ class MayaJaalAccount {
   }
 
   static Future<void> signOut() async {
+    try { await MayaAuthSession.prepareSignOut(); } catch (_) {}
     try {
       await OneSignal.logout();
     } catch (_) {}
@@ -4304,6 +4409,7 @@ class _AuthGateState extends State<AuthGate> {
   User? _user;
   bool _checking = true;
   bool _receivedAuth = false;
+  bool _restoringSession = false;
   String? _blockingError;
   int _generation = 0;
   bool _notificationRequestStarted = false;
@@ -4357,7 +4463,7 @@ class _AuthGateState extends State<AuthGate> {
         debugPrint('MayaAuth: auth event ${user == null ? "signed out" : "signed in"}');
         // The native auth stream delivers restored state after startup.
         // Never replace a current native user with a stale initial null event.
-        unawaited(_validate(user ?? FirebaseAuth.instance.currentUser));
+        unawaited(_handleAuthState(user ?? FirebaseAuth.instance.currentUser));
       },
       onError: (Object error) {
         if (!mounted) return;
@@ -4371,6 +4477,43 @@ class _AuthGateState extends State<AuthGate> {
         });
       },
     );
+  }
+
+  Future<void> _handleAuthState(User? user) async {
+    if (!mounted) return;
+    if (user != null) {
+      if (_user?.uid == user.uid && _blockingError == null) return;
+      await _validate(user);
+      return;
+    }
+    if (_restoringSession) return;
+    _restoringSession = true;
+    _generation++;
+    setState(() { _checking = true; _blockingError = null; });
+    try {
+      await MayaAuthSession.restoreSilently();
+      if (!mounted) return;
+      final restored = FirebaseAuth.instance.currentUser;
+      // A signed-in auth event may already be running fullGate. Do not restart
+      // that validation or tear down the app after silent recovery completes.
+      if (restored != null && _user?.uid == restored.uid && _blockingError == null) return;
+      await _validate(restored);
+    } catch (_) {
+      if (!mounted) return;
+      // Keep native credentials and the identity hint on transient failures.
+      // Login is never opened merely because silent restoration hit a timeout.
+      final restored = FirebaseAuth.instance.currentUser;
+      if (restored != null) {
+        if (_user?.uid != restored.uid || _blockingError != null) await _validate(restored);
+      } else {
+        setState(() {
+          _checking = false;
+          _blockingError = 'Could not restore your session. Check internet and retry.';
+        });
+      }
+    } finally {
+      _restoringSession = false;
+    }
   }
 
   Future<void> _validate(User? user) async {
@@ -4422,6 +4565,7 @@ class _AuthGateState extends State<AuthGate> {
     MayaJaalAccount.cachedName = user.displayName;
     MayaJaalAccount.cachedPhoto = user.photoURL;
     _MyAppState.instance?.setAuthorizedUid(user.uid);
+    unawaited(MayaAuthSession.remember(user).catchError((Object _) {}));
     debugPrint('MayaAuth: session verified');
     setState(() { _checking = false; });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -4453,7 +4597,7 @@ class _AuthGateState extends State<AuthGate> {
           setState(() { _checking = true; _blockingError = null; });
           _subscribe();
         } else {
-          unawaited(_validate(FirebaseAuth.instance.currentUser));
+          unawaited(_handleAuthState(FirebaseAuth.instance.currentUser));
         }
       });
     }
@@ -12967,11 +13111,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
 // NATIVE VIDEO PLAYER SCREEN (With Better Player for TeraBox)
 // ═══════════════════════════════════════════════════════════════════════════════
 
+Duration _mayaSourceDuration(dynamic seconds, [String label = '']) {
+  final value = num.tryParse('$seconds');
+  if (value != null && value.isFinite && value > 0 && value < 31536000) {
+    return Duration(milliseconds: (value * 1000).round());
+  }
+  final parts = label.trim().split(':');
+  if (parts.length < 2 || parts.length > 3) return Duration.zero;
+  var total = 0;
+  for (var i = 0; i < parts.length; i++) {
+    final part = int.tryParse(parts[i]);
+    if (part == null || part < 0 || (i > 0 && part > 59)) return Duration.zero;
+    total = total * 60 + part;
+  }
+  return total > 0 && total < 31536000
+      ? Duration(seconds: total)
+      : Duration.zero;
+}
+
 class MayaPlaybackVariant {
   final String label;
   final Uri url;
   final String codec;
-  const MayaPlaybackVariant(this.label, this.url, {this.codec = ''});
+  final Duration duration;
+  const MayaPlaybackVariant(
+    this.label,
+    this.url, {
+    this.codec = '',
+    this.duration = Duration.zero,
+  });
 }
 
 Widget _mayaPlaybackEntry(String source) {
@@ -13008,6 +13176,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final String thumbnailUrl;
   final List<MayaPlaybackVariant> variants;
   final String channelId, channelPostId;
+  final Duration sourceDuration;
 
   const NativeVideoPlayerScreen({
     super.key,
@@ -13020,6 +13189,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.variants = const [],
     this.channelId = '',
     this.channelPostId = '',
+    this.sourceDuration = Duration.zero,
   });
 
   @override
@@ -13034,6 +13204,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   int _playbackAttempt = 0;
   bool _expiryRecoveryUsed = false, _refreshingSocialLink = false;
   int _preparationRetries = 0;
+  Duration _sourceDuration = Duration.zero;
+  Duration _pendingStartPosition = Duration.zero;
+  bool _pendingPlay = true;
   bool _directPlayerReady = false;
   final GlobalKey _videoKey = GlobalKey();
 
@@ -13079,42 +13252,78 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _runScheduledAd(int seconds) async {
     final placement = 'playback ${seconds}s';
     MayaAds.recordVideo('$placement: scheduled break reached');
-    if (_adBreakRunning || !mounted || !_playing || !MayaAds.canShow || !MayaAds.scheduledVideoAvailable) {
-      MayaAds.recordVideo('$placement: skipped (${!MayaAds.canShow ? 'ads not ready or permitted' : 'player not available'})');
+    if (_adBreakRunning ||
+        !mounted ||
+        !_playing ||
+        !MayaAds.canShow ||
+        !MayaAds.scheduledVideoAvailable) {
+      MayaAds.recordVideo(
+        '$placement: skipped (${!MayaAds.canShow ? 'ads not ready or permitted' : 'player not available'})',
+      );
       return;
     }
     final attempt = _playbackAttempt;
     _adBreakRunning = true;
     var pausedForAd = false;
     try {
-      if (!mounted || attempt != _playbackAttempt || ModalRoute.of(context)?.isCurrent != true) return;
+      if (!mounted ||
+          attempt != _playbackAttempt ||
+          ModalRoute.of(context)?.isCurrent != true)
+        return;
       if (MayaAds.test) {
         pausedForAd = true;
         await _directPlayer?.pause();
         await _betterPlayerController?.pause();
         if (MayaAds.canShow) await MayaAds.playScheduledVideo();
       } else {
-        await MayaAds.videoTransition(context, placement: placement, prepared: seconds == 10 ? _firstVideoPreload : null, mayDisplay: () => mounted && attempt == _playbackAttempt && _playing && !_hasError, beforeDisplay: () async {
-          if (!mounted || attempt != _playbackAttempt || !_playing) return;
-          pausedForAd = true;
-          await _directPlayer?.pause();
-          await _betterPlayerController?.pause();
-        });
+        await MayaAds.videoTransition(
+          context,
+          placement: placement,
+          prepared: seconds == 10 ? _firstVideoPreload : null,
+          mayDisplay:
+              () =>
+                  mounted &&
+                  attempt == _playbackAttempt &&
+                  _playing &&
+                  !_hasError,
+          beforeDisplay: () async {
+            if (!mounted || attempt != _playbackAttempt || !_playing) return;
+            pausedForAd = true;
+            await _directPlayer?.pause();
+            await _betterPlayerController?.pause();
+          },
+        );
       }
-    } catch (e) { debugPrint('Maya video ad: $e'); }
-    finally {
+    } catch (e) {
+      debugPrint('Maya video ad: $e');
+    } finally {
       // Activity results can arrive just before Flutter is resumed.
-      for (var i = 0; i < 12 && mounted && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed; i++) {
+      for (
+        var i = 0;
+        i < 12 &&
+            mounted &&
+            WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 150));
       }
-      if (pausedForAd && mounted && attempt == _playbackAttempt && !_hasError && ModalRoute.of(context)?.isCurrent == true && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        try { await _directPlayer?.play(); await _betterPlayerController?.play(); } catch (_) {}
+      if (pausedForAd &&
+          mounted &&
+          attempt == _playbackAttempt &&
+          !_hasError &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        try {
+          await _directPlayer?.play();
+          await _betterPlayerController?.play();
+        } catch (_) {}
       }
       _lastAdPosition = null;
       _lastAdTick = _adClock.elapsedMilliseconds;
       _adBreakRunning = false;
     }
   }
+
   int _quarterTurns = 0;
   bool get _social => _isSocialLink(widget.sourcePageUrl);
   bool get _channelVideo =>
@@ -13125,10 +13334,21 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _directPlayer?.value.position ??
       _betterPlayerController?.videoPlayerController?.value.position ??
       Duration.zero;
-  Duration get _duration =>
-      _directPlayer?.value.duration ??
-      _betterPlayerController?.videoPlayerController?.value.duration ??
-      Duration.zero;
+  Duration get _duration {
+    final source =
+        _sourceDuration > Duration.zero
+            ? _sourceDuration
+            : (widget.sourceDuration > Duration.zero
+                ? widget.sourceDuration
+                : (_activeVariants.isEmpty
+                    ? Duration.zero
+                    : _activeVariants.first.duration));
+    if (source > Duration.zero) return source;
+    return _directPlayer?.value.duration ??
+        _betterPlayerController?.videoPlayerController?.value.duration ??
+        Duration.zero;
+  }
+
   bool get _playing =>
       _directPlayer?.value.isPlaying ??
       _betterPlayerController?.isPlaying() ??
@@ -13185,7 +13405,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     if (!_channelVideo) _loadUserPrefs();
     unawaited(_loadCommunity());
-    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_startInitialPlayback()));
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => unawaited(_startInitialPlayback()),
+    );
     if (!_social && !_channelVideo) {
       _startStatsListeners();
       _fetchOwner().then((_) => _loadRelatedVideos());
@@ -13201,12 +13423,26 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         final previous = _lastAdPosition;
         _lastAdTick = tick;
         _lastAdPosition = position;
-        final active = !_adBreakRunning && _playing && !_hasError && ModalRoute.of(context)?.isCurrent == true && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+        final active =
+            !_adBreakRunning &&
+            _playing &&
+            !_hasError &&
+            ModalRoute.of(context)?.isCurrent == true &&
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
         // Count real foreground watching, not pauses, buffering, seeks or speed jumps.
         final advance = previous == null ? 0 : position - previous;
-        if (active && elapsed > 0 && elapsed <= 1200 && advance > 0 && advance <= elapsed * 3 + 350) {
+        if (active &&
+            elapsed > 0 &&
+            elapsed <= 1200 &&
+            advance > 0 &&
+            advance <= elapsed * 3 + 350) {
           _adPlayMs += elapsed;
-          if (_adPlayMs >= 2000 && _adPlayMs < 10000 && _firstVideoPreload == null && MayaAds.canShow && (MayaAds.startEnabled || MayaAds.inmobiEnabled) && !MayaAds.test) {
+          if (_adPlayMs >= 2000 &&
+              _adPlayMs < 10000 &&
+              _firstVideoPreload == null &&
+              MayaAds.canShow &&
+              (MayaAds.startEnabled || MayaAds.inmobiEnabled) &&
+              !MayaAds.test) {
             _firstVideoPreload = MayaAds.preloadFirstVideo(context);
           }
           if (MayaAds.scheduledVideoAvailable) {
@@ -13222,10 +13458,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 unawaited(_runScheduledAd(pending));
               } else if (_adPlayMs >= _pendingAdDeadlineMs) {
                 _pendingAdBreak = null;
-                MayaAds.recordVideo('playback ${pending}s: ${MayaAds.eligibilityStatus}');
+                MayaAds.recordVideo(
+                  'playback ${pending}s: ${MayaAds.eligibilityStatus}',
+                );
               }
             }
-          } else if (MayaAds.canShow && _adPlayMs >= 45000 && !_adPreloadRequested) {
+          } else if (MayaAds.canShow &&
+              _adPlayMs >= 45000 &&
+              !_adPreloadRequested) {
             _adPreloadRequested = true;
             unawaited(MayaAds.prepareInterstitial());
           }
@@ -13499,6 +13739,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           );
         _qualityUrl = url.toString();
         _activeVariants = media.variants;
+        _sourceDuration = media.sourceDuration;
         if (selected.isEmpty && media.variants.isNotEmpty) {
           _selectedQuality =
               media.variants
@@ -13514,7 +13755,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         if (!mounted) return;
         _qualityUrl = '${post['media'] ?? ''}';
       }
-      await _initVideo(refreshLink: true);
+      await _initVideo(
+        refreshLink: true,
+        startPosition: position,
+        playWhenReady: _pendingPlay,
+      );
       for (
         var i = 0;
         i < 120 && mounted && !_isInitialized && !_hasError;
@@ -13522,8 +13767,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       ) {
         await Future<void>.delayed(const Duration(milliseconds: 250));
       }
-      if (mounted && _isInitialized && position > Duration.zero)
-        await _seekTo(position);
     } catch (error) {
       if (mounted)
         setState(() {
@@ -13638,7 +13881,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       return;
     }
     if (status == 503 &&
-        _preparationRetries < 2 &&
+        _preparationRetries < 12 &&
         message.toLowerCase().contains('preparing')) {
       _preparationRetries++;
       setState(() => _streamError = 'Preparing this quality…');
@@ -13646,20 +13889,29 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       if (mounted &&
           attempt == _playbackAttempt &&
           (ModalRoute.of(context)?.isCurrent ?? true))
-        await _initVideo();
+        await _initVideo(
+          startPosition: _pendingStartPosition,
+          playWhenReady: _pendingPlay,
+        );
       return;
     }
     setState(() => _streamError = message);
   }
 
-  Future<void> _initVideo({bool refreshLink = false}) async {
+  Future<void> _initVideo({
+    bool refreshLink = false,
+    Duration startPosition = Duration.zero,
+    bool playWhenReady = true,
+  }) async {
+    _pendingStartPosition = startPosition;
+    _pendingPlay = playWhenReady;
     unawaited(_mayaKeepAwake(false));
     final attempt = ++_playbackAttempt;
     final oldController = _betterPlayerController;
     final oldDirect = _directPlayer;
     _betterPlayerController = null;
     _directPlayer = null;
-    oldController?.dispose();
+    oldController?.dispose(forceDispose: true);
     if (oldDirect != null) unawaited(oldDirect.dispose());
     setState(() {
       _hasError = false;
@@ -13682,6 +13934,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         realVideoUrl = media.stream.toString();
         _qualityUrl = realVideoUrl;
         _activeVariants = media.variants;
+        _sourceDuration = media.sourceDuration;
       } catch (error) {
         if (mounted && attempt == _playbackAttempt)
           setState(() {
@@ -13739,7 +13992,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       ),
       allowedScreenSleep: false,
       autoDispose: false,
-      autoPlay: true,
+      autoPlay: false,
       aspectRatio: null,
       fit: BoxFit.contain,
       errorBuilder: (context, errorMessage) {
@@ -13781,6 +14034,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final controller = BetterPlayerController(config);
     _betterPlayerController = controller;
     final initialized = Completer<void>();
+    bool starting = false;
     void showFailure() {
       if (!mounted ||
           !identical(_betterPlayerController, controller) ||
@@ -13790,9 +14044,17 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       if (!_isInitialized) {
         _betterPlayerController = null;
         scheduleMicrotask(() {
-          controller.dispose();
+          controller.dispose(forceDispose: true);
           if (mounted && attempt == _playbackAttempt) {
-            unawaited(_tryDirectPlayback(attempt, stream, headers));
+            unawaited(
+              _tryDirectPlayback(
+                attempt,
+                stream,
+                headers,
+                startPosition,
+                playWhenReady,
+              ),
+            );
           }
         });
         return;
@@ -13810,14 +14072,32 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         showFailure();
       } else if (event.betterPlayerEventType ==
               BetterPlayerEventType.initialized &&
-          !initialized.isCompleted) {
-        initialized.complete();
-        setState(() => _isInitialized = true);
-        _resetControlTimer();
-        _startWatchTracking();
-        unawaited(_recordStarted());
-        unawaited(_mayaKeepAwake(true));
-        _captureThumbnail();
+          !initialized.isCompleted &&
+          !starting) {
+        starting = true;
+        unawaited(() async {
+          try {
+            await controller.seekTo(startPosition);
+            if (!mounted ||
+                attempt != _playbackAttempt ||
+                !identical(_betterPlayerController, controller))
+              return;
+            if (playWhenReady) await controller.play();
+            if (!mounted ||
+                attempt != _playbackAttempt ||
+                !identical(_betterPlayerController, controller))
+              return;
+            if (!initialized.isCompleted) initialized.complete();
+            setState(() => _isInitialized = true);
+            _resetControlTimer();
+            _startWatchTracking();
+            unawaited(_recordStarted());
+            unawaited(_mayaKeepAwake(playWhenReady));
+            _captureThumbnail();
+          } catch (_) {
+            showFailure();
+          }
+        }());
       }
     });
     try {
@@ -13834,6 +14114,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     int attempt,
     Uri stream,
     Map<String, String> headers,
+    Duration startPosition,
+    bool playWhenReady,
   ) async {
     final direct = VideoPlayerController.networkUrl(
       stream,
@@ -13864,7 +14146,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           showError();
         }
       });
-      await direct.play();
+      await direct.seekTo(startPosition);
+      if (!isActive()) return;
+      if (playWhenReady) await direct.play();
       if (!isActive() || _hasError) return;
       setState(() {
         _directPlayerReady = true;
@@ -14126,7 +14410,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _positionTicker?.cancel();
-    if (!MayaAds.scheduledVideoAvailable && _adPlayMs >= 60000 && !_hasError && _recordedPlayback) MayaAds.qualifyVideoExit();
+    if (!MayaAds.scheduledVideoAvailable &&
+        _adPlayMs >= 60000 &&
+        !_hasError &&
+        _recordedPlayback)
+      MayaAds.qualifyVideoExit();
     unawaited(_mayaKeepAwake(false));
     _statsSub?.cancel();
     _likeSub?.cancel();
@@ -14135,7 +14423,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _feedbackTimer?.cancel();
     _watchTimer?.cancel();
     _playbackAttempt++;
-    _betterPlayerController?.dispose();
+    _betterPlayerController?.dispose(forceDispose: true);
     final direct = _directPlayer;
     _directPlayer = null;
     if (direct != null) unawaited(direct.dispose());
@@ -14152,6 +14440,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _togglePlayback() async {
+    _pendingPlay = !_playing;
     if (_playing) {
       await _directPlayer?.pause();
       await _betterPlayerController?.pause();
@@ -14537,7 +14826,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         final post = await MayaChannelsApi.request(_channelPostPath);
         final url = _mediaLink('${post['media'] ?? ''}');
         if (url == null || !mounted) return;
-        await MayaAds.videoTransition(context, placement: 'before download', beforeDisplay: _pauseForDownloadAd);
+        await MayaAds.videoTransition(
+          context,
+          placement: 'before download',
+          beforeDisplay: _pauseForDownloadAd,
+        );
         if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
         unawaited(
           MayaDownloads.start(
@@ -14576,7 +14869,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       );
       return;
     }
-    await MayaAds.videoTransition(context, placement: 'before download', beforeDisplay: _pauseForDownloadAd);
+    await MayaAds.videoTransition(
+      context,
+      placement: 'before download',
+      beforeDisplay: _pauseForDownloadAd,
+    );
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     unawaited(
       MayaDownloads.start(
@@ -14730,7 +15027,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _qualityUrl = variant.url.toString();
     _selectedQuality = variant.label;
     try {
-      await _initVideo();
+      await _initVideo(startPosition: position, playWhenReady: wasPlaying);
       // Fallback video_player initialization can finish after BetterPlayer fails.
       for (
         var i = 0;
@@ -14743,17 +15040,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       if (_hasError || !_isInitialized) {
         _qualityUrl = previous;
         _selectedQuality = previousLabel;
-        await _initVideo();
+        await _initVideo(startPosition: position, playWhenReady: wasPlaying);
         _showFeedback(
           'Quality unavailable on this device; restored previous stream',
         );
       } else {
         _setSpeed(_playbackSpeed);
-        await _seekTo(position);
-        if (!wasPlaying) {
-          await _directPlayer?.pause();
-          await _betterPlayerController?.pause();
-        }
+        // Initialization restores position before playing, including rollback.
       }
     } finally {
       _qualityChanging = false;
@@ -14921,10 +15214,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         },
         child: Scaffold(
           backgroundColor: Colors.black,
-          body: SafeArea(child: Column(children: [
-            Expanded(child: _buildUnifiedPlayback()),
-            if (!_screenLocked) const MayaAdSlot(key: ValueKey('fullscreen_player_banner')),
-          ])),
+          body: SafeArea(
+            child: Column(
+              children: [
+                Expanded(child: _buildUnifiedPlayback()),
+                if (!_screenLocked)
+                  const MayaAdSlot(key: ValueKey('fullscreen_player_banner')),
+              ],
+            ),
+          ),
         ),
       );
     return Scaffold(
@@ -14932,7 +15230,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       appBar: AppBar(
         title: const MayaBrandTitle(section: 'Player'),
         actions: [
-          IconButton(tooltip: 'AI translation trial', icon: const Icon(Icons.translate), onPressed: () => MayaAI.open(context)),
+          IconButton(
+            tooltip: 'AI translation trial',
+            icon: const Icon(Icons.translate),
+            onPressed: () => MayaAI.open(context),
+          ),
           IconButton(
             onPressed: _shareVideoLink,
             icon: const Icon(Icons.share_outlined),
@@ -14948,7 +15250,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           ),
           Expanded(
             child: ListView(
-              padding: EdgeInsets.symmetric(horizontal: ((MediaQuery.of(context).size.width - 320) / 2).clamp(0.0, 16.0).toDouble(), vertical: 16),
+              padding: EdgeInsets.symmetric(
+                horizontal:
+                    ((MediaQuery.of(context).size.width - 320) / 2)
+                        .clamp(0.0, 16.0)
+                        .toDouble(),
+                vertical: 16,
+              ),
               children: [
                 const MayaCombinedAdSlot(key: ValueKey('player_banner')),
                 Text(
@@ -17097,6 +17405,7 @@ class MayaResolvedMedia {
   final String kind;
   final String duration;
   final Uri? stream;
+  final Duration sourceDuration;
   final List<MayaPlaybackVariant> variants;
   final List<MayaMediaOption> downloads;
   const MayaResolvedMedia({
@@ -17106,6 +17415,7 @@ class MayaResolvedMedia {
     this.kind = 'video',
     this.duration = '',
     this.stream,
+    this.sourceDuration = Duration.zero,
     this.variants = const [],
     this.downloads = const [],
   });
@@ -17185,6 +17495,13 @@ class MayaResolvedMedia {
     final raw = jsonDecode(response.body);
     if (raw is! Map) throw const FormatException('Invalid media response');
     final stream = _mediaLink('${raw['stream_url'] ?? raw['streamUrl'] ?? ''}');
+    final sourceDuration =
+        raw['is_live'] == true
+            ? Duration.zero
+            : _mayaSourceDuration(
+              raw['duration_seconds'],
+              '${raw['duration_label'] ?? ''}',
+            );
     final variants = <MayaPlaybackVariant>[];
     final downloads = <MayaMediaOption>[];
     for (final row
@@ -17194,7 +17511,12 @@ class MayaResolvedMedia {
       final label = '${row['label'] ?? 'Original'}';
       if (url != null)
         variants.add(
-          MayaPlaybackVariant(label, url, codec: '${row['codec'] ?? ''}'),
+          MayaPlaybackVariant(
+            label,
+            url,
+            codec: '${row['codec'] ?? ''}',
+            duration: sourceDuration,
+          ),
         );
       final download = _mediaLink('${row['download_url'] ?? ''}');
       final prepare = _mediaLink('${row['prepare_url'] ?? ''}');
@@ -17210,7 +17532,9 @@ class MayaResolvedMedia {
         );
     }
     if (variants.isEmpty && stream != null)
-      variants.add(MayaPlaybackVariant('Original', stream));
+      variants.add(
+        MayaPlaybackVariant('Original', stream, duration: sourceDuration),
+      );
     if (downloads.isEmpty && stream != null && !stream.path.endsWith('.m3u8')) {
       downloads.add(MayaMediaOption('Original', download: stream));
     }
@@ -17220,6 +17544,7 @@ class MayaResolvedMedia {
       uploader: '${raw['uploader'] ?? source.host}',
       kind: '${raw['kind'] ?? 'video'}',
       duration: '${raw['duration_label'] ?? ''}',
+      sourceDuration: sourceDuration,
       stream: stream,
       variants: variants,
       downloads: downloads,
@@ -17330,6 +17655,7 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
                     widget.source.toString(),
                   ).replaceFirst('external_', ''),
                   variants: media.variants,
+                  sourceDuration: media.sourceDuration,
                 ),
           ),
         );
