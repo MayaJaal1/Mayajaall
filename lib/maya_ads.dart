@@ -10,25 +10,19 @@ class MayaAds {
   static const enabled = bool.fromEnvironment('MAYA_ADS_ENABLED');
   static const adsterraEnabled = bool.fromEnvironment('MAYA_ADSTERRA_ENABLED');
   static const _smartLink = 'https://asiafilm.org/4/f7bd6c5886121d8756d230b5c2575d36';
-  static bool get smartLinkAllowed => available && adsterraEnabled && !test && consent == true && !breakActive;
-  static const test = bool.fromEnvironment('MAYA_ADS_TRIAL');
+  static bool get smartLinkAllowed => available && _loaded && adsterraEnabled && consent != false && !breakActive;
+  static const test = false; // Production only; retained for source compatibility.
   // Enable only after verifying non-targeted delivery, audience and regional privacy requirements.
   static const contextualApproved = bool.fromEnvironment('MAYA_ADS_CONTEXTUAL_APPROVED');
   static const startEnabled = bool.fromEnvironment('MAYA_STARTIO_ENABLED');
   static const inmobiEnabled = bool.fromEnvironment('MAYA_INMOBI_ENABLED');
   static const startContextualApproved = bool.fromEnvironment('MAYA_STARTIO_CONTEXTUAL_APPROVED');
   static const _bridge = MethodChannel('mayajaal/ads');
-  static const _oldConsentKey = test ? 'maya_ads_trial_consent_v2' : 'maya_ads_live_consent_v2';
-  static const _consentKey = test ? 'maya_ads_trial_consent_v3' : 'maya_ads_live_consent_v3';
-  static const _adFreeKey = test ? 'maya_ads_trial_free_until_v2' : 'maya_ads_live_free_until_v2';
-  static const _vastTestTag = String.fromEnvironment('MAYA_VAST_TEST_TAG');
-  // Production in-stream ads require a separately approved integration. Never use the sample tag for revenue.
-  static bool get scheduledVideoAvailable => available && (test || startEnabled || inmobiEnabled);
-  static Future<void> playScheduledVideo() async {
-    if (!canShow || !test) return;
-    try { await _bridge.invokeMethod<bool>('scheduledVideoTest', _vastTestTag); }
-    catch (e) { debugPrint('MayaAds VAST trial: $e'); }
-  }
+  static const _oldConsentKey = 'maya_ads_live_consent_v2';
+  static const _consentKey = 'maya_ads_live_consent_v3';
+  static const _adFreeKey = 'maya_ads_live_free_until_v2';
+  // Real video interstitials only; no sample VAST tags in a production build.
+  static bool get scheduledVideoAvailable => available && (startEnabled || inmobiEnabled);
   static final changes = ValueNotifier<int>(0);
   static int retryGeneration = 0;
   static DateTime? _lastManualRetry;
@@ -37,6 +31,8 @@ class MayaAds {
   static bool? consent;
   static DateTime? adFreeUntil;
   static Timer? _expiry;
+  static Timer? _sdkRecovery;
+  static int _recoveryAttempts = 0;
   static bool _loaded = false;
   static bool sdkReady = false;
   static bool configuring = false;
@@ -63,8 +59,8 @@ class MayaAds {
   static Future<void>? _loading;
   static DateTime? _qualifiedExit;
   static bool get available => enabled && Platform.isAndroid;
-  static bool get _startPermitted => startEnabled && (consent == true || (!test && startContextualApproved && consent == null));
-  static bool get _inmobiPermitted => inmobiEnabled && (consent == true || (!test && contextualApproved && consent == null));
+  static bool get _startPermitted => startEnabled && (consent == true || (startContextualApproved && consent == null));
+  static bool get _inmobiPermitted => inmobiEnabled && (consent == true || (contextualApproved && consent == null));
   static bool get permitted => available && (_startPermitted || _inmobiPermitted || smartLinkAllowed);
   static bool get canShow => available && (_startPermitted || _inmobiPermitted) && sdkReady && !breakActive;
   static String get eligibilityStatus {
@@ -104,7 +100,22 @@ class MayaAds {
       });
     }
   }
+  static void _scheduleSdkRecovery() {
+    _sdkRecovery?.cancel();
+    if (!available || !(_startPermitted || _inmobiPermitted) || sdkReady || _recoveryAttempts >= 4) return;
+    final delay = [60, 120, 240, 300][_recoveryAttempts];
+    _sdkRecovery = Timer(Duration(seconds: delay), () async {
+      if (!available || !(_startPermitted || _inmobiPermitted) || sdkReady) return;
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed || configuring || breakActive) {
+        _scheduleSdkRecovery();
+        return;
+      }
+      _recoveryAttempts++;
+      await _configure(true);
+    });
+  }
   static Future<void> _configure(bool allowed) async {
+    _sdkRecovery?.cancel();
     configuring = true;
     sdkReady = false;
     sdkStatus = allowed ? 'Initializing ad networks…' : 'Advertising disabled';
@@ -122,6 +133,8 @@ class MayaAds {
       debugPrint('MayaAds configure: $e');
     } finally {
       configuring = false;
+      if (sdkReady || !allowed) { _recoveryAttempts = 0; }
+      if (allowed && !sdkReady) _scheduleSdkRecovery();
       changes.value++;
     }
   }
@@ -159,10 +172,10 @@ class MayaAds {
 
   /// Load the first video creative while content plays, without showing an ad.
   static Future<String?> preloadFirstVideo(BuildContext context) async {
-    if (!canShow || test || _videoTransitionBusy || !_visibleRoute(context)) return null;
+    if (!canShow || _videoTransitionBusy || !_visibleRoute(context)) return null;
     try {
       recordVideo('First playback break: preloading video / approved interstitial fallback');
-      final result = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 26));
+      final result = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 37));
       recordVideo('First playback preload: ${result ?? 'unavailable'}');
       return result;
     } catch (e) {
@@ -171,7 +184,7 @@ class MayaAds {
     }
   }
 
-  /// Start.io VIDEO interstitial; approved InMobi interstitial as fallback. Not VAST.
+  /// Start.io VIDEO, approved InMobi interstitial, then Start.io standard interstitial. Not VAST.
   /// Failure/no-fill never prevents playback or download. The native layer caps requests.
   static Future<void> videoTransition(BuildContext context, {
     required String placement, Future<void> Function()? beforeDisplay, bool Function()? mayDisplay,
@@ -189,18 +202,18 @@ class MayaAds {
         unawaited(load());
         return;
       }
-      recordVideo('$placement: requesting Start.io VIDEO / InMobi interstitial fallback');
+      recordVideo('$placement: requesting video / approved interstitial fallback');
       String? status = prepared == null
-          ? await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 26))
+          ? await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 37))
           : await prepared;
       // A speculative request may have been skipped before reaching the SDK.
       // Do not immediately repeat an actual no-fill or timeout request.
       if (prepared != null && (status == null || status == 'Activity not focused/visible' ||
           status == 'Another full-screen ad is busy' || status == 'Start.io disabled or SDK not ready' || status == 'No permitted network ready') &&
           canShow && _visibleRoute(context) && (mayDisplay == null || mayDisplay())) {
-        status = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 26));
+        status = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 37));
       }
-      if (status != 'ready' && status != 'ready: InMobi interstitial') {
+      if (status != 'ready' && status != 'ready: InMobi interstitial' && status != 'ready: Start.io interstitial') {
         recordVideo('Full-screen ad ($placement): ${status ?? "unavailable"}');
         return;
       }
@@ -251,69 +264,32 @@ class _AdsSettings extends StatefulWidget {
 class _AdsSettingsState extends State<_AdsSettings> {
   bool busy = false;
   String message = '';
-  bool showDiagnostic = false;
-  int diagnosticGeneration = 0;
   @override void initState() { super.initState(); unawaited(MayaAds.load()); }
   Future<void> _choose(bool allowed) async {
-    setState(() { busy = true; showDiagnostic = false; message = ''; });
+    setState(() { busy = true; message = ''; });
     try { await MayaAds.setConsent(allowed); }
-    catch (_) { if (mounted) setState(() => message = 'Could not save your choice. Please retry.'); }
+    catch (_) { if (mounted) setState(() => message = 'Could not save your privacy choice. Please retry.'); }
     finally { if (mounted) setState(() => busy = false); }
-  }
-  Future<void> _retry() async {
-    setState(() { busy = true; showDiagnostic = false; message = ''; });
-    try {
-      final ok = await MayaAds.retryAds();
-      if (!mounted) return;
-      setState(() {
-        showDiagnostic = ok;
-        if (ok) diagnosticGeneration++;
-        message = ok ? 'Checking one visible banner. See delivery status above.' :
-          MayaAds.breakActive ? 'An existing ad-free reward is still active.' :
-          !MayaAds.sdkReady ? MayaAds.sdkStatus : 'Retry limited to once per minute.';
-      });
-    } catch (e) {
-      if (mounted) setState(() => message = 'Retry failed: $e');
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
   }
   @override Widget build(BuildContext context) => Scaffold(
     backgroundColor: const Color(0xff080e0b),
     appBar: AppBar(title: const Text('Privacy preferences')),
-    body: ValueListenableBuilder<int>(valueListenable: MayaAds.changes, builder: (_, __, ___) => ListView(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 24), children: [
-      const Icon(Icons.shield_outlined, color: Color(0xff00e676), size: 54),
-      const SizedBox(height: 20),
-      const Text('Your choice. Your experience.', style: TextStyle(fontSize: 27, color: Colors.white, fontWeight: FontWeight.w700)),
+    body: ValueListenableBuilder<int>(valueListenable: MayaAds.changes, builder: (_, __, ___) => ListView(
+      padding: const EdgeInsets.all(20), children: [
+      const Icon(Icons.shield_outlined, color: Color(0xff00e676), size: 44),
+      const SizedBox(height: 16),
+      const Text('Advertising and data privacy', style: TextStyle(fontSize: 22, color: Colors.white, fontWeight: FontWeight.w700)),
       const SizedBox(height: 12),
-      const Text('MayaJaal uses Start.io and InMobi to show ads, and Adsterra for optional sponsored links that open an external advertiser page. The ad SDK may collect and use advertising identifiers, device and network information to deliver and measure ads. Non-targeted ads may be shown where permitted. If consent is required, enable only if you are 18 or older and agree to the processing described. You can disable in-app ads here. Core features do not depend on this choice.', style: TextStyle(color: Colors.white70, height: 1.45)),
-      if (MayaAds.test) const Padding(padding: EdgeInsets.only(top: 12), child: Text('Developer build: keep both networks in test mode. No real earnings.', style: TextStyle(color: Colors.amber))),
-      const SizedBox(height: 20),
-      FilledButton(onPressed: busy ? null : () => _choose(true), child: const Text('I am 18+ and allow ads')),
-      OutlinedButton(onPressed: busy ? null : () => _choose(false), child: const Text('Do not allow ads')),
-      const SizedBox(height: 12),
-      Text(MayaAds.permitted ? 'Ads enabled' : 'Ads disabled', style: const TextStyle(color: Colors.white70)),
-      Text('Build: ${MayaAds.test ? 'Test' : 'Production'}; ads ${MayaAds.enabled ? 'ON' : 'OFF'}', style: const TextStyle(color: Colors.white70)),
-      Text('Networks in APK: Start.io ${MayaAds.startEnabled ? 'ON' : 'OFF'} / InMobi ${MayaAds.inmobiEnabled ? 'ON' : 'OFF'}', style: const TextStyle(color: Colors.white70)),
-      Text('Eligibility: ${MayaAds.eligibilityStatus}', style: const TextStyle(color: Colors.white70)),
-      const SizedBox(height: 12),
-      Text('SDK: ${MayaAds.sdkStatus}', style: const TextStyle(color: Colors.white70)),
-      ValueListenableBuilder<String>(valueListenable: MayaAds.deliveryStatus, builder: (_, value, __) => Text('Ad delivery: $value', style: const TextStyle(color: Colors.white70))),
-      ValueListenableBuilder<String>(valueListenable: MayaAds.videoStatus, builder: (_, value, __) => Text('Video ad: $value', style: const TextStyle(color: Colors.white70))),
-      ValueListenableBuilder<List<String>>(valueListenable: MayaAds.videoHistory, builder: (_, entries, __) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        for (final entry in entries) Padding(padding: const EdgeInsets.only(top: 4), child: Text(entry, style: const TextStyle(color: Colors.white60, fontSize: 12))),
-      ])),
-      ValueListenableBuilder<Map<String, String>>(valueListenable: MayaAds.slotStatuses, builder: (_, values, __) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const SizedBox(height: 8),
-        const Text('Ad placements', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white70)),
-        for (final entry in values.entries) Padding(padding: const EdgeInsets.only(top: 5), child: Text('${entry.key}: ${entry.value}', style: const TextStyle(fontSize: 12, color: Colors.white60))),
-      ])),
-      Text('Permitted networks: ${MayaAds.networkNames.isEmpty ? 'None' : MayaAds.networkNames}', style: const TextStyle(color: Colors.white70)),
-      if (MayaAds.permitted) OutlinedButton(onPressed: busy || MayaAds.configuring || MayaAds.breakActive ? null : _retry, child: const Text('Retry ad connection')),
-      if (MayaAds.breakActive) Text('Existing ad-free reward ends at ${MayaAds.adFreeUntil!.toLocal()}. Ads will resume automatically.', style: const TextStyle(color: Color(0xff00e676))),
-      if (showDiagnostic && MayaAds.canShow) MayaAdSlot(key: ValueKey(diagnosticGeneration), retryAutomatically: false),
+      const Text('MayaJaal is supported by ads. Limited advertising is automatic where permitted. Start.io and InMobi may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. You can choose whether to allow optional ad data processing. If you decline, SDKs that require your permission will not be used. Core features remain available. Sponsored links are optional and open external advertiser sites.', style: TextStyle(color: Colors.white70, height: 1.5)),
+      if (MayaAds.available && (MayaAds.startEnabled || MayaAds.inmobiEnabled || MayaAds.adsterraEnabled)) ...[
+        const SizedBox(height: 24),
+        Text(MayaAds.consent == true ? 'Data choice: permission granted' : MayaAds.consent == false ? 'Data choice: permission declined' : 'Data choice: not set', style: const TextStyle(color: Colors.white70)),
+        const SizedBox(height: 12),
+        OutlinedButton(onPressed: busy ? null : () => _choose(true), child: const Text('I am 18+ and allow optional ad data processing')),
+        OutlinedButton(onPressed: busy ? null : () => _choose(false), child: const Text('Decline optional ad data processing')),
+      ],
       if (busy) const LinearProgressIndicator(),
-      if (message.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(message, style: const TextStyle(color: Colors.white70))),
+      if (message.isNotEmpty) Text(message, style: const TextStyle(color: Colors.white70)),
     ])),
   );
 }
@@ -466,22 +442,28 @@ class MayaVideoAdSchedule {
 }
 
 /// Separate, clearly labelled optional advertiser link; never auto-opened.
-class MayaSponsoredLink extends StatelessWidget {
+class MayaSponsoredLink extends StatefulWidget {
   final bool active;
   const MayaSponsoredLink({super.key, this.active = true});
+  @override State<MayaSponsoredLink> createState() => _MayaSponsoredLinkState();
+}
+
+class _MayaSponsoredLinkState extends State<MayaSponsoredLink> {
+  @override void initState() { super.initState(); unawaited(MayaAds.load()); }
   @override Widget build(BuildContext context) => ValueListenableBuilder<int>(
     valueListenable: MayaAds.changes,
     builder: (context, _, __) {
-      if (!active || !MayaAds.smartLinkAllowed || ModalRoute.of(context)?.isCurrent != true) return const SizedBox.shrink();
+      if (!widget.active || !MayaAds.smartLinkAllowed || ModalRoute.of(context)?.isCurrent != true) return const SizedBox.shrink();
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         child: OutlinedButton.icon(
           icon: const Icon(Icons.open_in_new, size: 16),
-          label: const Text('Sponsored · Open advertiser'),
+          label: const Text('Sponsored · Visit advertiser'),
           onPressed: () async {
-            if (!MayaAds.smartLinkAllowed || ModalRoute.of(context)?.isCurrent != true) return;
+            if (!MayaAds.smartLinkAllowed || ModalRoute.of(context)?.isCurrent != true || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
             try {
               final opened = await launchUrl(Uri.parse(MayaAds._smartLink), mode: LaunchMode.externalApplication);
+              debugPrint('MayaAds Adsterra external link launch: $opened');
               if (!opened && context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Sponsored link unavailable')));
             } catch (_) {
               if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Sponsored link unavailable')));
