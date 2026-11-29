@@ -10,7 +10,7 @@ name: Build MayaJaal APK
         type: boolean
         default: false
       ads_enabled:
-        description: Enable approved Start.io, InMobi and Adsterra placements (provider approval required)
+        description: Enable approved Start.io and InMobi placements (provider approval required)
         type: boolean
         default: true
 permissions:
@@ -28,17 +28,16 @@ jobs:
       shell: bash
       env:
         ADS_REQUESTED: ${{ github.event_name == 'push' || inputs.ads_enabled }}
-        ADS_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true' }}
+        ADS_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' }}
         START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
         INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' }}
-        ADSTERRA_APPROVED: ${{ vars.MAYA_ADSTERRA_APPROVED == 'true' }}
       run: |
         set -euo pipefail
         if [[ "$ADS_REQUESTED" == "true" && "$ADS_APPROVED" != "true" ]]; then
           echo "::error::No approved production ad network. Verify live eligibility and repository approval variables."
           exit 1
         fi
-        echo "Production build; Start.io: $START_APPROVED / InMobi: $INMOBI_APPROVED / Adsterra: $ADSTERRA_APPROVED" | tee -a "$GITHUB_STEP_SUMMARY"
+        echo "Production build; Start.io: $START_APPROVED / InMobi: $INMOBI_APPROVED" | tee -a "$GITHUB_STEP_SUMMARY"
     - name: Verify required files
       shell: bash
       run: |
@@ -172,7 +171,7 @@ jobs:
       env:
         MAYA_START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
         MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true')) }}
+        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         # This workflow owns these generated Gradle files. Keep one DSL per generated file.
@@ -454,6 +453,7 @@ jobs:
             private final Handler ui = new Handler(Looper.getMainLooper());
             private final ArrayList<Consumer<Boolean>> waiting = new ArrayList<>();
             private final ArrayList<Slot> slots = new ArrayList<>();
+            private int slotNetworkSequence=0;
             private boolean allowed, ready, initializing, closed, foreground;
             private boolean startAllowed, inmobiAllowed, startReady, startLoading, startShowing;
             private StartAppAd startFull;
@@ -822,7 +822,7 @@ jobs:
                 final FrameLayout root=new FrameLayout(activity);
                 final MethodChannel pipe;
                 final boolean nativeAd,mrec;
-                boolean disposed,started;
+                boolean disposed,started, triedStart, triedInMobi;
                 Banner startBanner;
                 Mrec startMrec;
                 StartAppNativeAd startNative;
@@ -831,13 +831,17 @@ jobs:
                 String primaryFailure="";
                 InMobiBanner banner;
                 InMobiNative nativeUnit;
+                boolean inmobiLoaded;
                 Slot(int id,boolean isNative,boolean isMrec){
                     nativeAd=isNative;mrec=isMrec;pipe=new MethodChannel(messenger,"mayajaal/ads/view/"+id);
                     pipe.setMethodCallHandler((call,result)->{
                         if(!"load".equals(call.method)){result.notImplemented();return;}
                         result.success(null);
                         if(disposed || started)return;started=true;
-                        if(startAllowed && startReady) loadStart(); else {
+                        boolean both=startAllowed && startReady && inmobiAllowed && !mrec;
+                        if(both && (slotNetworkSequence++ % 2 == 1)) loadBackup();
+                        else if(startAllowed && startReady) loadStart();
+                        else {
                             if(startAllowed) primaryFailure="Start.io SDK unavailable";
                             loadBackup();
                         }
@@ -848,9 +852,16 @@ jobs:
                 void status(String message){if(!disposed){Log.i(TAG,message);pipe.invokeMethod("status",message);}}
                 void loadBackup(){
                     if(mrec){fail("No approved backup MREC placement");return;}
-                    if(!inmobiAllowed){fail("InMobi not enabled or permitted in this build");return;}
+                    if(triedInMobi || !inmobiAllowed){fail("InMobi not enabled or already attempted");return;}
+                    triedInMobi=true;
                     status((primaryFailure.isEmpty()?"":primaryFailure+"; ")+"InMobi: initializing / requesting ad");
-                    ensure(ok->{if(disposed)return;if(!ok || !visible() || !allowed){fail("InMobi SDK unavailable or screen not visible");return;} if(nativeAd)loadNative();else loadBanner();});
+                    ensure(ok->{if(disposed)return;if(!ok || !visible() || !allowed){inmobiFailed("InMobi SDK unavailable or screen not visible");return;} if(nativeAd)loadNative();else loadBanner();});
+                }
+                void inmobiFailed(String reason){
+                    if(disposed)return;
+                    if(!triedStart && startAllowed && startReady && allowed && visible()){
+                        primaryFailure=reason;stopInMobi();loadStart();
+                    }else fail(reason);
                 }
                 void startFailed(String reason){
                     if(disposed || startFinished)return;startFinished=true;
@@ -858,6 +869,7 @@ jobs:
                     Log.i(TAG,primaryFailure); stopStart();loadBackup();
                 }
                 void loadStart(){
+                    triedStart=true;startFinished=false;
                     status("Start.io: requesting "+(nativeAd?"native":mrec?"MREC":"banner")+" ad");
                     try{
                         if(nativeAd){
@@ -907,11 +919,13 @@ jobs:
                     try{
                         banner=new InMobiBanner(activity,BANNER);
                         banner.setListener(new BannerAdEventListener(){
-                            @Override public void onAdLoadSucceeded(InMobiBanner a,AdMetaInfo info){ui.post(()->{if(!disposed && banner==a)loaded();});}
-                            @Override public void onAdLoadFailed(InMobiBanner a,InMobiAdRequestStatus status){ui.post(()->{if(!disposed && banner==a)fail("InMobi banner: "+status.getMessage());});}
+                            @Override public void onAdLoadSucceeded(InMobiBanner a,AdMetaInfo info){ui.post(()->{if(!disposed && banner==a){inmobiLoaded=true;loaded();}});}
+                            @Override public void onAdLoadFailed(InMobiBanner a,InMobiAdRequestStatus status){ui.post(()->{if(!disposed && banner==a)inmobiFailed("InMobi banner: "+status.getMessage());});}
                         });
+                        final InMobiBanner requested=banner;
                         root.addView(banner,new FrameLayout.LayoutParams(dp(320),dp(50),Gravity.CENTER));banner.load();
-                    }catch(RuntimeException | LinkageError e){fail("Banner: "+e.getMessage());}
+                        ui.postDelayed(()->{if(!disposed && banner==requested && !inmobiLoaded)inmobiFailed("InMobi banner timeout");},12000);
+                    }catch(RuntimeException | LinkageError e){inmobiFailed("Banner: "+e.getMessage());}
                 }
                 void loadNative(){
                     try{
@@ -919,11 +933,12 @@ jobs:
                             @Override public void onAdLoadSucceeded(InMobiNative a,AdMetaInfo info){ui.post(()->{
                                 if(disposed || nativeUnit!=a)return;
                                 if(!allowed || !visible()){fail("Native no longer visible");return;}
-                                try{render(a);loaded();}catch(RuntimeException | LinkageError e){fail("Native render: "+e.getMessage());}
+                                try{render(a);inmobiLoaded=true;loaded();}catch(RuntimeException | LinkageError e){inmobiFailed("Native render: "+e.getMessage());}
                             });}
-                            @Override public void onAdLoadFailed(InMobiNative a,InMobiAdRequestStatus status){ui.post(()->{if(!disposed && nativeUnit==a)fail("Native: "+status.getMessage());});}
-                        });nativeUnit.load();
-                    }catch(RuntimeException | LinkageError e){fail("Native: "+e.getMessage());}
+                            @Override public void onAdLoadFailed(InMobiNative a,InMobiAdRequestStatus status){ui.post(()->{if(!disposed && nativeUnit==a)inmobiFailed("Native: "+status.getMessage());});}
+                        });final InMobiNative requested=nativeUnit;nativeUnit.load();
+                        ui.postDelayed(()->{if(!disposed && nativeUnit==requested && !inmobiLoaded)inmobiFailed("InMobi native timeout");},12000);
+                    }catch(RuntimeException | LinkageError e){inmobiFailed("Native: "+e.getMessage());}
                 }
                 TextView label(String s,int size){TextView t=new TextView(activity);t.setText(s==null?"":s);t.setTextColor(Color.WHITE);t.setTextSize(size);t.setMaxLines(2);return t;}
                 void detach(View v){if(v.getParent() instanceof ViewGroup)((ViewGroup)v.getParent()).removeView(v);}
@@ -946,8 +961,10 @@ jobs:
                     if(icon.getParent()!=null)data.setIconView(icon);ad.registerViewForTracking(data.build());
                 }
                 void stop(){
-                    startFinished=true;stopStart();
-                    InMobiBanner b=banner;banner=null;InMobiNative n=nativeUnit;nativeUnit=null;
+                    startFinished=true;stopStart();stopInMobi();
+                }
+                void stopInMobi(){
+                    InMobiBanner b=banner;banner=null;InMobiNative n=nativeUnit;nativeUnit=null;inmobiLoaded=false;
                     root.removeAllViews();if(b!=null)safe(b::destroy);if(n!=null){safe(n::unTrackViews);safe(n::destroy);}
                 }
                 @Override public View getView(){return root;}
@@ -1297,13 +1314,11 @@ jobs:
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
         MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADSTERRA_APPROVED: ${{ vars.MAYA_ADSTERRA_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true')) }}
+        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         args=(--release --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_ENABLED=true); fi
-        if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADSTERRA_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADSTERRA_ENABLED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADS_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_CONTEXTUAL_APPROVED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then
           if [[ "$MAYA_STARTIO_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_ENABLED=true); fi
@@ -1347,13 +1362,11 @@ jobs:
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
         MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADSTERRA_APPROVED: ${{ vars.MAYA_ADSTERRA_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' || vars.MAYA_ADSTERRA_APPROVED == 'true')) }}
+        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         args=(--release --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_ENABLED=true); fi
-        if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADSTERRA_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADSTERRA_ENABLED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADS_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_CONTEXTUAL_APPROVED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then
           if [[ "$MAYA_STARTIO_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_ENABLED=true); fi
