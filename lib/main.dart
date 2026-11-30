@@ -3222,31 +3222,7 @@ class _NotificationDetailsScreenState extends State<NotificationDetailsScreen> {
           ],
           if (n['type'] == 'link_expiry') ...[
             const SizedBox(height:18),
-            if (RegExp(r'^[a-f0-9]{8}
-            const SizedBox(height: 24),
-            TextButton.icon(
-              icon: const Icon(Icons.forum_outlined),
-              label: const Text('Open channel'),
-              onPressed:
-                  () { Navigator.of(context).pop(); navigatorKey.currentState?.push(
-                    MaterialPageRoute(
-                      builder:
-                          (_) => MayaChannelPage(
-                            channel: ChannelScreen.channels.child(
-                              '${n['channel_id']}',
-                            ),
-                          ),
-                    ),
-                  ); },
-            ),
-          ],
-        ],
-      ),
-    ));
-  }
-}
-
-).hasMatch('${n['linkId'] ?? ''}'))
+            if (RegExp(r'^[a-f0-9]{8}$').hasMatch('${n['linkId'] ?? ''}'))
               OutlinedButton.icon(onPressed: () async {
                 await Clipboard.setData(ClipboardData(text:'/renew_${n['linkId']}'));
                 if (context.mounted) _channelNotice(context,'Renew command copied.');
@@ -3254,28 +3230,104 @@ class _NotificationDetailsScreenState extends State<NotificationDetailsScreen> {
             FilledButton.icon(onPressed: () => launchUrl(Uri.parse('https://t.me/MayaJaalExpiryBot'),mode:LaunchMode.externalApplication),
               icon:const Icon(Icons.open_in_new),label:const Text('Renew in Expiry Bot')),
           ],
-          if (n['channel_id'] != null) ...[
-            const SizedBox(height: 24),
-            TextButton.icon(
-              icon: const Icon(Icons.forum_outlined),
-              label: const Text('Open channel'),
-              onPressed:
-                  () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder:
-                          (_) => MayaChannelPage(
-                            channel: ChannelScreen.channels.child(
-                              '${n['channel_id']}',
-                            ),
-                          ),
-                    ),
-                  ),
-            ),
-          ],
+          if (n['channel_id'] != null)
+            TextButton.icon(icon:const Icon(Icons.forum_outlined),label:const Text('Open channel'),
+              onPressed: () {
+                Navigator.of(context).pop();
+                navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => MayaChannelPage(
+                  channel: ChannelScreen.channels.child('${n['channel_id']}'),
+                )));
+              }),
         ],
       ),
-    );
+    ));
   }
+}
+
+Future<void> _mayaSetPushChoice(String uid, bool enabled) async {
+  if (!_mayaAuthorized(uid)) return;
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setBool('maya_push_choice_v2_$uid',enabled);
+  try {
+    await MayaChannelsApi.request('/account/notification-preferences',method:'PATCH',body:{'push':enabled});
+  } catch (_) { /* In-app notifications remain available offline. */ }
+}
+
+Future<void> showMayaPushDiagnostics(BuildContext context) async {
+  await showModalBottomSheet<void>(
+    context:context,showDragHandle:true,isScrollControlled:true,
+    backgroundColor:AppThemes.kCardBg,
+    builder: (_) => const _MayaPushDiagnostics(),
+  );
+}
+
+class _MayaPushDiagnostics extends StatefulWidget {
+  const _MayaPushDiagnostics();
+  @override
+  State<_MayaPushDiagnostics> createState()=>_MayaPushDiagnosticsState();
+}
+class _MayaPushDiagnosticsState extends State<_MayaPushDiagnostics> {
+  Map<String,String> _status={};
+  bool _busy=false;
+  String _message='';
+  Timer? _timer;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+    _timer=Timer.periodic(const Duration(seconds:3),(_)=>unawaited(_refresh()));
+  }
+  Future<void> _refresh() async {
+    final rows=<String,String>{'SDK':_mayaPushInit,'Login request':_mayaPushLogin,'App ID':oneSignalAppId};
+    try {
+      final uid=FirebaseAuth.instance.currentUser?.uid;
+      rows['Notification permission']=(await Permission.notification.status).isGranted?'Allowed':'Not allowed';
+      final sub=OneSignal.User.pushSubscription;
+      rows['Subscription ID']=(sub.id?.isNotEmpty??false)?'Present':'Missing';
+      rows['FCM device token']=(sub.token?.isNotEmpty??false)?'Present':'Missing';
+      rows['Push subscription']=sub.optedIn==true?'Opted in':'Not opted in';
+      final external=await OneSignal.User.getExternalId();
+      rows['Account association']=uid!=null&&external==uid?'Matched':'Not matched / pending';
+    } catch(e) { rows['Diagnostic error']=e.runtimeType.toString(); }
+    if(mounted) setState(()=>_status=rows);
+  }
+  Future<void> _retry() async {
+    final uid=FirebaseAuth.instance.currentUser?.uid;
+    if(uid==null||!_mayaAuthorized(uid)||_busy)return;
+    setState((){_busy=true;_message='Connecting…';});
+    try {
+      final allowed=await _PermissionQueue.run(()=>OneSignal.Notifications.requestPermission(true));
+      if(!_mayaAuthorized(uid))return;
+      if(!allowed){if(mounted)setState(()=>_message='Permission denied. You can allow it in Android settings.');return;}
+      await OneSignal.login(uid);
+      _mayaPushLogin='Requested';
+      await OneSignal.User.pushSubscription.optIn();
+      await _mayaSetPushChoice(uid,true);
+      if(mounted)setState(()=>_message='Registration requested. Refresh below to check the result.');
+    } catch(e) {
+      if(mounted)setState(()=>_message='Retry failed: ${e.runtimeType}');
+    } finally {if(mounted)setState(()=>_busy=false);await _refresh();}
+  }
+  @override
+  void dispose(){_timer?.cancel();super.dispose();}
+  @override
+  Widget build(BuildContext context)=>SafeArea(child:ConstrainedBox(
+    constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(context).height*.82),
+    child:ListView(shrinkWrap:true,padding:const EdgeInsets.fromLTRB(20,0,20,24),children:[
+      const Icon(Icons.notifications_active_outlined,size:42,color:_mayaMint),
+      const SizedBox(height:12),
+      const Text('Notification connection',textAlign:TextAlign.center,style:TextStyle(fontSize:23,fontWeight:FontWeight.w700)),
+      const SizedBox(height:8),
+      const Text('Private device diagnostics. No API key or device token is displayed.',textAlign:TextAlign.center,style:TextStyle(color:Colors.white60)),
+      const SizedBox(height:12),
+      for(final item in _status.entries)
+        ListTile(dense:true,contentPadding:EdgeInsets.zero,title:Text(item.key),subtitle:Text(item.value,style:const TextStyle(color:_mayaMint))),
+      if(_message.isNotEmpty) Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Text(_message)),
+      FilledButton.icon(onPressed:_busy?null:_retry,icon:const Icon(Icons.sync),label:Text(_busy?'Connecting…':'Allow & retry connection')),
+      TextButton(onPressed:_refresh,child:const Text('Refresh status')),
+      TextButton(onPressed:()=>openAppSettings(),child:const Text('Android notification settings')),
+    ]),
+  ));
 }
 
 Future<void> showMayaNotificationSettings(BuildContext context) async {
@@ -3284,7 +3336,7 @@ Future<void> showMayaNotificationSettings(BuildContext context) async {
       '/account/notification-preferences',
     );
     if (!context.mounted) return;
-    var enabled = data['push'] == true;
+    var enabled = OneSignal.User.pushSubscription.optedIn == true && data['push'] == true;
     var saving = false;
     await showModalBottomSheet<void>(
       context: context,
@@ -3311,7 +3363,7 @@ Future<void> showMayaNotificationSettings(BuildContext context) async {
                       SwitchListTile(
                         title: const Text('Notify me on this phone'),
                         subtitle: const Text(
-                          'Channel updates, reactions and invitations',
+                          'Link expiry, channel posts, reactions and invitations',
                         ),
                         value: enabled,
                         onChanged:
@@ -3344,9 +3396,12 @@ Future<void> showMayaNotificationSettings(BuildContext context) async {
                                       await OneSignal.login(uid);
                                       await OneSignal.User.pushSubscription
                                           .optIn();
+                                      await _mayaSetPushChoice(uid,true);
                                     } else {
                                       await OneSignal.User.pushSubscription
                                           .optOut();
+                                      final uid=FirebaseAuth.instance.currentUser?.uid;
+                                      if(uid!=null)await _mayaSetPushChoice(uid,false);
                                     }
                                     final result =
                                         await MayaChannelsApi.request(
@@ -3370,6 +3425,10 @@ Future<void> showMayaNotificationSettings(BuildContext context) async {
                                   }
                                 },
                       ),
+                      ListTile(leading:const Icon(Icons.monitor_heart_outlined,color:_mayaMint),
+                        title:const Text('Notification connection'),
+                        subtitle:const Text('Check device registration or reconnect'),
+                        onTap:(){Navigator.pop(c);if(context.mounted)unawaited(showMayaPushDiagnostics(context));}),
                       const SizedBox(height: 20),
                     ],
                   ),
@@ -3377,7 +3436,7 @@ Future<void> showMayaNotificationSettings(BuildContext context) async {
           ),
     );
   } catch (e) {
-    if (context.mounted) _channelNotice(context, e);
+    if (context.mounted) await showMayaPushDiagnostics(context);
   }
 }
 
@@ -4556,27 +4615,46 @@ class _AuthGateState extends State<AuthGate> {
   Timer? _restoreTimeout;
 
   Future<void> _requestNotificationPermission(String uid) async {
-    _openPendingMayaPushInbox();
+    unawaited(_openPendingMayaPushInbox());
+    if (_notificationRequestStarted || !mounted || !_mayaAuthorized(uid)) return;
+    _notificationRequestStarted=true;
     try {
       await OneSignal.login(uid);
-    } catch (_) {}
-    if (_notificationRequestStarted || !mounted) return;
-    _notificationRequestStarted = true;
+      _mayaPushLogin='Requested';
+    } catch(e) { _mayaPushLogin='Login failed: ${e.runtimeType}'; }
     try {
       await _PermissionQueue.run(() async {
-        if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
-        final prefs = await SharedPreferences.getInstance();
-        const key = 'maya_native_notification_permission_requested';
-        if (prefs.getBool(key) ?? false) return;
-        final status = await Permission.notification.status;
-        if (status.isGranted || status.isPermanentlyDenied) return;
-        if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
-        await OneSignal.Notifications.requestPermission(false);
-        await prefs.setBool(key, true);
+        if (!mounted || !_mayaAuthorized(uid)) return;
+        final prefs=await SharedPreferences.getInstance();
+        final key='maya_push_choice_v2_$uid';
+        if(prefs.containsKey(key)) return;
+        final navContext=navigatorKey.currentContext;
+        if(navContext==null||!navContext.mounted)return;
+        final allow=await showModalBottomSheet<bool>(
+          context:navContext,showDragHandle:true,backgroundColor:AppThemes.kCardBg,
+          builder:(sheet)=>SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(24,4,24,24),
+            child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+              const Icon(Icons.notifications_active_outlined,size:54,color:_mayaMint),
+              const SizedBox(height:16),
+              const Text('Stay up to date',textAlign:TextAlign.center,style:TextStyle(fontSize:26,fontWeight:FontWeight.w700)),
+              const SizedBox(height:8),
+              const Text('Get link expiry reminders, channel updates and important account alerts. You can change this anytime.',textAlign:TextAlign.center,style:TextStyle(color:Colors.white70,height:1.5)),
+              const SizedBox(height:24),
+              FilledButton(onPressed:()=>Navigator.pop(sheet,true),child:const Text('Allow notifications')),
+              TextButton(onPressed:()=>Navigator.pop(sheet,false),child:const Text('Not now')),
+            ]))),
+        );
+        if(!mounted||!_mayaAuthorized(uid)||allow==null)return;
+        var enabled=false;
+        if(allow) {
+          enabled=await OneSignal.Notifications.requestPermission(false);
+          if(enabled&&_mayaAuthorized(uid))await OneSignal.User.pushSubscription.optIn();
+        } else {
+          await OneSignal.User.pushSubscription.optOut();
+        }
+        if(_mayaAuthorized(uid))await _mayaSetPushChoice(uid,enabled);
       });
-    } catch (_) {
-      // Notifications are optional.
-    }
+    } catch(e) { _mayaPushLogin='Permission or connection error: ${e.runtimeType}'; }
   }
 
   @override
