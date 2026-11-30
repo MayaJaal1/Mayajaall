@@ -111,6 +111,21 @@ Future<void> _openMayaNotice(Map<String, dynamic> n) async {
   );
 }
 
+Future<Map<String,dynamic>?> _mayaResolveNotice(String uid, Map<String,dynamic> data) async {
+  final id=data['maya_notification']?.toString()??'';
+  if(!RegExp(r'^[a-zA-Z0-9_-]{1,160}$').hasMatch(id)||!_mayaAuthorized(uid))return null;
+  if(data['channel_id']!=null){
+    final result=await MayaChannelsApi.request('/account/notifications');
+    for(final item in (result['notifications'] as List? ?? [])){
+      if(item is Map&&(item['id']=='channel_$id'||item['id']==id))return Map<String,dynamic>.from(item);
+    }
+  } else {
+    final snap=await FirebaseDatabase.instance.ref('users/$uid/notifications/$id').get();
+    if(snap.value is Map)return Map<String,dynamic>.from(snap.value as Map)..['id']=id;
+  }
+  return null;
+}
+
 Future<void> _openPendingMayaPushInbox() async {
   final data = _pendingMayaPushData;
   final uid = FirebaseAuth.instance.currentUser?.uid;
@@ -119,22 +134,8 @@ Future<void> _openPendingMayaPushInbox() async {
   _pendingMayaPushData = null;
   _mayaPushOpening = true;
   Map<String, dynamic>? row;
-  try {
-    final id = data['maya_notification']?.toString() ?? '';
-    if (RegExp(r'^[a-zA-Z0-9_-]{1,160}$').hasMatch(id)) {
-      if (data['channel_id'] != null) {
-        final result = await MayaChannelsApi.request('/account/notifications');
-        for (final item in (result['notifications'] as List? ?? [])) {
-          if (item is Map && (item['id'] == 'channel_$id' || item['id'] == id)) {
-            row = Map<String,dynamic>.from(item); break;
-          }
-        }
-      } else {
-        final snap = await FirebaseDatabase.instance.ref('users/$uid/notifications/$id').get();
-        if (snap.value is Map) row = Map<String,dynamic>.from(snap.value as Map)..['id'] = id;
-      }
-    }
-  } catch (_) {} finally { _mayaPushOpening = false; }
+  try { row=await _mayaResolveNotice(uid,data); }
+  catch (_) {} finally { _mayaPushOpening = false; }
   if (!_mayaAuthorized(uid)) return;
   if (row != null) { await _openMayaNotice(row); }
   else {
@@ -3331,113 +3332,50 @@ class _MayaPushDiagnosticsState extends State<_MayaPushDiagnostics> {
 }
 
 Future<void> showMayaNotificationSettings(BuildContext context) async {
-  try {
-    final data = await MayaChannelsApi.request(
-      '/account/notification-preferences',
-    );
-    if (!context.mounted) return;
-    var enabled = OneSignal.User.pushSubscription.optedIn == true && data['push'] == true;
-    var saving = false;
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder:
-          (sheet) => StatefulBuilder(
-            builder:
-                (c, update) => SafeArea(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const ListTile(
-                        title: Text(
-                          'Notification preferences',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        subtitle: Text(
-                          'Your in-app notifications always stay in the bell inbox.',
-                        ),
-                      ),
-                      SwitchListTile(
-                        title: const Text('Notify me on this phone'),
-                        subtitle: const Text(
-                          'Link expiry, channel posts, reactions and invitations',
-                        ),
-                        value: enabled,
-                        onChanged:
-                            saving
-                                ? null
-                                : (value) async {
-                                  update(() => saving = true);
-                                  try {
-                                    if (value) {
-                                      final allowed = await _PermissionQueue.run(
-                                        () => OneSignal
-                                            .Notifications.requestPermission(
-                                          true,
-                                        ),
-                                      );
-                                      if (!allowed) {
-                                        if (c.mounted)
-                                          _channelNotice(
-                                            c,
-                                            'Allow notifications in your phone settings.',
-                                          );
-                                        return;
-                                      }
-                                      final uid =
-                                          FirebaseAuth
-                                              .instance
-                                              .currentUser
-                                              ?.uid;
-                                      if (uid == null) return;
-                                      await OneSignal.login(uid);
-                                      await OneSignal.User.pushSubscription
-                                          .optIn();
-                                      await _mayaSetPushChoice(uid,true);
-                                    } else {
-                                      await OneSignal.User.pushSubscription
-                                          .optOut();
-                                      final uid=FirebaseAuth.instance.currentUser?.uid;
-                                      if(uid!=null)await _mayaSetPushChoice(uid,false);
-                                    }
-                                    final result =
-                                        await MayaChannelsApi.request(
-                                          '/account/notification-preferences',
-                                          method: 'PATCH',
-                                          body: {'push': value},
-                                        );
-                                    if (c.mounted) {
-                                      update(() => enabled = value);
-                                      if (value &&
-                                          result['push_configured'] != true)
-                                        _channelNotice(
-                                          c,
-                                          'Preference saved. Phone alerts are temporarily unavailable.',
-                                        );
-                                    }
-                                  } catch (e) {
-                                    if (c.mounted) _channelNotice(c, e);
-                                  } finally {
-                                    if (c.mounted) update(() => saving = false);
-                                  }
-                                },
-                      ),
-                      ListTile(leading:const Icon(Icons.monitor_heart_outlined,color:_mayaMint),
-                        title:const Text('Notification connection'),
-                        subtitle:const Text('Check device registration or reconnect'),
-                        onTap:(){Navigator.pop(c);if(context.mounted)unawaited(showMayaPushDiagnostics(context));}),
-                      const SizedBox(height: 20),
-                    ],
-                  ),
-                ),
-          ),
-    );
-  } catch (e) {
-    if (context.mounted) await showMayaPushDiagnostics(context);
-  }
+  final uid=FirebaseAuth.instance.currentUser?.uid;
+  if(uid==null||!_mayaAuthorized(uid))return;
+  final prefs=await SharedPreferences.getInstance();
+  var enabled=prefs.getBool('maya_push_choice_v2_$uid')??(OneSignal.User.pushSubscription.optedIn==true);
+  var saving=false;
+  if(!context.mounted)return;
+  await showModalBottomSheet<void>(
+    context:context,showDragHandle:true,backgroundColor:AppThemes.kCardBg,isScrollControlled:true,
+    builder:(sheet)=>StatefulBuilder(builder:(c,update)=>SafeArea(child:Padding(
+      padding:const EdgeInsets.fromLTRB(16,0,16,20),
+      child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const ListTile(leading:Icon(Icons.notifications_active_outlined,color:_mayaMint,size:30),
+          title:Text('Notifications',style:TextStyle(fontSize:22,fontWeight:FontWeight.w700)),
+          subtitle:Text('Your inbox always stays available.')),
+        const Divider(color:Colors.white12),
+        SwitchListTile(
+          secondary:const Icon(Icons.phone_android_outlined),
+          title:const Text('Phone notifications'),
+          subtitle:const Text('Expiry reminders, channel posts and invitations'),
+          value:enabled,onChanged:saving?null:(value) async {
+            if(!_mayaAuthorized(uid))return;
+            update(()=>saving=true);
+            try{
+              if(value){
+                final allowed=await _PermissionQueue.run(()=>OneSignal.Notifications.requestPermission(true));
+                if(!allowed){if(c.mounted)_channelNotice(c,'Allow notifications in Android settings.');return;}
+                if(!_mayaAuthorized(uid))return;
+                await OneSignal.login(uid);
+                await OneSignal.User.pushSubscription.optIn();
+              }else{await OneSignal.User.pushSubscription.optOut();}
+              await _mayaSetPushChoice(uid,value);
+              if(c.mounted)update(()=>enabled=value);
+            }catch(e){if(c.mounted)_channelNotice(c,'Notification setting could not be changed. Try connection diagnostics.');}
+            finally{if(c.mounted)update(()=>saving=false);}
+          }),
+        ListTile(leading:const Icon(Icons.monitor_heart_outlined,color:_mayaMint),
+          title:const Text('Notification connection'),subtitle:const Text('Device status and retry'),
+          trailing:const Icon(Icons.chevron_right),
+          onTap:(){Navigator.pop(c);if(context.mounted)unawaited(showMayaPushDiagnostics(context));}),
+        ListTile(leading:const Icon(Icons.settings_outlined),title:const Text('Android permissions'),
+          trailing:const Icon(Icons.open_in_new,size:18),onTap:()=>openAppSettings()),
+      ]),
+    ))),
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -4001,6 +3939,27 @@ Future<void> main() async {
     OneSignal.Debug.setLogLevel(OSLogLevel.verbose);
     OneSignal.initialize(oneSignalAppId);
     _mayaPushInit = 'SDK initialized';
+    OneSignal.Notifications.addForegroundWillDisplayListener((event) {
+      final uid=FirebaseAuth.instance.currentUser?.uid;
+      final data=event.notification.additionalData;
+      if(uid==null||!_mayaAuthorized(uid)||data==null||data['maya_notification']==null||
+          WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
+      event.preventDefault();
+      unawaited(() async {
+        try {
+          final row=await _mayaResolveNotice(uid,data).timeout(const Duration(seconds:6));
+          if(!_mayaAuthorized(uid))return;
+          if(row==null||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed){
+            event.notification.display();return;
+          }
+          final state=_MyAppState.instance;
+          final id=row['id']?.toString()??'';
+          if(row['read']!=true && id.isNotEmpty && state!=null && state._seenNotices.add(id)){
+            _MayaNoticeBanner.show(uid,row,0);
+          }
+        } catch(_) {if(_mayaAuthorized(uid))event.notification.display();}
+      }());
+    });
     OneSignal.Notifications.addClickListener((event) {
       _pendingMayaPushData = Map<String,dynamic>.from(event.notification.additionalData ?? {});
       Timer(const Duration(milliseconds: 700), () => unawaited(_openPendingMayaPushInbox()));
@@ -5510,58 +5469,41 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
 Future<T?> _mayaOpenEditor<T>({
   required BuildContext context,
   required WidgetBuilder builder,
-}) => Navigator.of(context, rootNavigator: true).push<T>(
-  MaterialPageRoute<T>(builder: builder, fullscreenDialog: true),
-);
+}) => showModalBottomSheet<T>(context:context,useRootNavigator:true,
+  isScrollControlled:true,showDragHandle:true,backgroundColor:AppThemes.kCardBg,
+  builder:builder);
 
 class _MayaEditorPage extends StatelessWidget {
-  const _MayaEditorPage({required this.title, required this.content,
-    required this.actions});
+  const _MayaEditorPage({required this.title,required this.content,required this.actions});
   final Widget title;
   final Widget content;
   final List<Widget> actions;
-
   @override
-  Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
-    return Scaffold(
-      backgroundColor: AppThemes.kBg,
-      appBar: AppBar(
-        leading: const BackButton(),
-        title: const Text('MAYAJAAL'),
-        centerTitle: false,
+  Widget build(BuildContext context){
+    final height=MediaQuery.sizeOf(context).height;
+    final keyboard=MediaQuery.viewInsetsOf(context).bottom;
+    final accent=Theme.of(context).colorScheme.primary;
+    return Padding(padding:EdgeInsets.only(bottom:keyboard),child:SafeArea(
+      child:ConstrainedBox(constraints:BoxConstraints(maxHeight:math.max(160.0, height*.83-keyboard)),
+        child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Padding(padding:const EdgeInsets.fromLTRB(22,0,8,10),
+            child:Row(children:[
+              Container(width:40,height:40,decoration:BoxDecoration(color:accent.withOpacity(.13),borderRadius:BorderRadius.circular(13)),
+                child:Icon(Icons.edit_outlined,color:accent,size:21)),
+              const SizedBox(width:12),
+              Expanded(child:DefaultTextStyle.merge(style:const TextStyle(fontSize:22,fontWeight:FontWeight.w700,color:Colors.white),child:title)),
+              IconButton(tooltip:'Close',onPressed:()=>Navigator.pop(context),icon:const Icon(Icons.close_rounded)),
+            ])),
+          const Divider(height:1,color:Colors.white12),
+          Flexible(child:SingleChildScrollView(padding:const EdgeInsets.fromLTRB(22,16,22,12),child:Theme(
+            data:Theme.of(context).copyWith(inputDecorationTheme:InputDecorationTheme(
+              filled:true,fillColor:Colors.white.withOpacity(.045),border:OutlineInputBorder(borderRadius:BorderRadius.circular(14),borderSide:BorderSide.none),
+              contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:13),
+            )),child:content))),
+          Padding(padding:const EdgeInsets.fromLTRB(22,10,22,16),child:OverflowBar(alignment:MainAxisAlignment.end,spacing:12,overflowSpacing:8,children:actions)),
+        ]),
       ),
-      body: SafeArea(
-        child: LayoutBuilder(builder: (context, constraints) {
-          return Center(child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 620),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(width: 42, height: 4,
-                        decoration: BoxDecoration(color: accent,
-                          borderRadius: BorderRadius.circular(8))),
-                      const SizedBox(height: 18),
-                      DefaultTextStyle.merge(style: const TextStyle(
-                        fontSize: 28, fontWeight: FontWeight.w700,
-                        color: Colors.white), child: title),
-                      const SizedBox(height: 28),
-                      content,
-                    ],
-                  ),
-                )),
-                Padding(padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-                  child: OverflowBar(alignment: MainAxisAlignment.end,
-                    spacing: 12, overflowSpacing: 8, children: actions)),
-              ],
-            ),
-          ));
-        }),
-      ),
-    );
+    ));
   }
 }
 
@@ -9704,7 +9646,10 @@ String _channelError(Object error) =>
         : 'Could not complete this channel action. Please retry.';
 void _channelNotice(BuildContext context, Object error) =>
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(error is String ? error : _channelError(error))),
+      SnackBar(content: Text(error is String ? error : _channelError(error),maxLines:3,overflow:TextOverflow.ellipsis),
+        behavior:SnackBarBehavior.floating,backgroundColor:const Color(0xFF21332B),
+        shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16)),
+        margin:const EdgeInsets.all(14)),
     );
 Future<String?> _channelInput(
   BuildContext context,
