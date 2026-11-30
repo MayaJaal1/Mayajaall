@@ -55,14 +55,14 @@ class MayaCatalogSource {
       if (q.isNotEmpty) 'q': q.length > 200 ? q.substring(0, 200) : q,
       'sort': 'latest',
       'page': page.clamp(1, 100000).toString(),
-    });
+    }).removeFragment();
   }
 
   static Uri seasonUri(Uri source, int season) => source.replace(
     path: '/' + source.pathSegments.take(2).join('/'),
     queryParameters: {'season': season.toString()},
     fragment: '',
-  );
+  ).removeFragment();
 }
 
 String _value(dynamic value) => value?.toString() ?? '';
@@ -184,7 +184,7 @@ class MayaCatalogParser {
       final meta = _clean(card.querySelector('.poster-meta')?.text);
       final year = RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(meta)?.group(0) ?? '';
       found.putIfAbsent(target.path, () => MayaCatalogTitle(
-        uri: target.replace(fragment: ''),
+        uri: target.removeFragment(),
         title: name,
         poster: _imageUri(_value(payload['poster'] ?? image?.attributes['data-src'] ??
             image?.attributes['src']), uri),
@@ -250,6 +250,10 @@ class MayaCatalogParser {
     final seasons = doc.querySelectorAll('.cinejoy-season-select option')
         .map((e) => int.tryParse(e.attributes['value'] ?? ''))
         .whereType<int>().where((s) => s > 0).toSet().toList()..sort();
+    final selectedOption = doc.querySelector('.cinejoy-season-select option[selected]')
+        ?.attributes['value'];
+    final episodeSeason = uri.pathSegments.length == 6
+        ? int.tryParse(uri.pathSegments[3]) : null;
     final episodes = <String, MayaCatalogEpisode>{};
     for (final card in doc.querySelectorAll('.cinejoy-ep-card')) {
       final anchor = card.querySelector('.cinejoy-ep-name[href]');
@@ -279,7 +283,7 @@ class MayaCatalogParser {
     }
     return MayaCatalogDetail(
       title: MayaCatalogTitle(
-        uri: uri.replace(fragment: ''), title: heading, poster: backdrop, year: year,
+        uri: uri.removeFragment(), title: heading, poster: backdrop, year: year,
         rating: _clean(doc.querySelector('.cinejoy-score-pill')?.text)
             .replaceFirst('★', '').replaceAll('TMDb', '').trim(),
         kind: uri.pathSegments.first == 'series' ? MayaCatalogKind.series : MayaCatalogKind.movies,
@@ -293,6 +297,7 @@ class MayaCatalogParser {
       runtime: _first(badges.where((s) => RegExp(r'^\d+h|\d+m$').hasMatch(s))) ?? '',
       seasons: seasons,
       selectedSeason: int.tryParse(uri.queryParameters['season'] ?? '') ??
+          episodeSeason ?? int.tryParse(selectedOption ?? '') ??
           (seasons.isEmpty ? 1 : seasons.first),
       episodes: episodes.values.toList(growable: false), servers: servers,
     );
@@ -411,7 +416,7 @@ class MayaCatalogRepository {
     if (!MayaCatalogSource.isWatchUri(uri, origin)) {
       throw const MayaCatalogException('This is not a supported movie or episode link.');
     }
-    final key = uri.replace(fragment: '').toString();
+    final key = uri.removeFragment().toString();
     final cached = _details[key];
     if (!force && cached != null && now().difference(cached.$1) < const Duration(minutes: 2)) {
       return cached.$2;

@@ -1,10 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_catalog_player_script.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+http.Response cinemaResponse(String body, int status, {Map<String, String>? headers}) =>
+    http.Response(body, status, encoding: utf8,
+      headers: headers ?? const {'content-type': 'text/html; charset=utf-8'});
 
 String cinemaCard(String slug, String name, {
   String type = 'movie', String year = '2026',
@@ -143,7 +148,7 @@ void main() {
         expect(request.headers.keys.map((e) => e.toLowerCase()),
           isNot(contains('authorization')));
         expect(request.headers.keys.map((e) => e.toLowerCase()), isNot(contains('cookie')));
-        return http.Response(cinemaListing([
+        return cinemaResponse(cinemaListing([
           if (fresh) cinemaCard('new-addition', 'New Addition', year: '1999'),
           cinemaCard('existing', 'Existing', year: '2026'),
         ]), 200);
@@ -158,6 +163,14 @@ void main() {
     expect(calls, 2);
   });
 
+  test('pasted episode links select their own season without a season query', () {
+    final result = MayaCatalogParser.detail(
+      cinemaSeries, origin.resolve('/series/example/season/2/episode/1'),
+    );
+    expect(result.selectedSeason, 2);
+    expect(result.episodes.single.uri.path, '/series/example/season/2/episode/1');
+  });
+
   test('simultaneous matching requests are coalesced', () async {
     final response = Completer<http.Response>();
     var calls = 0;
@@ -165,7 +178,7 @@ void main() {
       client: MockClient((_) { calls++; return response.future; }));
     final first = repo.page();
     final second = repo.page();
-    response.complete(http.Response(cinemaListing([cinemaCard('a', 'A')]), 200));
+    response.complete(cinemaResponse(cinemaListing([cinemaCard('a', 'A')]), 200));
     expect((await first).items.single.title, 'A');
     expect((await second).items.single.title, 'A');
     expect(calls, 1);
@@ -174,8 +187,8 @@ void main() {
   test('outages return labelled cached posters instead of replacing the catalog with an error page', () async {
     var fail = false;
     final repo = MayaCatalogRepository(persist: false, client: MockClient((_) async =>
-      fail ? http.Response('Unavailable', 503) :
-        http.Response(cinemaListing([cinemaCard('a', 'Saved Movie')]), 200)));
+      fail ? cinemaResponse('Unavailable', 503) :
+        cinemaResponse(cinemaListing([cinemaCard('a', 'Saved Movie')]), 200)));
     await repo.page();
     fail = true;
     final saved = await repo.page(force: true);
@@ -185,10 +198,10 @@ void main() {
 
   test('first-page posters survive reopening while uncached outages remain errors', () async {
     final first = MayaCatalogRepository(client: MockClient((_) async =>
-      http.Response(cinemaListing([cinemaCard('a', 'Saved Movie')]), 200)));
+      cinemaResponse(cinemaListing([cinemaCard('a', 'Saved Movie')]), 200)));
     await first.page();
     final reopened = MayaCatalogRepository(client: MockClient((_) async =>
-      http.Response('Unavailable', 503)));
+      cinemaResponse('Unavailable', 503)));
     expect((await reopened.page()).items.single.title, 'Saved Movie');
     expect((await reopened.page()).stale, isTrue);
     await expectLater(reopened.page(query: 'uncached'), throwsA(isA<MayaCatalogException>()));
@@ -198,7 +211,7 @@ void main() {
     final calls = <Uri>[];
     final repo = MayaCatalogRepository(persist: false, client: MockClient((request) async {
       calls.add(request.url);
-      return http.Response('', 302, headers: {'location': 'https://evil.test/private'});
+      return cinemaResponse('', 302, headers: {'location': 'https://evil.test/private'});
     }));
     await expectLater(repo.page(), throwsA(isA<MayaCatalogException>()));
     expect(calls, hasLength(1));

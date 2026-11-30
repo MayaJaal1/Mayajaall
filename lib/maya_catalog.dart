@@ -190,7 +190,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
     final next = _next;
     if (next == null || _more) return;
     final generation = _generation;
-    setState(() => _more = true);
+    setState(() { _more = true; _error = ''; });
     try {
       final result = await _repo.page(
         kind: widget.kind, query: widget.query, page: next,
@@ -555,7 +555,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> {
     final generation = ++_generation;
     setState(() { _loading = true; _error = ''; });
     try {
-      final uri = changingSeason
+      final uri = changingSeason && widget.source.pathSegments.first == 'series'
           ? MayaCatalogSource.seasonUri(widget.source, _season) : widget.source;
       final detail = await _repo.detail(uri, force: force);
       if (!mounted || generation != _generation) return;
