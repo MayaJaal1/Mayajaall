@@ -113,8 +113,10 @@ void main() {
               302,
               headers: {'location': '/actual/manifest'},
             );
-          return http.Response(
-            '\uFEFF#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\npart.ts\n',
+          return http.Response.bytes(
+            utf8.encode(
+              '\uFEFF#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\npart.ts\n',
+            ),
             206,
           );
         }),
