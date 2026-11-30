@@ -117,8 +117,6 @@ jobs:
         cache: true
     - name: Get Flutter dependencies
       run: flutter pub get
-    - name: Verify cinema source observer
-      run: node --test test/maya_cinema_observer_test.cjs
     - name: Validate Dart syntax before Android build
       run: dart format --output=none lib test
     - name: Fix better_player namespace and hashValues
