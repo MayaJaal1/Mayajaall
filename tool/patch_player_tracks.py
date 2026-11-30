@@ -14,6 +14,10 @@ gradle.write_text(configuration)
 source = player.read_text()
 source = source.replace('import com.google.android.exoplayer2.trackselection.TrackSelectionOverrides',
                         'import com.google.android.exoplayer2.trackselection.TrackSelectionOverride')
+# New ExoPlayer factories require a non-null provider; retain their default
+# provider whenever this source has no DRM configuration.
+source = source.replace('.setDrmSessionManagerProvider(drmSessionManagerProvider)',
+                        '.apply { drmSessionManagerProvider?.let { setDrmSessionManagerProvider(it) } }')
 anchor = '    private fun setAudioTrack(rendererIndex: Int, groupIndex: Int, groupElementIndex: Int) {'
 start = source.find(anchor)
 if start < 0:

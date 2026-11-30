@@ -117,7 +117,12 @@ class MayaCinemaProbe {
     final prefix = utf8.decode(bytes, allowMalformed: true).replaceFirst('\uFEFF', '').trimLeft();
     if (prefix.startsWith('#EXTM3U') && RegExp(r'#EXT(?:INF:|-X-(?:STREAM-INF|TARGETDURATION|MEDIA):)').hasMatch(prefix)) return 'hls';
     if (bytes.length >= 12 && ascii.decode(bytes.sublist(4, 8), allowInvalid: true) == 'ftyp') return 'mp4';
-    if (bytes.length >= 4 && bytes[0] == 0x1a && bytes[1] == 0x45 && bytes[2] == 0xdf && bytes[3] == 0xa3) return uri?.path.toLowerCase().endsWith('.mkv') == true ? 'mkv' : 'webm';
+    if (bytes.length >= 4 && bytes[0] == 0x1a && bytes[1] == 0x45 && bytes[2] == 0xdf && bytes[3] == 0xa3) {
+      final header = ascii.decode(bytes.take(512).toList(), allowInvalid: true);
+      if (header.contains('matroska')) return 'mkv';
+      if (header.contains('webm')) return 'webm';
+      return uri?.path.toLowerCase().endsWith('.mkv') == true ? 'mkv' : 'webm';
+    }
     return '';
   }
   static Future<MayaCinemaMedia> verify(

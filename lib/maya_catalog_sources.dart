@@ -154,7 +154,7 @@ class MayaCatalogProviders {
     final heading = doc.querySelector('h1.entry-title,.data h1,h1:not(.text-logo),main h1')?.text;
     final title = _clean(heading ?? meta('og:title')).replaceFirst(RegExp(r'\s*[-|]\s*(?:Cinegram|Nightflix|Ghostflix|9xflix|Cinema\s*Lux).*$', caseSensitive: false), '');
     if (title.isEmpty) throw const MayaCatalogException('Title details are unavailable. Please retry.');
-    final content = doc.querySelector('.entry-content,.wp-content,.sbox,.videodetails,main') ?? doc.body;
+    final content = doc.querySelector('.entry-content,.entry.clearfix,.wp-content,.sbox,.videodetails,main') ?? doc.body;
     final text = _clean(content?.text);
     final languageLabels = doc.querySelectorAll('.custom-links p,.language,.audio,.cinejoy-badge-audio,a[href*="/search-language/"]').map((e) => _clean(e.text)).join(' ');
     final explicit = RegExp(r'Languages?\s*:\s*([^\n<]{1,110})', caseSensitive: false).firstMatch(source)?.group(1) ?? '';
@@ -177,7 +177,7 @@ class MayaCatalogProviders {
       addServer(publicMediaUri(node.attributes['src'] ?? node.attributes['data-embed'], uri));
     }
     final selectedEpisode = int.tryParse(uri.queryParameters['episode'] ?? '');
-    for (final anchor in doc.querySelectorAll(r'.entry-content a[href],.custom-links a[href],.wp-content a[href],a.download-button[href],a[href$=".mp4"],a[href$=".mkv"]')) {
+    for (final anchor in doc.querySelectorAll(r'.entry-content a[href],.entry.clearfix a[href],.custom-links a[href],.wp-content a[href],a.download-button[href],a[href$=".mp4"],a[href$=".mkv"]')) {
       final label = _clean(anchor.text);
       final target = publicMediaUri(anchor.attributes['href'], uri);
       if (target == null) continue;
@@ -208,11 +208,11 @@ class MayaCatalogProviders {
       for (var i = 0; i < 4; i++) { servers.add(MayaCatalogServer(i, 'Source ${i + 1}', playbackPage(uri))); }
     }
     final seasons = episodes.map((e) => e.season).toSet().toList()..sort();
-    final image = doc.querySelector('.poster img,.movie-poster img,.entry-content img');
+    final image = doc.querySelector('.poster img,.movie-poster img,.entry-content img,.entry.clearfix img');
     final poster = _imageUri(image?.attributes['data-src'] ?? image?.attributes['src'] ?? meta('og:image'), uri);
     return MayaCatalogDetail(title: MayaCatalogTitle(uri: uri, title: title, poster: poster, year: year,
       kind: episodes.isNotEmpty ? MayaCatalogKind.series : kind(uri), languages: languages),
-      overview: _clean(doc.querySelector('.wp-content p,.description,.entry-content p')?.text ??
+      overview: _clean(doc.querySelector('.wp-content p,.description,.entry-content p,.entry.clearfix p')?.text ??
         doc.querySelector('meta[name="description"]')?.attributes['content']), backdrop: poster,
       language: languages.map((code) => MayaContentLanguage.names[code]).join(' · '),
       quality: _clean(doc.querySelector('.quality-value,.featu')?.text),

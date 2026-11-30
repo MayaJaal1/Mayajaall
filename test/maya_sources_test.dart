@@ -6,6 +6,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_cinema_links.dart';
+import 'package:mayajaal/maya_cinema_media.dart';
 import 'package:mayajaal/maya_media_tracks.dart';
 
 http.Response page(String html, {int status = 200}) => http.Response.bytes(utf8.encode(html), status,
@@ -54,7 +55,7 @@ void main() {
     expect(detail.servers.single.direct, isTrue);
   });
   test('episode links keep title identity and filter qualities to the chosen episode', () {
-    const body = '<h1 class="entry-title">Example S20</h1><div class="entry-content">'
+    const body = '<h1 class="entry-title">Example S20</h1><div class="entry clearfix">'
       '<a href="https://files.example.com/86.mkv">S20E86 720p</a>'
       '<a href="https://files.example.com/85.mkv">S20E85 720p</a></div>';
     final uri = Uri.https('9xflix.review', '/m/example-s20/', {'episode': '85'});
@@ -115,6 +116,64 @@ void main() {
     expect(result?.format, 'hls');
     expect(result?.downloadable, isFalse);
     expect(await MayaCinemaLinkResolver.resolve([uri], source: Uri.https('cinegram.tv'), client: client, downloadOnly: true), isNull);
+  });
+  test('ordinary public file Download button follows its documented page action without credentials', () async {
+    final calls = <String>[];
+    final client = MockClient((request) async {
+      calls.add('${request.method} ${request.url.path}');
+      if (request.method == 'POST') {
+        expect(request.body, isEmpty);
+        expect(request.headers['X-Requested-With'], 'XMLHttpRequest');
+        return http.Response(jsonEncode({'status':'success','url':'https://media.example.com/file'}), 200,
+          headers: {'content-type':'application/json'});
+      }
+      if (request.url.host == 'media.example.com') return http.Response.bytes(mediaBytes, 200,
+        headers: {'content-type':'application/octet-stream'});
+      return page('<form method="POST" action="/abcdefgh1234/token"><button>Download Now</button></form>');
+    });
+    final result = await MayaCinemaLinkResolver.resolve([Uri.https('files.indi-share.com','/abcdefgh1234')],
+      source: Uri.https('9xflix.review','/m/example/'), client: client, downloadOnly: true);
+    expect(result?.format,'mp4');
+    expect(calls,['GET /abcdefgh1234','POST /abcdefgh1234/token','GET /file']);
+  });
+  test('file challenges and credential forms never submit or follow a hidden link', () async {
+    for (final markup in ['<div class="cf-turnstile" data-sitekey="public-site"></div>',
+      '<input name="password" type="password">']) {
+      final client = MockClient((request) async {
+        expect(request.method,'GET');
+        return page('<form method="POST" action="/abcdefgh1234/token">$markup<button>Download Now</button></form>');
+      });
+      final result = await MayaCinemaLinkResolver.resolve([Uri.https('files.indi-share.com','/abcdefgh1234')],
+        source: Uri.https('9xflix.review','/m/example/'), client: client, downloadOnly: true);
+      expect(result,isNull);
+    }
+  });
+  test('the public Fast Cloud button uses its issued session and exports only verified media', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'cdn.example.com') {
+        expect(request.headers.containsKey('cookie'), isFalse);
+        return http.Response.bytes(mediaBytes,200,headers:{'content-type':'video/mp4'});
+      }
+      if (request.method == 'POST') {
+        expect(request.url.path,'/api/r2link');
+        expect(jsonDecode(request.body),{'code':'abcdefgh1234','token':'issued_token_1234'});
+        expect(request.headers['cookie'],'public_session=fixture');
+        return http.Response(jsonEncode({'status':'success','url':'https://cdn.example.com/file'}),200,
+          headers:{'content-type':'application/json'});
+      }
+      return http.Response('<button onclick="fetchR2Url(this)">Fast Cloud</button>'
+        '<script>const _r2Code = "abcdefgh1234"; const _r2Token = "issued_token_1234";</script>',200,
+        headers:{'content-type':'text/html','set-cookie':'public_session=fixture; Secure; HttpOnly; Path=/'});
+    });
+    final result = await MayaCinemaLinkResolver.resolve([Uri.https('files.indi-share.com','/download/issued')],
+      source: Uri.https('9xflix.review','/m/example/'), client:client,downloadOnly:true);
+    expect(result?.format,'mp4');
+    expect(result?.headers.containsKey('Cookie'),isFalse);
+    expect(result?.headers.toString(),isNot(contains('issued_token')));
+  });
+  test('Matroska without a filename is recognized by its EBML document type', () {
+    final bytes = [0x1a,0x45,0xdf,0xa3,0x42,0x82,0x88,...ascii.encode('matroska')];
+    expect(MayaCinemaProbe.formatForBytes(bytes,uri:Uri.https('cdn.example.com','/file')),'mkv');
   });
   test('native track bridge rejects malformed identities and sends the actual renderer indices', () async {
     expect(MayaNativeAudioTrack.fromMap({'renderer': -1, 'group': 0, 'track': 1}), isNull);
