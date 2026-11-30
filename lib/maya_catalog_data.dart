@@ -1,0 +1,424 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:html/parser.dart' as html;
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+enum MayaCatalogKind { all, movies, series }
+
+extension MayaCatalogKindLabel on MayaCatalogKind {
+  String get label => switch (this) {
+    MayaCatalogKind.all => 'All',
+    MayaCatalogKind.movies => 'Movies',
+    MayaCatalogKind.series => 'Web Series',
+  };
+  String get sourceValue => switch (this) {
+    MayaCatalogKind.all => '',
+    MayaCatalogKind.movies => 'movie',
+    MayaCatalogKind.series => 'tv',
+  };
+}
+
+class MayaCatalogSource {
+  static final base = Uri.parse(const String.fromEnvironment(
+    'MAYAJAAL_CATALOG_BASE',
+    defaultValue: 'https://m1.multimovies.courses',
+  ));
+
+  static bool sameOrigin(Uri uri, [Uri? origin]) {
+    final expected = origin ?? base;
+    return uri.scheme == 'https' && uri.userInfo.isEmpty &&
+        uri.host == expected.host && uri.port == 443;
+  }
+
+  static bool isWatchUri(Uri? uri, [Uri? origin]) {
+    if (uri == null || !sameOrigin(uri, origin)) return false;
+    final p = uri.pathSegments;
+    if (p.length < 2 || !const {'movie', 'series'}.contains(p[0]) ||
+        p[1].isEmpty || const {'.', '..'}.contains(p[1])) return false;
+    if (p.length == 2) return true;
+    return p.length == 6 && p[0] == 'series' &&
+        p[2] == 'season' && p[4] == 'episode' &&
+        (int.tryParse(p[3]) ?? 0) > 0 && (int.tryParse(p[5]) ?? 0) > 0;
+  }
+
+  static Uri catalogUri({
+    MayaCatalogKind kind = MayaCatalogKind.all,
+    String query = '',
+    int page = 1,
+    Uri? origin,
+  }) {
+    final q = query.trim();
+    return (origin ?? base).replace(path: '/catalog', fragment: '', queryParameters: {
+      if (kind.sourceValue.isNotEmpty) 'type': kind.sourceValue,
+      if (q.isNotEmpty) 'q': q.length > 200 ? q.substring(0, 200) : q,
+      'sort': 'latest',
+      'page': page.clamp(1, 100000).toString(),
+    });
+  }
+
+  static Uri seasonUri(Uri source, int season) => source.replace(
+    path: '/' + source.pathSegments.take(2).join('/'),
+    queryParameters: {'season': season.toString()},
+    fragment: '',
+  );
+}
+
+String _value(dynamic value) => value?.toString() ?? '';
+String _clean(String? text) => (text ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+T? _first<T>(Iterable<T> values) => values.isEmpty ? null : values.first;
+
+class MayaCatalogTitle {
+  final Uri uri;
+  final String title, poster, year, rating;
+  final MayaCatalogKind kind;
+  const MayaCatalogTitle({
+    required this.uri, required this.title, this.poster = '', this.year = '',
+    this.rating = '', this.kind = MayaCatalogKind.movies,
+  });
+  Map<String, dynamic> toJson() => {
+    'url': uri.toString(), 'title': title, 'poster': poster,
+    'year': year, 'rating': rating, 'kind': kind.name,
+  };
+  static MayaCatalogTitle? fromJson(Map data, Uri origin) {
+    final uri = Uri.tryParse(_value(data['url']));
+    if (!MayaCatalogSource.isWatchUri(uri, origin)) return null;
+    final title = _value(data['title']).trim();
+    if (title.isEmpty) return null;
+    return MayaCatalogTitle(
+      uri: uri!, title: title, poster: _value(data['poster']),
+      year: _value(data['year']), rating: _value(data['rating']),
+      kind: uri.pathSegments.first == 'series'
+          ? MayaCatalogKind.series : MayaCatalogKind.movies,
+    );
+  }
+}
+
+class MayaCatalogPage {
+  final List<MayaCatalogTitle> items;
+  final int page;
+  final int? nextPage, total;
+  final bool stale;
+  const MayaCatalogPage({
+    required this.items, required this.page, this.nextPage, this.total,
+    this.stale = false,
+  });
+  MayaCatalogPage asStale() => MayaCatalogPage(
+    items: items, page: page, nextPage: nextPage, total: total, stale: true,
+  );
+}
+
+class MayaCatalogServer {
+  final int index;
+  final String name;
+  final Uri uri;
+  const MayaCatalogServer(this.index, this.name, this.uri);
+}
+
+class MayaCatalogEpisode {
+  final Uri uri;
+  final int season, number;
+  final String title, poster, overview, runtime;
+  const MayaCatalogEpisode({
+    required this.uri, required this.season, required this.number,
+    required this.title, this.poster = '', this.overview = '', this.runtime = '',
+  });
+}
+
+class MayaCatalogDetail {
+  final MayaCatalogTitle title;
+  final String overview, backdrop, genres, quality, language, runtime;
+  final List<int> seasons;
+  final int selectedSeason;
+  final List<MayaCatalogEpisode> episodes;
+  final List<MayaCatalogServer> servers;
+  const MayaCatalogDetail({
+    required this.title, this.overview = '', this.backdrop = '',
+    this.genres = '', this.quality = '', this.language = '', this.runtime = '',
+    this.seasons = const [], this.selectedSeason = 1,
+    this.episodes = const [], this.servers = const [],
+  });
+}
+
+class MayaCatalogException implements Exception {
+  final String message;
+  const MayaCatalogException(this.message);
+  @override
+  String toString() => message;
+}
+
+String _imageUri(String? value, Uri source) {
+  if (value == null || value.trim().isEmpty) return '';
+  final uri = source.resolve(value.trim());
+  return uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty
+      ? uri.toString() : '';
+}
+
+class MayaCatalogParser {
+  static MayaCatalogPage page(String source, Uri uri) {
+    final doc = html.parse(source);
+    final found = <String, MayaCatalogTitle>{};
+    for (final card in doc.querySelectorAll('article.poster-card')) {
+      final link = card.querySelector('.poster-art[href]') ??
+          card.querySelector('a[href]');
+      final href = link?.attributes['href'];
+      if (href == null) continue;
+      final target = uri.resolve(href);
+      if (!MayaCatalogSource.isWatchUri(target, uri)) continue;
+      Map payload = const {};
+      try {
+        final raw = card.querySelector('[data-save-title]')
+            ?.attributes['data-save-title'];
+        if (raw != null) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) payload = decoded;
+        }
+      } catch (_) {}
+      final image = card.querySelector('img');
+      final name = _clean(_value(payload['title'])).isNotEmpty
+          ? _clean(_value(payload['title']))
+          : _clean(card.querySelector('.poster-caption a')?.text ??
+              link?.attributes['aria-label'] ?? image?.attributes['alt']);
+      if (name.isEmpty) continue;
+      final meta = _clean(card.querySelector('.poster-meta')?.text);
+      final year = RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(meta)?.group(0) ?? '';
+      found.putIfAbsent(target.path, () => MayaCatalogTitle(
+        uri: target.replace(fragment: ''),
+        title: name,
+        poster: _imageUri(_value(payload['poster'] ?? image?.attributes['data-src'] ??
+            image?.attributes['src']), uri),
+        year: year,
+        rating: _clean(card.querySelector('.poster-rating')?.text)
+            .replaceFirst('★', '').trim(),
+        kind: target.pathSegments.first == 'series'
+            ? MayaCatalogKind.series : MayaCatalogKind.movies,
+      ));
+    }
+    final body = _clean(doc.body?.text);
+    final hasCatalog = doc.querySelector('form[action^="/catalog"]') != null ||
+        doc.querySelector('nav[aria-label="Catalog pages"]') != null;
+    if (found.isEmpty && !hasCatalog) {
+      throw const MayaCatalogException(
+        'The movie library is temporarily unavailable. Please retry.',
+      );
+    }
+    final current = int.tryParse(uri.queryParameters['page'] ?? '') ?? 1;
+    int? next;
+    final nextHref = doc.querySelector('a[rel="next"]')?.attributes['href'];
+    if (nextHref != null) {
+      final nextUri = uri.resolve(nextHref);
+      final number = int.tryParse(nextUri.queryParameters['page'] ?? '');
+      if (MayaCatalogSource.sameOrigin(nextUri, uri) &&
+          nextUri.path == '/catalog' && number != null && number > current) {
+        next = number;
+      }
+    }
+    final totalMatch = RegExp(r'([\d,]+)\s+matching titles').firstMatch(body);
+    return MayaCatalogPage(
+      items: found.values.toList(growable: false),
+      page: current, nextPage: next,
+      total: int.tryParse(totalMatch?.group(1)?.replaceAll(',', '') ?? ''),
+    );
+  }
+
+  static MayaCatalogDetail detail(String source, Uri uri) {
+    final doc = html.parse(source);
+    final heading = _clean(doc.querySelector('h1')?.text);
+    if (heading.isEmpty || !MayaCatalogSource.isWatchUri(uri, uri)) {
+      throw const MayaCatalogException('This title could not be loaded. Please retry.');
+    }
+    Map schema = const {};
+    for (final script in doc.querySelectorAll('script[type="application/ld+json"]')) {
+      try {
+        final data = jsonDecode(script.text);
+        final nodes = data is List ? data : (data is Map && data['@graph'] is List)
+            ? data['@graph'] as List : [data];
+        for (final node in nodes) {
+          if (node is Map && const {'Movie', 'TVSeries', 'TVEpisode'}
+              .contains(node['@type'])) schema = node;
+        }
+      } catch (_) {}
+    }
+    String meta(String property) =>
+        doc.querySelector('meta[property="$property"]')?.attributes['content'] ?? '';
+    final backdrop = _imageUri(meta('og:image').isNotEmpty
+        ? meta('og:image') : _value(schema['image']), uri);
+    final badges = doc.querySelectorAll('.cinejoy-meta-pill').map((e) => _clean(e.text)).toList();
+    final year = _first(badges.map((v) => RegExp(r'\b(?:19|20)\d{2}\b')
+        .firstMatch(v)?.group(0)).whereType<String>()) ?? '';
+    final seasons = doc.querySelectorAll('.cinejoy-season-select option')
+        .map((e) => int.tryParse(e.attributes['value'] ?? ''))
+        .whereType<int>().where((s) => s > 0).toSet().toList()..sort();
+    final episodes = <String, MayaCatalogEpisode>{};
+    for (final card in doc.querySelectorAll('.cinejoy-ep-card')) {
+      final anchor = card.querySelector('.cinejoy-ep-name[href]');
+      final href = anchor?.attributes['href'];
+      if (href == null) continue;
+      final target = uri.resolve(href);
+      if (!MayaCatalogSource.isWatchUri(target, uri) ||
+          target.pathSegments.length != 6) continue;
+      final p = target.pathSegments;
+      episodes.putIfAbsent(target.path, () => MayaCatalogEpisode(
+        uri: target, season: int.parse(p[3]), number: int.parse(p[5]),
+        title: _clean(anchor?.text),
+        poster: _imageUri(card.querySelector('img')?.attributes['src'], uri),
+        overview: _clean(card.querySelector('.cinejoy-ep-desc')?.text),
+        runtime: _clean(card.querySelector('.cinejoy-ep-badge-time')?.text),
+      ));
+    }
+    final servers = <MayaCatalogServer>[];
+    for (final chip in doc.querySelectorAll('#playerServerGrid .server-chip[data-url]')) {
+      final address = Uri.tryParse(chip.attributes['data-url'] ?? '');
+      final index = int.tryParse(chip.attributes['data-server-index'] ?? '');
+      final name = _clean(chip.querySelector('.server-name')?.text);
+      if (address == null || address.scheme != 'https' || address.userInfo.isNotEmpty ||
+          address.host.isEmpty || index == null || index < 0 || index > 99 ||
+          name.isEmpty) continue;
+      servers.add(MayaCatalogServer(index, name, address));
+    }
+    return MayaCatalogDetail(
+      title: MayaCatalogTitle(
+        uri: uri.replace(fragment: ''), title: heading, poster: backdrop, year: year,
+        rating: _clean(doc.querySelector('.cinejoy-score-pill')?.text)
+            .replaceFirst('★', '').replaceAll('TMDb', '').trim(),
+        kind: uri.pathSegments.first == 'series' ? MayaCatalogKind.series : MayaCatalogKind.movies,
+      ),
+      overview: _clean(doc.querySelector('#cinejoyOverview')?.text ??
+          schema['description']?.toString() ?? meta('og:description')),
+      backdrop: backdrop,
+      genres: _clean(doc.querySelector('.cinejoy-detail-genres')?.text),
+      quality: _clean(doc.querySelector('.cinejoy-badge-hd')?.text),
+      language: _clean(doc.querySelector('.cinejoy-badge-audio')?.text),
+      runtime: _first(badges.where((s) => RegExp(r'^\d+h|\d+m$').hasMatch(s))) ?? '',
+      seasons: seasons,
+      selectedSeason: int.tryParse(uri.queryParameters['season'] ?? '') ??
+          (seasons.isEmpty ? 1 : seasons.first),
+      episodes: episodes.values.toList(growable: false), servers: servers,
+    );
+  }
+}
+
+class MayaCatalogRepository {
+  static final shared = MayaCatalogRepository();
+  final http.Client _client;
+  final Uri origin;
+  final bool persist;
+  final DateTime Function() now;
+  final Map<String, (DateTime, MayaCatalogPage)> _pages = {};
+  final Map<String, Future<MayaCatalogPage>> _pending = {};
+  final Map<String, (DateTime, MayaCatalogDetail)> _details = {};
+  MayaCatalogRepository({
+    http.Client? client, Uri? origin, this.persist = true, DateTime Function()? clock,
+  }) : _client = client ?? http.Client(),
+       origin = origin ?? MayaCatalogSource.base,
+       now = clock ?? DateTime.now;
+
+  Future<String> _get(Uri uri) async {
+    for (var redirect = 0; redirect < 4; redirect++) {
+      if (!MayaCatalogSource.sameOrigin(uri, origin)) {
+        throw const MayaCatalogException('The library address is unavailable.');
+      }
+      final request = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers['Accept'] = 'text/html';
+      final response = await _client.send(request).timeout(const Duration(seconds: 18));
+      if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+        final location = response.headers['location'];
+        await response.stream.drain<void>().timeout(const Duration(seconds: 5));
+        if (location == null) break;
+        uri = uri.resolve(location);
+        continue;
+      }
+      if (response.statusCode != 200) {
+        await response.stream.drain<void>().timeout(const Duration(seconds: 5));
+        throw const MayaCatalogException(
+          'The movie library could not be reached. Please retry shortly.',
+        );
+      }
+      final buffer = <int>[];
+      await for (final chunk in response.stream.timeout(const Duration(seconds: 15))) {
+        buffer.addAll(chunk);
+        if (buffer.length > 6 * 1024 * 1024) {
+          throw const MayaCatalogException('This library page is too large to load.');
+        }
+      }
+      return utf8.decode(buffer, allowMalformed: true);
+    }
+    throw const MayaCatalogException('The library moved. Please retry later.');
+  }
+
+  Future<MayaCatalogPage> page({
+    MayaCatalogKind kind = MayaCatalogKind.all, String query = '',
+    int page = 1, bool force = false,
+  }) {
+    final uri = MayaCatalogSource.catalogUri(kind: kind, query: query, page: page, origin: origin);
+    final key = uri.toString();
+    if (_pending.containsKey(key)) return _pending[key]!;
+    final cached = _pages[key];
+    if (!force && cached != null && now().difference(cached.$1) < const Duration(seconds: 60)) {
+      return Future.value(cached.$2);
+    }
+    late Future<MayaCatalogPage> task;
+    task = _loadPage(uri).whenComplete(() {
+      if (identical(_pending[key], task)) _pending.remove(key);
+    });
+    _pending[key] = task;
+    return task;
+  }
+
+  Future<MayaCatalogPage> _loadPage(Uri uri) async {
+    final key = uri.toString();
+    final disk = persist && !uri.queryParameters.containsKey('q') &&
+        uri.queryParameters['page'] == '1';
+    final cacheKey = 'maya_cinema_v1_' + base64Url.encode(utf8.encode(key));
+    MayaCatalogPage? fallback = _pages[key]?.$2;
+    if (disk && fallback == null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = jsonDecode(prefs.getString(cacheKey) ?? 'null');
+        if (raw is Map && raw['items'] is List) {
+          fallback = MayaCatalogPage(
+            items: (raw['items'] as List).whereType<Map>()
+                .map((v) => MayaCatalogTitle.fromJson(v, origin))
+                .whereType<MayaCatalogTitle>().toList(),
+            page: 1, nextPage: raw['next'] as int?, total: raw['total'] as int?,
+          );
+        }
+      } catch (_) {}
+    }
+    try {
+      final result = MayaCatalogParser.page(await _get(uri), uri);
+      if (_pages.length >= 40) _pages.remove(_pages.keys.first);
+      _pages[key] = (now(), result);
+      if (disk) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(cacheKey, jsonEncode({
+            'items': result.items.map((e) => e.toJson()).toList(),
+            'next': result.nextPage, 'total': result.total,
+          }));
+        } catch (_) {}
+      }
+      return result;
+    } catch (_) {
+      if (fallback != null && fallback.items.isNotEmpty) return fallback.asStale();
+      rethrow;
+    }
+  }
+
+  Future<MayaCatalogDetail> detail(Uri uri, {bool force = false}) async {
+    if (!MayaCatalogSource.isWatchUri(uri, origin)) {
+      throw const MayaCatalogException('This is not a supported movie or episode link.');
+    }
+    final key = uri.replace(fragment: '').toString();
+    final cached = _details[key];
+    if (!force && cached != null && now().difference(cached.$1) < const Duration(minutes: 2)) {
+      return cached.$2;
+    }
+    final detail = MayaCatalogParser.detail(await _get(Uri.parse(key)), uri);
+    if (_details.length >= 20) _details.remove(_details.keys.first);
+    _details[key] = (now(), detail);
+    return detail;
+  }
+}

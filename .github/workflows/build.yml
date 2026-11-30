@@ -42,7 +42,7 @@ jobs:
       shell: bash
       run: |
         set -euo pipefail
-        for file in pubspec.yaml android/app/google-services.json assets/icon/logo.png lib/main.dart lib/maya_ads.dart lib/live_adventures.dart mayajaal-release.jks; do
+        for file in pubspec.yaml android/app/google-services.json assets/icon/logo.png lib/main.dart lib/maya_catalog.dart lib/maya_catalog_data.dart lib/maya_catalog_player_script.dart lib/maya_ads.dart lib/live_adventures.dart mayajaal-release.jks; do
           test -f "$file" || { echo "::error::Required project file missing: $file"; exit 1; }
         done
         python3 - <<'PYFIREBASE'
@@ -118,7 +118,7 @@ jobs:
     - name: Get Flutter dependencies
       run: flutter pub get
     - name: Validate Dart syntax before Android build
-      run: dart format --output=none lib/main.dart
+      run: dart format --output=none lib test
     - name: Fix better_player namespace and hashValues
       shell: bash
       run: |
@@ -135,6 +135,8 @@ jobs:
             updated=re.sub(r'\bhashValues\s*\(', 'Object.hash(', original)
             if updated!=original:path.write_text(updated)
         PYPLUGIN
+    - name: Test cinema catalog, search and episodes
+      run: flutter test test/maya_catalog_test.dart test/maya_catalog_widget_test.dart
     - name: Analyze app source
       run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
     - name: Install Android SDK and align Gradle wrapper
@@ -1476,3 +1478,4 @@ jobs:
         No new keystore was generated. If GitHub shows no job or steps at all, inspect the workflow run Summary/Annotations and Actions permissions/billing. In-job Gradle or Dart fixes cannot diagnose a job that never starts.
         SUMMARY
     timeout-minutes: 60
+

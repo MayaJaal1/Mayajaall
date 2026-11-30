@@ -31,6 +31,12 @@ import 'package:photo_manager/photo_manager.dart';
 import 'package:photo_manager_image_provider/photo_manager_image_provider.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:webview_flutter/webview_flutter.dart';
+import 'maya_catalog_data.dart';
+import 'maya_catalog_player_script.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
+
+part 'maya_catalog.dart';
+
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // CONFIG & NETWORK BASE URLS
@@ -4413,6 +4419,7 @@ class _MyAppState extends State<MyApp> {
   }
 
   String _buildUrlFromLink(Uri uri) {
+    if (MayaCatalogSource.isWatchUri(uri)) return uri.toString();
     final channelId = _mayaChannelId(uri);
     if (channelId != null) return '$kBackendBaseUrl/channel/$channelId';
     String videoId = '';
@@ -5544,7 +5551,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             break;
           }
           if (uri != null &&
-              (_isMayaVideoLink(uri) || _mayaChannelId(uri) != null)) {
+              (_isMayaVideoLink(uri) || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri))) {
             Navigator.of(context).push<void>(
               MaterialPageRoute(
                 builder: (_) => _mayaLinkScreen(uri.toString()),
@@ -6104,30 +6111,22 @@ class _HomeScreenState extends State<HomeScreen>
     SoundService.playClick();
     final input = _linkController.text.trim();
     if (input.isEmpty) {
-      Haptic.heavy();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please paste a stream URL first!'),
-          backgroundColor: AppThemes.kCardBg,
-        ),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Search a movie, web series or paste a video link.'),
+        backgroundColor: AppThemes.kCardBg,
+      ));
       return;
     }
-    Haptic.medium();
     final uri = _mediaLink(input);
     _linkController.clear();
     _linkFocus.unfocus();
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder:
-            (_) =>
-                uri != null &&
-                        (_isSocialLink(input) || _fileExtension(uri) != null)
-                    ? MayaSocialMediaScreen(source: uri)
-                    : _mayaLinkScreen(input),
-      ),
-    );
+    Navigator.push(context, MaterialPageRoute(
+      builder: (_) => uri == null
+          ? MayaCatalogScreen(initialQuery: input)
+          : (_isSocialLink(input) || _fileExtension(uri) != null)
+              ? MayaSocialMediaScreen(source: uri)
+              : _mayaLinkScreen(input),
+    ));
   }
 
   Widget _catCard(IconData icon, String title, String subtitle) {
@@ -6135,6 +6134,15 @@ class _HomeScreenState extends State<HomeScreen>
       onTap: () {
         SoundService.playClick();
         Haptic.light();
+        if (title == 'Movies' || title == 'Web Series') {
+          Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => MayaCatalogScreen(
+              initialKind: title == 'Movies'
+                  ? MayaCatalogKind.movies : MayaCatalogKind.series,
+            ),
+          ));
+          return;
+        }
         if (title == 'Favorites')
           Navigator.of(
             context,
@@ -6498,7 +6506,7 @@ class _HomeScreenState extends State<HomeScreen>
                                         isDense: true,
                                         contentPadding: EdgeInsets.zero,
                                         hintText:
-                                            'Paste Stream URL or TeraBox Link',
+                                            'Search movies or paste a link',
                                         hintStyle: TextStyle(
                                           color: Colors.white54,
                                           fontSize: 12.5,
@@ -6509,7 +6517,7 @@ class _HomeScreenState extends State<HomeScreen>
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      'Tap paste or enter link (Supports TeraBox)',
+                                      'Movies · Web Series · Videos',
                                       style: TextStyle(
                                         color: Colors.white.withOpacity(0.4),
                                         fontSize: 8.5,
@@ -6605,6 +6613,8 @@ class _HomeScreenState extends State<HomeScreen>
                   ],
                 ),
               ),
+
+              const MayaCatalogShelf(),
 
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -9105,6 +9115,9 @@ String? _mayaChannelId(Uri uri) {
 
 Widget _mayaLinkScreen(String target) {
   final uri = Uri.tryParse(target);
+  if (MayaCatalogSource.isWatchUri(uri)) {
+    return MayaCatalogDetailScreen(source: uri!);
+  }
   final id = uri == null ? null : _mayaChannelId(uri);
   return id == null
       ? StreamPreviewScreen(targetUrl: target)
@@ -10151,7 +10164,11 @@ class _MayaChannelPageState extends State<MayaChannelPage>
           r'\.(jpg|jpeg|png|webp|gif)$',
           caseSensitive: false,
         ).hasMatch(_draftPath!);
-    final video = _draftPath != null && RegExp(r'\.(mp4|mov|mkv|webm|m4v)
+    final video = _draftPath != null &&
+        RegExp(r'\.(mp4|mov|mkv|webm|m4v)$', caseSensitive: false)
+            .hasMatch(_draftPath!);
+    return Padding(
+      padding: EdgeInsets.only(bottom: keyboard),
       child: SafeArea(
         top: false,
         child: Material(
@@ -10244,112 +10261,6 @@ class _MayaChannelPageState extends State<MayaChannelPage>
                               ? null
                               : _publish,
                       icon: const Icon(Icons.send_rounded,size:20),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-,caseSensitive:false).hasMatch(_draftPath!);
-    return Padding(
-      padding: EdgeInsets.only(bottom: keyboard),
-      child: SafeArea(
-        top: false,
-        child: Material(
-          color: AppThemes.kBg,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_busy) const LinearProgressIndicator(minHeight: 2),
-                if (_draftPath != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 4, 8),
-                    child: Row(
-                      children: [
-                        if (image)
-                          SizedBox(
-                            width: 64,
-                            height: 64,
-                            child: Image.file(
-                              File(_draftPath!),
-                              fit: BoxFit.contain,
-                            ),
-                          )
-                        else
-                          const Icon(
-                            Icons.insert_drive_file_outlined,
-                            size: 36,
-                          ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            _draftName ?? 'Attachment',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Remove attachment',
-                          onPressed:
-                              _busy
-                                  ? null
-                                  : () => setState(() {
-                                    _draftPath = _draftName = null;
-                                  }),
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
-                    ),
-                  ),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    IconButton(
-                      tooltip: 'Add attachment',
-                      onPressed: _busy ? null : _attachments,
-                      icon: const Icon(Icons.add, size: 29),
-                    ),
-                    Expanded(
-                      child: TextField(
-                        controller: _draft,
-                        focusNode: _draftFocus,
-                        enabled: !_busy,
-                        minLines: 1,
-                        maxLines: 5,
-                        maxLength: 5000,
-                        keyboardType: TextInputType.multiline,
-                        textInputAction: TextInputAction.newline,
-                        textCapitalization: TextCapitalization.sentences,
-                        onChanged: (_) => setState(() {}),
-                        decoration: const InputDecoration(
-                          hintText: 'Message or link…',
-                          counterText: '',
-                          filled: false,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(
-                            vertical: 13,
-                            horizontal: 8,
-                          ),
-                        ),
-                      ),
-                    ),
-                    IconButton.filled(
-                      tooltip: 'Post update',
-                      onPressed:
-                          _busy ||
-                                  (_draft.text.trim().isEmpty &&
-                                      _draftPath == null)
-                              ? null
-                              : _publish,
-                      icon: const Icon(Icons.arrow_upward),
                     ),
                   ],
                 ),
@@ -13312,6 +13223,9 @@ class MayaPlaybackVariant {
 
 Widget _mayaPlaybackEntry(String source) {
   final local = Uri.tryParse(source);
+  if (MayaCatalogSource.isWatchUri(local)) {
+    return MayaCatalogDetailScreen(source: local!);
+  }
   if (local != null && _mayaChannelId(local) != null) {
     if ((local.queryParameters['post'] ?? '').isNotEmpty)
       return MayaChannelPostEntry(source: local);
@@ -15834,16 +15748,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 // USER SEARCH DELEGATE
 // ═══════════════════════════════════════════════════════════════════════════════
 class UserSearchDelegate extends SearchDelegate {
+  UserSearchDelegate() : super(searchFieldLabel: 'Movies, series or people');
+
   @override
   ThemeData appBarTheme(BuildContext context) {
-    return ThemeData(
+    return Theme.of(context).copyWith(
       appBarTheme: const AppBarTheme(backgroundColor: Colors.black),
       inputDecorationTheme: const InputDecorationTheme(
         hintStyle: TextStyle(color: Colors.white38),
         border: InputBorder.none,
       ),
-      textTheme: const TextTheme(
-        titleLarge: TextStyle(color: Colors.white, fontSize: 15),
+      textTheme: Theme.of(context).textTheme.copyWith(
+        titleLarge: const TextStyle(color: Colors.white, fontSize: 15),
       ),
     );
   }
@@ -15868,7 +15784,11 @@ class UserSearchDelegate extends SearchDelegate {
   @override
   Widget buildSuggestions(BuildContext context) => _buildSearch();
 
-  Widget _buildSearch() {
+  Widget _buildSearch() => MayaCatalogSearchPanel(
+    query: query, peopleBuilder: _buildUsers,
+  );
+
+  Widget _buildUsers() {
     if (query.trim().isEmpty) {
       return Container(
         color: AppThemes.kBg,
@@ -20169,3 +20089,4 @@ class _MayaChannelPostEntryState extends State<MayaChannelPostEntry> {
         },
       );
 }
+

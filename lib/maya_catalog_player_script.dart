@@ -1,0 +1,47 @@
+import 'dart:convert';
+
+/// Adapt the source's normal playback controls to the app's full-screen surface.
+/// The source page stays loaded, preserving its normal iframe origin and session.
+String mayaCinemaPlayerScript(Uri source, int? serverIndex) => _playerScript
+    .replaceAll('__MAYA_ORIGIN__', jsonEncode(source.origin))
+    .replaceAll('__MAYA_SERVER__', serverIndex?.toString() ?? 'null');
+
+const _playerScript = r'''
+(() => {
+  if (location.origin !== __MAYA_ORIGIN__) return JSON.stringify({ready:false});
+  const stage = document.getElementById('cinejoyPlayerArea');
+  if (!stage) return JSON.stringify({ready:false});
+  const play = document.querySelector('.cinejoy-btn-play');
+  if (play && getComputedStyle(stage).display === 'none') play.click();
+  const chips = Array.from(document.querySelectorAll('#playerServerGrid .server-chip[data-server-index]'));
+  const wanted = __MAYA_SERVER__;
+  const preferred = chips.find(e => Number(e.dataset.serverIndex) === wanted) ||
+    chips.find(e => (e.querySelector('.server-name')?.textContent || '').trim().toLowerCase() === 'vidrift') ||
+    chips[0];
+  if (preferred && !preferred.classList.contains('active')) preferred.click();
+  let style = document.getElementById('maya-cinema-style');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = 'maya-cinema-style';
+    style.textContent =
+      'html,body{margin:0!important;padding:0!important;background:#000!important;overflow:hidden!important;}' +
+      'body *{visibility:hidden!important;}' +
+      '#cinejoyPlayerArea,#cinejoyPlayerArea *{visibility:visible!important;}' +
+      '#cinejoyPlayerArea{display:block!important;position:fixed!important;inset:0!important;z-index:2147483000!important;width:100vw!important;height:100vh!important;margin:0!important;padding:0!important;background:#000!important;}' +
+      '#playerStage{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;min-height:0!important;border:0!important;border-radius:0!important;aspect-ratio:auto!important;}' +
+      '#mainPlayerIframe,#nativePlayerVideo{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;max-height:none!important;border:0!important;border-radius:0!important;}' +
+      '#mainPlayerIframe[hidden],#nativePlayerVideo[hidden]{display:none!important;}' +
+      '.server-switcher-box,.playback-ep-nav,.playing-episode-info{display:none!important;}' +
+      '#playerFeedback{position:absolute;bottom:20px;left:16px;right:16px;color:white;background:#111;}';
+    document.head.appendChild(style);
+  }
+  return JSON.stringify({
+    ready:true,
+    selected:preferred ? Number(preferred.dataset.serverIndex) : null,
+    servers:chips.map(e => ({
+      index:Number(e.dataset.serverIndex),
+      name:(e.querySelector('.server-name')?.textContent || '').trim()
+    }))
+  });
+})();
+''';
