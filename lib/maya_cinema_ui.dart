@@ -167,7 +167,7 @@ Future<void> mayaDownloadCinema(BuildContext context, Uri source, String title, 
   await MayaAds.videoTransition(context, placement: 'cinema download', beforeDisplay: beforeAd);
   if (!context.mounted) return;
   unawaited(MayaDownloads.start(FirebaseAuth.instance.currentUser?.uid ?? 'guest', media.url, title,
-    thumbnail: thumbnail, headers: media.headers));
+    thumbnail: thumbnail, headers: media.headers, verifiedFormat: media.format));
   await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen()));
 }
 

@@ -16951,6 +16951,7 @@ class MayaDownloads {
     String title, {
     String thumbnail = '',
     Map<String, String> headers = const {},
+    String verifiedFormat = '',
   }) async {
     final id = DateTime.now().microsecondsSinceEpoch.toString();
     // Preserve Hindi and other Unicode titles; remove path/control characters.
@@ -16982,7 +16983,8 @@ class MayaDownloads {
       final extension =
           _fileTypes[mime] ??
           (mime == 'application/octet-stream' || mime == 'binary/octet-stream'
-              ? _fileExtension(source) ?? _fileExtension(Uri(path: name))
+              ? _fileExtension(source) ?? _fileExtension(Uri(path: name)) ??
+                (const {'mp4', 'mkv', 'webm'}.contains(verifiedFormat) ? '.$verifiedFormat' : null)
               : null);
       if (response.statusCode != HttpStatus.ok ||
           extension == null ||
