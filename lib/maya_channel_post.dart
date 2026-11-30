@@ -120,8 +120,8 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
   }
   Future<void> _menu() async {
     final choice = await showModalBottomSheet<String>(context: context,
-      backgroundColor: AppThemes.kCardBg, showDragHandle: true,
-      builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      backgroundColor: AppThemes.kCardBg, showDragHandle: true, isScrollControlled: true,
+      builder: (sheet) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         if (_text.isNotEmpty) ListTile(leading: const Icon(Icons.copy_outlined), title: const Text('Copy text'),
           onTap: () => Navigator.pop(sheet, 'copy')),
         ListTile(leading: Icon(widget.post['saved'] == true ? Icons.bookmark_remove_outlined : Icons.bookmark_add_outlined),
@@ -135,7 +135,7 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
           onTap: () => Navigator.pop(sheet, 'translate')),
         if (widget.canDelete) ListTile(leading: const Icon(Icons.delete_outline, color: AppThemes.kRed),
           title: const Text('Delete post', style: TextStyle(color: AppThemes.kRed)), onTap: () => Navigator.pop(sheet, 'delete')),
-      ])),
+      ]))),
     );
     if (!mounted || choice == null) return;
     if (choice == 'copy') {
