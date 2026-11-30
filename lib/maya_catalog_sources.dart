@@ -164,11 +164,14 @@ class MayaCatalogProviders {
     final downloads = <MayaCatalogDownload>[];
     final episodes = <MayaCatalogEpisode>[];
     final seen = <String>{};
+    void addDownload(String label, Uri target) {
+      if (!downloads.any((d) => d.uri == target)) downloads.add(MayaCatalogDownload(label, target));
+    }
     void addServer(Uri? target, {bool file = false}) {
       if (target == null || !seen.add(target.toString()) ||
           RegExp(r'youtube|youtu\.be|doubleclick|googletag|facebook|telegram|t\.me').hasMatch(target.host)) return;
       servers.add(MayaCatalogServer(servers.length, 'Source ${servers.length + 1}', target, direct: direct(target)));
-      if (file || (direct(target) && !target.path.endsWith('.m3u8'))) downloads.add(MayaCatalogDownload('Video ${downloads.length + 1}', target));
+      if (file || (direct(target) && !target.path.endsWith('.m3u8'))) addDownload('Video ${downloads.length + 1}', target);
     }
     for (final node in doc.querySelectorAll('video[src],video source[src],iframe[src]:not(#trailerIframeUnique),[data-embed]')) {
       addServer(publicMediaUri(node.attributes['src'] ?? node.attributes['data-embed'], uri));
@@ -186,7 +189,7 @@ class MayaCatalogProviders {
         if (selectedEpisode != null && selectedEpisode != number) continue;
       }
       if (RegExp(r'480p|720p|1080p|2160p|\bdownload\b|S\d+E\d+', caseSensitive: false).hasMatch(label) || direct(target)) {
-        downloads.add(MayaCatalogDownload(label.isEmpty ? 'Video ${downloads.length + 1}' : label, target));
+        addDownload(label.isEmpty ? 'Video ${downloads.length + 1}' : label, target);
         addServer(target);
       }
     }
@@ -197,7 +200,7 @@ class MayaCatalogProviders {
         final target = publicMediaUri(utf8.decode(base64Decode(base64.normalize(encoded))), uri);
         if (target == null) continue;
         final label = _clean(button.attributes['aria-label'] ?? button.text);
-        downloads.add(MayaCatalogDownload(label, target)); addServer(target);
+        addDownload(label, target); addServer(target);
       } catch (_) {}
     }
     episodes.sort((a, b) => b.number.compareTo(a.number));

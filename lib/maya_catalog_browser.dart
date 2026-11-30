@@ -44,7 +44,9 @@ class MayaCatalogBrowser {
     const play = document.querySelector('.video-play-button');
     if (play) { window.__mayaCatalogPlay = true; play.click(); }
   }
-  const ready = document.querySelector(titlePage ? 'main h1,iframe[src^="https:"],video[src],h1.entry-title' : 'a[href*="/movie/"] img,a[href*="/tv/"] img');
+  const cinegram = titlePage && location.hostname === 'cinegram.tv';
+  const ready = document.querySelector(cinegram ? '.loader iframe[src^="https:"],.loader video[src],.loader video source[src]' :
+    titlePage ? 'main h1,iframe[src^="https:"],video[src],h1.entry-title' : 'a[href*="/movie/"] img,a[href*="/tv/"] img');
   if (!ready) return '';
   const title = document.title || '';
   if (/just a moment|verify.*human|attention required/i.test(title)) return '';
