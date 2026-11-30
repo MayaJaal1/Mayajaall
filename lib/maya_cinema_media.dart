@@ -87,10 +87,7 @@ class MayaCinemaMedia {
           // Preserve the embed path required by some CDNs, without query data.
           headers[name == 'referer' ? 'Referer' : 'Origin'] =
               name == 'referer'
-                  ? origin!
-                      .replace(query: '', fragment: '')
-                      .removeFragment()
-                      .toString()
+                  ? origin!.toString().split(RegExp(r'[?#]')).first
                   : origin!.origin;
         }
       }
