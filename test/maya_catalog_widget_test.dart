@@ -8,10 +8,12 @@ import 'maya_catalog_test.dart' show cinemaListing, cinemaCard, cinemaResponse;
 
 Future<void> waitForCatalog(WidgetTester tester, Finder finder) async {
   for (var frame = 0; frame < 40; frame++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
     await tester.pump(const Duration(milliseconds: 50));
     if (finder.evaluate().isNotEmpty) return;
   }
-  debugDumpApp();
+  debugPrint('Visible catalog text: ' + tester.widgetList<Text>(find.byType(Text))
+      .map((text) => text.data ?? '').join(' | '));
   fail('Catalog did not render the expected result within two seconds.');
 }
 
