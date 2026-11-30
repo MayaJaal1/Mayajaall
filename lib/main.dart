@@ -74,18 +74,114 @@ final ValueNotifier<String> themeNotifier = ValueNotifier<String>(
 final ValueNotifier<String> languageNotifier = ValueNotifier<String>('English');
 final ValueNotifier<bool> soundEnabledNotifier = ValueNotifier<bool>(true);
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
-bool _pendingMayaPushInbox = false;
-void _openPendingMayaPushInbox() {
-  if (!_pendingMayaPushInbox ||
-      FirebaseAuth.instance.currentUser == null ||
-      navigatorKey.currentState == null)
+Map<String, dynamic>? _pendingMayaPushData;
+String _mayaPushInit = 'Starting';
+String _mayaPushLogin = 'Not linked yet';
+bool _mayaPushOpening = false;
+bool _mayaAuthorized(String uid) =>
+    FirebaseAuth.instance.currentUser?.uid == uid &&
+    _MyAppState.instance?._authorizedUid == uid;
+
+Future<void> _openMayaNotice(Map<String, dynamic> n) async {
+  final uid = FirebaseAuth.instance.currentUser?.uid;
+  final nav = navigatorKey.currentState;
+  final context = navigatorKey.currentContext;
+  if (uid == null || nav == null || context == null || !_mayaAuthorized(uid)) return;
+  final id = n['id']?.toString() ?? '';
+  if (id.isNotEmpty && n['read'] != true) {
+    unawaited(FirebaseService.markNotificationRead(uid, id));
+  }
+  final cid = n['channel_id']?.toString() ?? '';
+  final type = n['type']?.toString() ?? '';
+  final request = n['request_id']?.toString() ?? '';
+  String? post;
+  if (type == 'channel_post') post = request;
+  if (type == 'channel_reaction') post = request.split('_').first;
+  if (cid.isNotEmpty && type != 'channel_role_request') {
+    nav.push(MaterialPageRoute(builder: (_) => MayaChannelPage(
+      channel: ChannelScreen.channels.child(cid),
+      initialPostId: post != null && RegExp(r'^[a-f0-9]{32}$').hasMatch(post) ? post : null,
+    )));
     return;
-  _pendingMayaPushInbox = false;
-  WidgetsBinding.instance.addPostFrameCallback((_) {
+  }
+  await showModalBottomSheet<void>(
+    context: context, useRootNavigator: true, isScrollControlled: true,
+    showDragHandle: true, backgroundColor: AppThemes.kCardBg,
+    builder: (_) => NotificationDetailsScreen(notification: n),
+  );
+}
+
+Future<void> _openPendingMayaPushInbox() async {
+  final data = _pendingMayaPushData;
+  final uid = FirebaseAuth.instance.currentUser?.uid;
+  if (data == null || uid == null || !_mayaAuthorized(uid) ||
+      navigatorKey.currentState == null || _mayaPushOpening) return;
+  _pendingMayaPushData = null;
+  _mayaPushOpening = true;
+  Map<String, dynamic>? row;
+  try {
+    final id = data['maya_notification']?.toString() ?? '';
+    if (RegExp(r'^[a-zA-Z0-9_-]{1,160}$').hasMatch(id)) {
+      if (data['channel_id'] != null) {
+        final result = await MayaChannelsApi.request('/account/notifications');
+        for (final item in (result['notifications'] as List? ?? [])) {
+          if (item is Map && (item['id'] == 'channel_$id' || item['id'] == id)) {
+            row = Map<String,dynamic>.from(item); break;
+          }
+        }
+      } else {
+        final snap = await FirebaseDatabase.instance.ref('users/$uid/notifications/$id').get();
+        if (snap.value is Map) row = Map<String,dynamic>.from(snap.value as Map)..['id'] = id;
+      }
+    }
+  } catch (_) {} finally { _mayaPushOpening = false; }
+  if (!_mayaAuthorized(uid)) return;
+  if (row != null) { await _openMayaNotice(row); }
+  else {
     final context = navigatorKey.currentContext;
-    if (context != null && FirebaseAuth.instance.currentUser != null)
-      showTopNotificationDropdown(context);
-  });
+    if (context != null) showTopNotificationDropdown(context);
+  }
+}
+
+class _MayaNoticeBanner {
+  static OverlayEntry? _entry;
+  static Timer? _timer;
+  static void clear() {
+    _timer?.cancel(); _timer = null;
+    _entry?.remove(); _entry = null;
+  }
+  static void show(String uid, Map<String,dynamic> n, int more) {
+    final overlay = navigatorKey.currentState?.overlay;
+    if (overlay == null || !_mayaAuthorized(uid)) return;
+    clear();
+    _entry = OverlayEntry(builder: (context) => Positioned(
+      top: MediaQuery.paddingOf(context).top + 8, left: 12, right: 12,
+      child: Material(color: Colors.transparent, child: Semantics(
+        liveRegion: true,
+        child: Container(decoration: BoxDecoration(
+          color: const Color(0xFF14221C), borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: const Color(0xFF345447)),
+          boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 22, offset: Offset(0,8))],
+        ), child: InkWell(borderRadius: BorderRadius.circular(20),
+          onTap: () { clear(); if (_mayaAuthorized(uid)) unawaited(_openMayaNotice(n)); },
+          child: Padding(padding: const EdgeInsets.fromLTRB(14,12,4,12),child: Row(children: [
+            Container(width:44,height:44,decoration:BoxDecoration(color: _mayaMint.withOpacity(.13),borderRadius:BorderRadius.circular(14)),
+              child: Icon(n['type']=='link_expiry'?Icons.schedule_rounded:Icons.notifications_active_outlined,color:_mayaMint)),
+            const SizedBox(width:12),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+              Text(more>0?'MAYAJAAL · +$more more':'MAYAJAAL · NOW',style:const TextStyle(fontSize:10,letterSpacing:1,color:_mayaMint,fontWeight:FontWeight.w700)),
+              const SizedBox(height:4),
+              Text('${n['title'] ?? 'Notification'}',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:15,fontWeight:FontWeight.w700,color:Colors.white)),
+              Text('${n['message'] ?? ''}',maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,color:Colors.white70)),
+            ])),
+            IconButton(tooltip:'Dismiss',onPressed:clear,icon:const Icon(Icons.close_rounded,size:19,color:Colors.white54)),
+          ])),
+        )),
+      )),
+    ));
+    overlay.insert(_entry!);
+    _timer=Timer(const Duration(seconds:6),clear);
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3060,11 +3156,11 @@ class _NotificationDetailsScreenState extends State<NotificationDetailsScreen> {
         DateTime.fromMillisecondsSinceEpoch(
           (n['time'] as num?)?.toInt() ?? 0,
         ).toLocal();
-    return Scaffold(
-      backgroundColor: AppThemes.kBg,
-      appBar: AppBar(title: const Text('Notification')),
-      body: ListView(
-        padding: const EdgeInsets.all(24),
+    return SafeArea(child: ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height*.7),
+      child: ListView(
+        shrinkWrap:true,
+        padding: const EdgeInsets.fromLTRB(22,8,22,24),
         children: [
           const Align(
             alignment: Alignment.centerLeft,
@@ -3123,6 +3219,40 @@ class _NotificationDetailsScreenState extends State<NotificationDetailsScreen> {
                 'Request $_status',
                 style: const TextStyle(color: _mayaMint),
               ),
+          ],
+          if (n['type'] == 'link_expiry') ...[
+            const SizedBox(height:18),
+            if (RegExp(r'^[a-f0-9]{8}
+            const SizedBox(height: 24),
+            TextButton.icon(
+              icon: const Icon(Icons.forum_outlined),
+              label: const Text('Open channel'),
+              onPressed:
+                  () { Navigator.of(context).pop(); navigatorKey.currentState?.push(
+                    MaterialPageRoute(
+                      builder:
+                          (_) => MayaChannelPage(
+                            channel: ChannelScreen.channels.child(
+                              '${n['channel_id']}',
+                            ),
+                          ),
+                    ),
+                  ); },
+            ),
+          ],
+        ],
+      ),
+    ));
+  }
+}
+
+).hasMatch('${n['linkId'] ?? ''}'))
+              OutlinedButton.icon(onPressed: () async {
+                await Clipboard.setData(ClipboardData(text:'/renew_${n['linkId']}'));
+                if (context.mounted) _channelNotice(context,'Renew command copied.');
+              },icon:const Icon(Icons.copy_outlined),label:const Text('Copy renewal command')),
+            FilledButton.icon(onPressed: () => launchUrl(Uri.parse('https://t.me/MayaJaalExpiryBot'),mode:LaunchMode.externalApplication),
+              icon:const Icon(Icons.open_in_new),label:const Text('Renew in Expiry Bot')),
           ],
           if (n['channel_id'] != null) ...[
             const SizedBox(height: 24),
@@ -3396,28 +3526,17 @@ void showTopNotificationDropdown(BuildContext context) {
                         itemBuilder: (c, i) {
                           final item = list[i];
                           final isRead = item['read'] == true;
-                          final time = item['time'] as int? ?? 0;
+                          final time = (item['time'] as num?)?.toInt() ?? 0;
                           final dt = DateTime.fromMillisecondsSinceEpoch(time);
 
                           return ListTile(
+                            contentPadding: const EdgeInsets.symmetric(horizontal:14,vertical:5),
+                            leading: CircleAvatar(backgroundColor:_mayaMint.withOpacity(.12),
+                              child: Icon(item['type']=='link_expiry'?Icons.schedule_rounded:Icons.campaign_outlined,color:_mayaMint,size:20)),
                             onTap: () {
                               SoundService.playClick();
-                              if (!isRead) {
-                                FirebaseService.markNotificationRead(
-                                  uid,
-                                  item['id'] as String,
-                                );
-                              }
                               Navigator.pop(ctx);
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder:
-                                      (_) => NotificationDetailsScreen(
-                                        notification: item,
-                                      ),
-                                ),
-                              );
+                              unawaited(_openMayaNotice(item));
                             },
                             title: Text(
                               item['title'] ?? '',
@@ -3822,11 +3941,13 @@ Future<void> main() async {
   try {
     OneSignal.Debug.setLogLevel(OSLogLevel.verbose);
     OneSignal.initialize(oneSignalAppId);
+    _mayaPushInit = 'SDK initialized';
     OneSignal.Notifications.addClickListener((event) {
-      _pendingMayaPushInbox = true;
-      Timer(const Duration(milliseconds: 700), _openPendingMayaPushInbox);
+      _pendingMayaPushData = Map<String,dynamic>.from(event.notification.additionalData ?? {});
+      Timer(const Duration(milliseconds: 700), () => unawaited(_openPendingMayaPushInbox()));
     });
   } catch (e) {
+    _mayaPushInit = "Initialization failed: ${e.runtimeType}";
     debugPrint("OneSignal Init Error: $e");
   }
 
@@ -4201,8 +4322,30 @@ class _MyAppState extends State<MyApp> {
   String? _lastOpenedLink;
   DateTime? _lastOpenedAt;
 
+  StreamSubscription<List<Map<String,dynamic>>>? _noticeSub;
+  final Set<String> _seenNotices = {};
+  int _noticeStartedAt = 0;
   void setAuthorizedUid(String? uid) {
+    if (_authorizedUid == uid) return;
     _authorizedUid = uid;
+    _noticeSub?.cancel();
+    _noticeSub = null;
+    _seenNotices.clear();
+    _MayaNoticeBanner.clear();
+    if (uid == null) { _mayaPushLogin = 'Not linked yet'; return; }
+    _noticeStartedAt = DateTime.now().millisecondsSinceEpoch;
+    _noticeSub = FirebaseService.getNotifications(uid).listen((rows) {
+      if (!_mayaAuthorized(uid)) return;
+      final fresh = <Map<String,dynamic>>[];
+      for (final row in rows) {
+        final id = row['id']?.toString() ?? '';
+        if (id.isEmpty || !_seenNotices.add(id)) continue;
+        if (row['read'] != true && ((row['time'] as num?)?.toInt() ?? 0) > _noticeStartedAt) fresh.add(row);
+      }
+      if (fresh.isNotEmpty && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        _MayaNoticeBanner.show(uid, fresh.first, fresh.length-1);
+      }
+    }, onError: (_) {});
   }
 
   void _flushPendingLink() {
@@ -4284,6 +4427,8 @@ class _MyAppState extends State<MyApp> {
   @override
   void dispose() {
     _linkSub?.cancel();
+    _noticeSub?.cancel();
+    _MayaNoticeBanner.clear();
     if (instance == this) instance = null;
     super.dispose();
   }
@@ -9533,8 +9678,9 @@ Widget _channelAvatar(Object? raw) {
 }
 
 class MayaChannelPage extends StatefulWidget {
-  const MayaChannelPage({super.key, required this.channel});
+  const MayaChannelPage({super.key, required this.channel, this.initialPostId});
   final DatabaseReference channel;
+  final String? initialPostId;
   @override
   State<MayaChannelPage> createState() => _MayaChannelPageState();
 }
@@ -9625,6 +9771,17 @@ class _MayaChannelPageState extends State<MayaChannelPage>
               .whereType<Map>()
               .map((e) => Map<String, dynamic>.from(e))
               .toList();
+      final target = widget.initialPostId;
+      if (target != null && !more && _search.text.trim().isEmpty) {
+        final index = rows.indexWhere((p) => p['id'] == target);
+        if (index >= 0) { final p = rows.removeAt(index); rows.insert(0,p); }
+        else {
+          try { final p = await MayaChannelsApi.request('$_path/posts/${Uri.encodeComponent(target)}');
+            rows.insert(0,p);
+          } catch (_) { if (!quiet && mounted) _channelNotice(context,'This post is no longer available.'); }
+        }
+      }
+      if (!mounted || generation != _generation) return;
       setState(() {
         _channel = results[0];
         _posts =
@@ -11093,7 +11250,7 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
         onPressed: () => widget.onAction(value, vote),
         style: TextButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 2),
-          minimumSize: const Size(0, 40),
+          minimumSize: const Size(0, 38),
           foregroundColor: selected ? _mayaMint : Colors.white70,
         ),
         child: Row(
@@ -11109,8 +11266,10 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
       ),
     );
     return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.only(top: 8, bottom: 12),
+      margin: const EdgeInsets.fromLTRB(12,0,12,10),
+      padding: const EdgeInsets.fromLTRB(6,4,6,6),
+      decoration: BoxDecoration(color: AppThemes.kCardBg,
+        borderRadius: BorderRadius.circular(18), border: Border.all(color:AppThemes.kBorder)),
 
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -11147,13 +11306,15 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
           if (kind == 'image')
             GestureDetector(
               onTap: widget.onMedia,
-              child: Image.network(
+              child: Center(child: ClipRRect(borderRadius:BorderRadius.circular(12),child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight:math.min(300.0, MediaQuery.sizeOf(context).height*.36)),
+                child: Image.network(
                 '${p['thumbnail'] ?? ''}'.isNotEmpty
                     ? '${p['thumbnail']}'
                     : '${p['media'] ?? ''}',
                 gaplessPlayback: true,
                 width: double.infinity,
-                fit: BoxFit.fitWidth,
+                fit: BoxFit.contain,
                 cacheWidth: (MediaQuery.sizeOf(context).width *
                         MediaQuery.devicePixelRatioOf(context))
                     .round()
@@ -11171,12 +11332,12 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
                           ),
                     ),
               ),
-            ),
+            ))),),
           if (kind == 'video')
             GestureDetector(
               onTap: widget.onMedia,
-              child: ClipRRect(
-                borderRadius: BorderRadius.zero,
+              child: Center(child: ConstrainedBox(constraints:BoxConstraints(maxHeight:math.min(300.0,MediaQuery.sizeOf(context).height*.36)),child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
                 child: AspectRatio(
                   aspectRatio:
                       (p['width'] is num &&
@@ -11212,7 +11373,7 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
                   ),
                 ),
               ),
-            ),
+            )),),
           if (kind == 'document')
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -11230,13 +11391,13 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
             ),
           if (text.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
               child: GestureDetector(
                 onTap: text.contains('https://') ? widget.onLink : null,
                 child: Text(
                   text,
                   style: TextStyle(
-                    fontSize: 15,
+                    fontSize: 14,
                     height: 1.45,
                     color: text.contains('https://') ? _mayaMint : Colors.white,
                   ),
