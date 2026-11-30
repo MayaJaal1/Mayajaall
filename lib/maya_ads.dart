@@ -167,11 +167,21 @@ class MayaAds {
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
   /// Load the first video creative while content plays, without showing an ad.
-  static Future<String?> preloadFirstVideo(BuildContext context) async {
-    if (!canShow || _videoTransitionBusy || !_visibleRoute(context)) return null;
+  static Future<String?>? _preloadingVideo;
+  static Future<String?> preloadFirstVideo(BuildContext context) {
+    if (_preloadingVideo != null) return _preloadingVideo!;
+    if (!canShow || _videoTransitionBusy || !_visibleRoute(context)) return Future.value();
+    final request = _preloadVideo();
+    _preloadingVideo = request;
+    unawaited(request.then((_) {
+      if (identical(_preloadingVideo, request)) _preloadingVideo = null;
+    }));
+    return request;
+  }
+  static Future<String?> _preloadVideo() async {
     try {
       recordVideo('First playback break: preloading video / approved interstitial fallback');
-      final result = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 37));
+      final result = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 62));
       recordVideo('First playback preload: ${result ?? 'unavailable'}');
       return result;
     } catch (e) {
@@ -180,7 +190,7 @@ class MayaAds {
     }
   }
 
-  /// Start.io VIDEO, Start.io AUTOMATIC, then approved InMobi interstitial. Not VAST.
+  /// Start.io VIDEO, approved InMobi interstitial, then Start.io AUTOMATIC. Not VAST.
   /// Failure/no-fill never prevents playback or download. The native layer caps requests.
   static Future<void> videoTransition(BuildContext context, {
     required String placement, Future<void> Function()? beforeDisplay, bool Function()? mayDisplay,
@@ -200,14 +210,14 @@ class MayaAds {
       }
       recordVideo('$placement: requesting video / approved interstitial fallback');
       String? status = prepared == null
-          ? await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 37))
+          ? await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 62))
           : await prepared;
       // A speculative request may have been skipped before reaching the SDK.
       // Do not immediately repeat an actual no-fill or timeout request.
-      if (prepared != null && (status == null || status == 'Activity not focused/visible' ||
+      if (prepared != null && (status == 'Activity not focused/visible' ||
           status == 'Another full-screen ad is busy' || status == 'Start.io disabled or SDK not ready' || status == 'No permitted network ready') &&
           canShow && _visibleRoute(context) && (mayDisplay == null || mayDisplay())) {
-        status = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 37));
+        status = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 62));
       }
       final readyStatus = status?.split(' | ').first;
       if (readyStatus != 'ready' && readyStatus != 'ready: InMobi interstitial' && readyStatus != 'ready: Start.io interstitial') {
@@ -447,58 +457,4 @@ class MayaVideoAdSchedule {
     }
     return due;
   }
-}
-
-/// Optional offers; no ad clicks or app purchases are required to earn a local star.
-class MayaOptionalAds extends StatefulWidget {
-  final bool active;
-  const MayaOptionalAds({super.key, this.active = true});
-  @override State<MayaOptionalAds> createState() => _MayaOptionalAdsState();
-}
-class _MayaOptionalAdsState extends State<MayaOptionalAds> {
-  bool busy = false;
-  int stars = 0;
-  @override void initState() { super.initState(); unawaited(_restore()); }
-  Future<void> _restore() async {
-    final p = await SharedPreferences.getInstance();
-    if (mounted) setState(() => stars = p.getInt('maya_local_supporter_stars') ?? 0);
-  }
-  Future<void> _open(bool reward) async {
-    if (busy || !widget.active || !MayaAds.canShow || !MayaAds._visibleRoute(context)) return;
-    setState(() => busy = true);
-    String message = 'No ad available right now.';
-    try {
-      if (reward) {
-        final done = await MayaAds._bridge.invokeMethod<bool>('reward').timeout(const Duration(seconds: 150));
-        if (done == true) {
-          final p = await SharedPreferences.getInstance();
-          final next = (p.getInt('maya_local_supporter_stars') ?? 0) + 1;
-          if (await p.setInt('maya_local_supporter_stars', next)) {
-            if (mounted) setState(() => stars = next);
-            message = 'One supporter star earned!';
-          } else { message = 'Could not save your supporter star.'; }
-        }
-      } else {
-        final status = await MayaAds._bridge.invokeMethod<String>('offerwall').timeout(const Duration(seconds: 145));
-        if (status == 'closed') message = 'Offers closed.';
-      }
-    } catch (e) { debugPrint('MayaAds optional: $e'); }
-    finally {
-      if (mounted) {
-        setState(() => busy = false);
-        if (MayaAds._visibleRoute(context)) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-      }
-    }
-  }
-  @override Widget build(BuildContext context) => ValueListenableBuilder<int>(
-    valueListenable: MayaAds.changes,
-    builder: (context, _, __) {
-      if (!widget.active || !MayaAds.canShow || !MayaAds._visibleRoute(context)) return const SizedBox.shrink();
-      return Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), child: Column(children: [
-        if (MayaAds._startPermitted) OutlinedButton.icon(onPressed: busy ? null : () => _open(false), icon: const Icon(Icons.local_offer_outlined), label: const Text('Sponsored offers')),
-        OutlinedButton.icon(onPressed: busy ? null : () => _open(true), icon: const Icon(Icons.stars_outlined), label: const Text('Watch an ad · earn 1 supporter star')),
-        Text('Supporter stars: $stars · cosmetic only, no cash value', style: const TextStyle(color: Colors.white60, fontSize: 11)),
-      ]));
-    },
-  );
 }

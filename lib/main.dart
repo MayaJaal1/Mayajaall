@@ -7,6 +7,9 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
+import 'maya_cinema_media.dart';
+import 'maya_cinema_observer.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:app_links/app_links.dart';
@@ -33,9 +36,10 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:webview_flutter/webview_flutter.dart';
 import 'maya_catalog_data.dart';
 import 'maya_catalog_player_script.dart';
-import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 part 'maya_catalog.dart';
+part 'maya_cinema.dart';
+part 'maya_channel_post.dart';
 
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3944,7 +3948,9 @@ Future<void> main() async {
 
   try {
     OneSignal.Debug.setLogLevel(OSLogLevel.warn);
+    // Suppress unfinished remote welcome templates; push notifications stay enabled.
     OneSignal.initialize(oneSignalAppId);
+    await OneSignal.InAppMessages.paused(true);
     _mayaPushInit = 'Initialization requested';
     OneSignal.Notifications.addForegroundWillDisplayListener((event) {
       final uid=FirebaseAuth.instance.currentUser?.uid;
@@ -6580,7 +6586,6 @@ class _HomeScreenState extends State<HomeScreen>
 
               // A separate sponsored slot below the stream URL input.
               MayaAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
-              MayaOptionalAds(active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
               const SizedBox(height: 10),
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -7958,13 +7963,15 @@ class VideoMetaResolver {
 // ═══════════════════════════════════════════════════════════════════════════════
 class StreamPreviewScreen extends StatefulWidget {
   final String targetUrl;
-  const StreamPreviewScreen({super.key, required this.targetUrl});
+  final String initialTitle, initialThumbnail;
+  const StreamPreviewScreen({super.key, required this.targetUrl,
+    this.initialTitle = '', this.initialThumbnail = ''});
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
 }
 
 class _StreamPreviewScreenState extends State<StreamPreviewScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   String _streamUrl = '';
   String _videoTitle = 'MayaJaal Video';
   String _uploaderName = '@mayajaal';
@@ -7973,6 +7980,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _rawId = '';
   String _token = '';
   bool _isTeraBox = false;
+  bool _isCinema = false;
+  bool _previewAdRequested = false;
+  Future<String?>? _previewAd;
+  bool _previewForeground = true;
+  final MayaPreviewClock _previewClock = MayaPreviewClock();
 
   String _videoSize = '';
   String _videoAge = '';
@@ -7993,6 +8005,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _videoTitle = widget.initialTitle.isEmpty ? _videoTitle : widget.initialTitle;
+    _thumbnailUrl = widget.initialThumbnail;
+
     _snakeCtrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 2),
@@ -8025,7 +8041,14 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
     _isTeraBox = TeraBoxResolver.isTeraBoxLink(widget.targetUrl);
 
-    if (_isTeraBox) {
+    _isCinema = MayaCatalogSource.isWatchUri(Uri.tryParse(widget.targetUrl));
+    if (_isCinema) {
+      _rawId = _cinemaRecord(MayaCatalogTitle(
+        uri: Uri.parse(widget.targetUrl), title: _videoTitle))['id'].toString();
+      _uploaderName = 'Cinema';
+      _startCountdown();
+      unawaited(_loadCinemaPreview());
+    } else if (_isTeraBox) {
       _rawId = 'terabox_stream_${DateTime.now().millisecondsSinceEpoch}';
       _videoTitle = 'TeraBox Video';
       _startCountdown();
@@ -8060,7 +8083,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         _streamUrl = cachedUrl;
         _isResolving = false;
       });
-      if (mounted) setState(() => _isReadyToPlay = true);
       return;
     }
 
@@ -8126,34 +8148,47 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     _fetchStreamMetadata();
   }
 
-  void _startCountdown() {
-    _countdownTimer?.cancel();
-    setState(() {
-      _countdown = 10;
-      _isReadyToPlay = false;
-    });
-
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+  Future<void> _loadCinemaPreview() async {
+    try {
+      final detail = await MayaCatalogRepository.shared.detail(Uri.parse(widget.targetUrl));
       if (!mounted) return;
       setState(() {
-        if (_countdown > 0) {
-          _countdown--;
-          if (_countdown <= 3 && _countdown > 0) {
-            SoundService.playClick();
-            Haptic.light();
-          }
-        } else {
-          SoundService.playAlert();
-          Haptic.heavy();
-          _countdownTimer?.cancel();
-          setState(() => _isReadyToPlay = true);
-        }
+        if (widget.initialTitle.isEmpty) _videoTitle = detail.title.title;
+        if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster;
+        _videoSize = [detail.quality, detail.runtime].where((v) => v.isNotEmpty).join(' · ');
       });
+    } catch (_) {
+      // The next page offers source retry; metadata failure never invents a stream.
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _previewForeground = state == AppLifecycleState.resumed;
+  }
+
+  void _startCountdown() {
+    _countdownTimer?.cancel();
+    _previewClock.reset();
+    setState(() { _countdown = _previewClock.remaining; _isReadyToPlay = false; });
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) { timer.cancel(); return; }
+      if (!_previewForeground || ModalRoute.of(context)?.isCurrent != true) return;
+      setState(() {
+        _previewClock.tick(visible: true);
+        _countdown = _previewClock.remaining;
+        if (_previewClock.ready) { timer.cancel(); _isReadyToPlay = true; }
+      });
+      if (!_previewAdRequested && _countdown <= 8) {
+        _previewAdRequested = true;
+        _previewAd = MayaAds.preloadFirstVideo(context);
+      }
     });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     _snakeCtrl.dispose();
     _pulseController.dispose();
@@ -8304,7 +8339,29 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool _loadingPlayback = false;
 
   Future<void> _launchNativePlayer() async {
-    if (_loadingPlayback) return;
+    if (_loadingPlayback || !_isReadyToPlay) return;
+    if (_isCinema) {
+      setState(() => _loadingPlayback = true);
+      try {
+        if (_previewAd != null) {
+          await MayaAds.videoTransition(context, placement: 'cinema preview complete',
+            prepared: _previewAd!.timeout(const Duration(milliseconds: 500), onTimeout: () => null));
+        }
+        if (!mounted) return;
+        final media = await Navigator.of(context).push<MayaCinemaMedia>(MaterialPageRoute(
+          builder: (_) => MayaCinemaResolveScreen(source: Uri.parse(widget.targetUrl), title: _videoTitle),
+        ));
+        if (!mounted || media == null) return;
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
+          videoUrl: media.url.toString(), title: _videoTitle, uploader: 'Cinema',
+          sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,
+          playbackHeaders: media.headers, sourceDuration: media.duration,
+        )));
+      } finally {
+        if (mounted) { setState(() => _loadingPlayback = false); _startCountdown(); }
+      }
+      return;
+    }
     if (!_isTeraBox && _streamUrl.isEmpty) {
       _loadingPlayback = true;
       try {
@@ -10376,7 +10433,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
       match.group(0)!.replaceFirst(RegExp(r'[.,;!?)]+$'), ''),
     );
     if (uri == null) return;
-    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri)) {
+    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri)) {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => _mayaLinkScreen(uri.toString())),
       );
@@ -11111,7 +11168,8 @@ class _MayaChannelPageState extends State<MayaChannelPage>
               : RefreshIndicator(
                 onRefresh: _load,
                 child: ListView(
-                  padding: const EdgeInsets.only(top: 10, bottom: 24),
+                  reverse: true,
+                  padding: const EdgeInsets.only(top: 10, bottom: 12),
                   cacheExtent: 0,
                   children: [
                     if (_search.text.isNotEmpty)
@@ -11159,6 +11217,8 @@ class _MayaChannelPageState extends State<MayaChannelPage>
                       MayaChannelPost(
                         key: ValueKey(entry.value['id']),
                         post: entry.value,
+                        channelName: '${_channel['name'] ?? ''}',
+                        onOpenUrl: (url) => _openLink(url),
                         canDelete:
                             _owner ||
                             entry.value['author'] ==
@@ -11174,6 +11234,8 @@ class _MayaChannelPageState extends State<MayaChannelPage>
                             (action, value) =>
                                 _postAction(entry.value, action, value: value),
                       ),
+                      if (entry.key == _posts.length - 1 || !mayaSamePostDay(entry.value, _posts[entry.key + 1]))
+                        MayaChannelDate(post: entry.value),
                       // Insert after content, not on top of post action buttons.
                       if (_channel['visibility'] == 'public' && _search.text.isEmpty &&
                           ((entry.key + 1) % 3 == 0 || (_posts.length < 3 && entry.key == _posts.length - 1)))
@@ -11202,218 +11264,6 @@ class _MayaChannelPageState extends State<MayaChannelPage>
               ),
     ),
   );
-}
-
-class MayaChannelPost extends StatefulWidget {
-  const MayaChannelPost({
-    super.key,
-    required this.post,
-    required this.canDelete,
-    required this.sharing,
-    required this.translate,
-    required this.onVisible,
-    required this.onMedia,
-    required this.onLink,
-    required this.onAction,
-  });
-  final Map<String, dynamic> post;
-  final bool canDelete, sharing, translate;
-  final VoidCallback onVisible, onMedia, onLink;
-  final void Function(String, int?) onAction;
-  @override
-  State<MayaChannelPost> createState() => _MayaChannelPostState();
-}
-
-class _MayaChannelPostState extends State<MayaChannelPost> {
-  Timer? _timer;
-  bool _sent = false;
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(
-      const Duration(milliseconds: 600),
-      (_) => _visible(),
-    );
-  }
-
-  void _visible() {
-    if (!mounted || _sent || !(ModalRoute.of(context)?.isCurrent ?? true))
-      return;
-    final box = context.findRenderObject();
-    if (box is! RenderBox || !box.hasSize || !box.attached) return;
-    final rect = box.localToGlobal(Offset.zero) & box.size;
-    final clip = Offset.zero & MediaQuery.sizeOf(context);
-    final overlap = rect.intersect(clip);
-    if (overlap.width > 0 &&
-        overlap.height > 0 &&
-        overlap.width * overlap.height >=
-            math.min(rect.width * rect.height, clip.width * clip.height) * .6) {
-      _sent = true;
-      _timer?.cancel();
-      widget.onVisible();
-    }
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = widget.post;
-    final text = '${p['text'] ?? ''}';
-    final kind = '${p['kind'] ?? 'text'}';
-    final screen = MediaQuery.sizeOf(context);
-    final maxBubbleWidth = math.min(430.0, screen.width * .86);
-    final maxMediaHeight = math.min(360.0, screen.height * .43);
-    final rawWidth = (p['width'] as num?)?.toDouble() ?? 0;
-    final rawHeight = (p['height'] as num?)?.toDouble() ?? 0;
-    final ratio = rawWidth > 0 && rawHeight > 0 ? rawWidth / rawHeight : 16/9;
-    final mediaWidth = math.min(maxBubbleWidth - 2, maxMediaHeight * ratio);
-    final mediaHeight = mediaWidth / ratio;
-    final imageUrl = '${p['thumbnail'] ?? ''}'.isNotEmpty ? '${p['thumbnail']}' : '${p['media'] ?? ''}';
-    final created =
-        DateTime.fromMillisecondsSinceEpoch(
-          ((p['created'] as num?)?.toInt() ?? 0) * 1000,
-        ).toLocal();
-    Widget action(
-      IconData icon,
-      String label,
-      String value, {
-      int? vote,
-      bool selected = false,
-    }) => Expanded(
-      child: TextButton(
-        onPressed: () => widget.onAction(value, vote),
-        style: TextButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 2),
-          minimumSize: const Size(0, 38),
-          foregroundColor: selected ? _mayaMint : Colors.white70,
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 18),
-            if (label.isNotEmpty) ...[
-              const SizedBox(width: 4),
-              Text(label, style: const TextStyle(fontSize: 12)),
-            ],
-          ],
-        ),
-      ),
-    );
-    return Align(alignment:Alignment.centerLeft,child:Container(
-      width:maxBubbleWidth,
-      margin:const EdgeInsets.fromLTRB(10,0,8,10),
-      clipBehavior:Clip.antiAlias,
-      decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(14),border:Border.all(color:AppThemes.kBorder)),
-
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (p['forwarded'] == true)
-            const Padding(padding:EdgeInsets.fromLTRB(10,8,10,5),child:Text('Forwarded update',style:TextStyle(fontSize:11,color:_mayaMint))),
-          if (kind == 'image')
-            GestureDetector(onTap:widget.onMedia,child:Center(child:SizedBox(
-              width:mediaWidth,height:mediaHeight,
-              child:Image.network(imageUrl,gaplessPlayback:true,fit:BoxFit.contain,
-                cacheWidth:(mediaWidth*MediaQuery.devicePixelRatioOf(context)).round().clamp(1,1440),
-                errorBuilder:(_,__,___)=>Image.network('${p['media'] ?? ''}',fit:BoxFit.contain,
-                  errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.broken_image_outlined,color:Colors.white54))),
-              ),
-            ))),
-          if (kind == 'video')
-            GestureDetector(onTap:widget.onMedia,child:Center(child:SizedBox(
-              width:mediaWidth,height:mediaHeight,
-              child:Stack(fit:StackFit.expand,children:[
-                buildMediaThumbnail(imageUrl,text,'',fit:BoxFit.contain),
-                Center(child:Container(width:44,height:44,decoration:const BoxDecoration(color:Colors.black54,shape:BoxShape.circle),
-                  child:const Icon(Icons.play_arrow_rounded,color:Colors.white,size:30))),
-              ]),
-            ))),
-          if (kind == 'document')
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal:10),
-              leading: const Icon(
-                Icons.description_outlined,
-                color: _mayaMint,
-                size: 34,
-              ),
-              title: Text('${p['filename'] ?? 'Document'}'),
-              subtitle: Text(
-                '${(((p['bytes'] as num?)?.toInt() ?? 0) / 1048576).toStringAsFixed(1)} MB',
-              ),
-              trailing: const Icon(Icons.download_outlined),
-              onTap: widget.onMedia,
-            ),
-          if (text.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
-              child: GestureDetector(
-                onTap: text.contains('https://') ? widget.onLink : null,
-                child: Text(
-                  text,
-                  style: TextStyle(
-                    fontSize: 14,
-                    height: 1.45,
-                    color: text.contains('https://') ? _mayaMint : Colors.white,
-                  ),
-                ),
-              ),
-            ),
-          if (widget.translate && text.isNotEmpty)
-            TextButton(
-              onPressed: () => widget.onAction('translate', null),
-              child: const Text('Translate'),
-            ),
-          Padding(padding:const EdgeInsets.fromLTRB(10,0,6,0),child:Row(
-            mainAxisAlignment:MainAxisAlignment.end,children:[
-              const Icon(Icons.visibility_outlined,size:13,color:Colors.white54),
-              const SizedBox(width:4),
-              Text("${p['views'] ?? 0}",style:const TextStyle(fontSize:11,color:Colors.white54)),
-              const SizedBox(width:10),
-              Text('${created.day}/${created.month} · ${TimeOfDay.fromDateTime(created).format(context)}',style:const TextStyle(fontSize:11,color:Colors.white54)),
-              if(widget.canDelete)
-                PopupMenuButton<String>(padding:EdgeInsets.zero,iconSize:18,
-                  onSelected:(v)=>widget.onAction(v,null),itemBuilder:(_)=>const [
-                    PopupMenuItem(value:'delete',child:Text('Delete post')),
-                  ]),
-            ])),
-          const Divider(height:1,color:Colors.white10),
-          Row(
-            children: [
-              action(
-                Icons.thumb_up_outlined,
-                '${p['likes'] ?? 0}',
-                'reaction',
-                vote: 1,
-                selected: p['reaction'] == 1,
-              ),
-              action(
-                Icons.thumb_down_outlined,
-                '${p['unlikes'] ?? 0}',
-                'reaction',
-                vote: -1,
-                selected: p['reaction'] == -1,
-              ),
-              action(
-                p['saved'] == true ? Icons.bookmark : Icons.bookmark_border,
-                '',
-                'save',
-                selected: p['saved'] == true,
-              ),
-              if (widget.sharing) ...[
-                action(Icons.share_outlined, '', 'share'),
-                action(Icons.forward_outlined, '', 'forward'),
-              ],
-            ],
-          ),
-        ],
-      ),
-    ));
-  }
 }
 
 class MayaChannelLibrary extends StatefulWidget {
@@ -13259,6 +13109,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final List<MayaPlaybackVariant> variants;
   final String channelId, channelPostId;
   final Duration sourceDuration;
+  final Map<String, String> playbackHeaders;
 
   const NativeVideoPlayerScreen({
     super.key,
@@ -13272,6 +13123,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.channelId = '',
     this.channelPostId = '',
     this.sourceDuration = Duration.zero,
+    this.playbackHeaders = const {},
   });
 
   @override
@@ -13445,6 +13297,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   int _quarterTurns = 0;
   bool get _social => _isSocialLink(widget.sourcePageUrl);
+  bool get _cinema => MayaCatalogSource.isWatchUri(Uri.tryParse(widget.sourcePageUrl));
+  late Map<String, String> _playbackHeaders = Map.of(widget.playbackHeaders);
   bool get _channelVideo =>
       widget.channelId.isNotEmpty && widget.channelPostId.isNotEmpty;
   String get _channelPostPath =>
@@ -13530,7 +13384,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => unawaited(_startInitialPlayback()),
     );
-    if (!_social && !_channelVideo) {
+    if (!_social && !_channelVideo && !_cinema) {
       _startStatsListeners();
       _fetchOwner().then((_) => _loadRelatedVideos());
       _fetchVideoMeta();
@@ -13633,7 +13487,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         ).then((_) => _loadCommunity()).catchError((Object _) {}),
       );
     }
-    if (_social)
+    if (_social || _cinema)
       unawaited(
         MayaCommunityApi.request(
           '/$_communityKey/view',
@@ -13646,7 +13500,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       'title': widget.title,
       'uploader': widget.uploader,
       'thumbnail': widget.thumbnailUrl,
-      'streamUrl': _qualityUrl ?? widget.videoUrl,
+      'streamUrl': _cinema ? '' : (_qualityUrl ?? widget.videoUrl),
       'time': DateTime.now().toIso8601String(),
     });
     unawaited(_loadRelatedVideos());
@@ -13709,7 +13563,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
 
   Future<void> _reportViewToBackend() async {
-    if (_social || _channelVideo || _viewReported || _viewReportInFlight ||
+    if (_social || _channelVideo || _cinema || _viewReported || _viewReportInFlight ||
         _viewReportAttempts >= 4) return;
     if (DateTime.now().isBefore(_nextViewReport)) return;
     _viewReportInFlight = true;
@@ -13757,7 +13611,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   void _startWatchTracking() {
     _watchTimer?.cancel();
     _watchTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted || _social || _channelVideo) return;
+      if (!mounted || _social || _channelVideo || _cinema) return;
       final playing = _directPlayer?.value.isPlaying ??
           _betterPlayerController?.isPlaying() ?? false;
       if (!playing) return;
@@ -13861,6 +13715,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     final position = _position;
     try {
+      if (_cinema) {
+        final media = await Navigator.of(context).push<MayaCinemaMedia>(MaterialPageRoute(
+          builder: (_) => MayaCinemaResolveScreen(source: Uri.parse(widget.sourcePageUrl), title: widget.title),
+        ));
+        if (!mounted || media == null) return;
+        _qualityUrl = media.url.toString();
+        _playbackHeaders = Map.of(media.headers);
+        _sourceDuration = media.duration;
+      }
       if (_social) {
         final media = await MayaResolvedMedia.load(
           Uri.parse(widget.sourcePageUrl),
@@ -14119,6 +13982,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
         'Referer': 'https://www.terabox.com/',
       },
+      ..._playbackHeaders,
       'Accept': '*/*',
       'Accept-Encoding': 'identity',
     };
@@ -14787,7 +14651,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   );
 
   Future<void> _handleLike() async {
-    if (_social || _channelVideo) {
+    if (_social || _channelVideo || _cinema) {
       await _socialReact(1);
       return;
     }
@@ -14809,7 +14673,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _handleDislike() async {
-    if (_social || _channelVideo) {
+    if (_social || _channelVideo || _cinema) {
       await _socialReact(-1);
       return;
     }
@@ -14843,7 +14707,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       }
       return;
     }
-    if (!_social) await FirebaseService.recordShare(widget.videoId);
+    if (!_social && !_cinema) await FirebaseService.recordShare(widget.videoId);
     if (!mounted) return;
 
     showModalBottomSheet(
@@ -15455,7 +15319,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     const SizedBox(width: 5),
                     Text(
                       _compactCount(
-                        (_social || _channelVideo)
+                        (_social || _channelVideo || _cinema)
                             ? _community['views']
                             : _stats['views'],
                       ),
@@ -15467,7 +15331,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                     const SizedBox(width: 4),
                     Text(
-                      _social ? 'app views' : tr('views'),
+                      (_social || _cinema) ? 'app views' : tr('views'),
                       style: const TextStyle(
                         fontFamily: 'Roboto',
                         color: Colors.white38,
@@ -15492,36 +15356,36 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 Row(
                   children: [
                     _playerAction(
-                      ((_social || _channelVideo)
+                      ((_social || _channelVideo || _cinema)
                               ? _community['reaction'] == 1
                               : _isLiked)
                           ? Icons.thumb_up
                           : Icons.thumb_up_outlined,
                       _compactCount(
-                        (_social || _channelVideo)
+                        (_social || _channelVideo || _cinema)
                             ? _community['likes']
                             : _stats['likes'],
                       ),
                       _handleLike,
                       active:
-                          (_social || _channelVideo)
+                          (_social || _channelVideo || _cinema)
                               ? _community['reaction'] == 1
                               : _isLiked,
                     ),
                     _playerAction(
-                      ((_social || _channelVideo)
+                      ((_social || _channelVideo || _cinema)
                               ? _community['reaction'] == -1
                               : _isUnliked)
                           ? Icons.thumb_down
                           : Icons.thumb_down_outlined,
                       _compactCount(
-                        (_social || _channelVideo)
+                        (_social || _channelVideo || _cinema)
                             ? _community['dislikes']
                             : _stats['unlikes'],
                       ),
                       _handleDislike,
                       active:
-                          (_social || _channelVideo)
+                          (_social || _channelVideo || _cinema)
                               ? _community['reaction'] == -1
                               : _isUnliked,
                     ),
