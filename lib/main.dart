@@ -3249,6 +3249,7 @@ Future<void> _mayaSetPushChoice(String uid, bool enabled) async {
   if (!_mayaAuthorized(uid)) return;
   final prefs = await SharedPreferences.getInstance();
   await prefs.setBool('maya_push_choice_v2_$uid',enabled);
+  if(!_mayaAuthorized(uid))return;
   try {
     await MayaChannelsApi.request('/account/notification-preferences',method:'PATCH',body:{'push':enabled});
   } catch (_) { /* In-app notifications remain available offline. */ }
@@ -3297,7 +3298,7 @@ class _MayaPushDiagnosticsState extends State<_MayaPushDiagnostics> {
     if(uid==null||!_mayaAuthorized(uid)||_busy)return;
     setState((){_busy=true;_message='Connecting…';});
     try {
-      final allowed=await _PermissionQueue.run(()=>OneSignal.Notifications.requestPermission(true));
+      final allowed=await _PermissionQueue.run(() async => (await Permission.notification.request()).isGranted);
       if(!_mayaAuthorized(uid))return;
       if(!allowed){if(mounted)setState(()=>_message='Permission denied. You can allow it in Android settings.');return;}
       await OneSignal.login(uid);
@@ -3356,7 +3357,7 @@ Future<void> showMayaNotificationSettings(BuildContext context) async {
             update(()=>saving=true);
             try{
               if(value){
-                final allowed=await _PermissionQueue.run(()=>OneSignal.Notifications.requestPermission(true));
+                final allowed=await _PermissionQueue.run(() async => (await Permission.notification.request()).isGranted);
                 if(!allowed){if(c.mounted)_channelNotice(c,'Allow notifications in Android settings.');return;}
                 if(!_mayaAuthorized(uid))return;
                 await OneSignal.login(uid);
@@ -3936,9 +3937,9 @@ Future<void> main() async {
   }
 
   try {
-    OneSignal.Debug.setLogLevel(OSLogLevel.verbose);
+    OneSignal.Debug.setLogLevel(OSLogLevel.warn);
     OneSignal.initialize(oneSignalAppId);
-    _mayaPushInit = 'SDK initialized';
+    _mayaPushInit = 'Initialization requested';
     OneSignal.Notifications.addForegroundWillDisplayListener((event) {
       final uid=FirebaseAuth.instance.currentUser?.uid;
       final data=event.notification.additionalData;
@@ -4586,7 +4587,15 @@ class _AuthGateState extends State<AuthGate> {
         if (!mounted || !_mayaAuthorized(uid)) return;
         final prefs=await SharedPreferences.getInstance();
         final key='maya_push_choice_v2_$uid';
-        if(prefs.containsKey(key)) return;
+        final choice=prefs.getBool(key);
+        if(choice!=null){
+          if(choice&&(await Permission.notification.status).isGranted&&_mayaAuthorized(uid)){
+            await OneSignal.User.pushSubscription.optIn();
+          }else if(!choice&&_mayaAuthorized(uid)){
+            await OneSignal.User.pushSubscription.optOut();
+          }
+          return;
+        }
         final navContext=navigatorKey.currentContext;
         if(navContext==null||!navContext.mounted)return;
         final allow=await showModalBottomSheet<bool>(
@@ -4606,7 +4615,7 @@ class _AuthGateState extends State<AuthGate> {
         if(!mounted||!_mayaAuthorized(uid)||allow==null)return;
         var enabled=false;
         if(allow) {
-          enabled=await OneSignal.Notifications.requestPermission(false);
+          enabled=(await Permission.notification.request()).isGranted;
           if(enabled&&_mayaAuthorized(uid))await OneSignal.User.pushSubscription.optIn();
         } else {
           await OneSignal.User.pushSubscription.optOut();
