@@ -8355,7 +8355,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
           videoUrl: media.url.toString(), title: _videoTitle, uploader: 'Cinema',
           sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,
-          playbackHeaders: media.headers, sourceDuration: media.duration,
+          playbackHeaders: media.headers, sourceDuration: media.duration, playbackFormat: media.format,
         )));
       } finally {
         if (mounted) { setState(() => _loadingPlayback = false); _startCountdown(); }
@@ -13110,6 +13110,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final String channelId, channelPostId;
   final Duration sourceDuration;
   final Map<String, String> playbackHeaders;
+  final String playbackFormat;
 
   const NativeVideoPlayerScreen({
     super.key,
@@ -13124,6 +13125,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.channelPostId = '',
     this.sourceDuration = Duration.zero,
     this.playbackHeaders = const {},
+    this.playbackFormat = '',
   });
 
   @override
@@ -13299,6 +13301,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool get _social => _isSocialLink(widget.sourcePageUrl);
   bool get _cinema => MayaCatalogSource.isWatchUri(Uri.tryParse(widget.sourcePageUrl));
   late Map<String, String> _playbackHeaders = Map.of(widget.playbackHeaders);
+  late String _playbackFormat = widget.playbackFormat;
   bool get _channelVideo =>
       widget.channelId.isNotEmpty && widget.channelPostId.isNotEmpty;
   String get _channelPostPath =>
@@ -13722,6 +13725,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         if (!mounted || media == null) return;
         _qualityUrl = media.url.toString();
         _playbackHeaders = Map.of(media.headers);
+        _playbackFormat = media.format;
         _sourceDuration = media.duration;
       }
       if (_social) {
@@ -13975,7 +13979,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
     final stream = Uri.parse(realVideoUrl);
     final isTeraBox = TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl);
-    final isHls = isTeraBox || stream.path.toLowerCase().endsWith('.m3u8');
+    final isHls = _playbackFormat == 'hls' || isTeraBox || stream.path.toLowerCase().endsWith('.m3u8');
     final headers = <String, String>{
       if (isTeraBox) ...{
         'User-Agent':
@@ -14128,6 +14132,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final direct = VideoPlayerController.networkUrl(
       stream,
       httpHeaders: headers,
+      formatHint: _playbackFormat == 'hls' ? VideoFormat.hls : null,
     );
     _directPlayer = direct;
     bool isActive() =>

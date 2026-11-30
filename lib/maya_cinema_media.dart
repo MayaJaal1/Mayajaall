@@ -13,7 +13,8 @@ class MayaCinemaMedia {
   final Uri url;
   final Map<String, String> headers;
   final Duration duration;
-  const MayaCinemaMedia({required this.url, this.headers = const {}, this.duration = Duration.zero});
+  final String format;
+  const MayaCinemaMedia({required this.url, this.headers = const {}, this.duration = Duration.zero, this.format = ''});
 
   static bool publicHttps(Uri? uri) {
     if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty ||
@@ -54,7 +55,7 @@ class MayaCinemaMedia {
         }
       }
     }
-    return MayaCinemaMedia(url: uri, headers: Map.unmodifiable(headers),
+    return MayaCinemaMedia(url: uri, headers: Map.unmodifiable(headers), format: format,
       duration: Duration(milliseconds: (seconds * 1000).round()));
   }
 }

@@ -51,6 +51,11 @@ void main() {
     }})!;
     expect(media.headers, {'Origin': 'https://safe.example.com'});
   });
+  test('extensionless HLS retains the observed format for native playback', () {
+    final media = MayaCinemaMedia.fromEvent(event(url: 'https://media.example.com/playlist?id=example'))!;
+    expect(media.format, 'hls');
+    expect(media.url.path, '/playlist');
+  });
   test('ad breaks follow foreground watch time once each, independent of seeks', () {
     final schedule = MayaVideoAdSchedule();
     expect(schedule.add(0), isNull);
