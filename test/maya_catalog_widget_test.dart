@@ -6,6 +6,15 @@ import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'maya_catalog_test.dart' show cinemaListing, cinemaCard, cinemaResponse;
 
+Future<void> waitForCatalog(WidgetTester tester, Finder finder) async {
+  for (var frame = 0; frame < 40; frame++) {
+    await tester.pump(const Duration(milliseconds: 50));
+    if (finder.evaluate().isNotEmpty) return;
+  }
+  debugDumpApp();
+  fail('Catalog did not render the expected result within two seconds.');
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   Widget app(Widget home) => MaterialApp(
@@ -24,15 +33,15 @@ void main() {
       ]), 200);
     }));
     await tester.pumpWidget(app(MayaCatalogScreen(repository: repo)));
-    await tester.pumpAndSettle();
+    await waitForCatalog(tester, find.text('Example Film'));
     expect(find.text('Example Film'), findsOneWidget);
     await tester.tap(find.text('Web Series').first);
-    await tester.pumpAndSettle();
+    await waitForCatalog(tester, find.text('Example Show'));
     expect(find.text('Example Show'), findsOneWidget);
     expect(requests.last.queryParameters['type'], 'tv');
     await tester.enterText(find.byType(TextField), 'A&B movie');
     await tester.pump(const Duration(milliseconds: 450));
-    await tester.pumpAndSettle();
+    await waitForCatalog(tester, find.text('Example Show'));
     expect(requests.last.queryParameters['q'], 'A&B movie');
     expect(requests.last.queryParameters['sort'], 'latest');
     await tester.pumpWidget(const SizedBox.shrink());
@@ -45,10 +54,10 @@ void main() {
       query: 'movie', repository: repo,
       peopleBuilder: () => const Center(child: Text('Existing people results')),
     ))));
-    await tester.pumpAndSettle();
+    await waitForCatalog(tester, find.text('Movie result'));
     expect(find.text('Movie result'), findsOneWidget);
     await tester.tap(find.text('People'));
-    await tester.pumpAndSettle();
+    await waitForCatalog(tester, find.text('Existing people results'));
     expect(find.text('Existing people results'), findsOneWidget);
     expect(find.text('Movie result'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -60,12 +69,12 @@ void main() {
       fail ? cinemaResponse('Unavailable', 503) :
         cinemaResponse(cinemaListing([cinemaCard('film', 'Recovered movie')]), 200)));
     await tester.pumpWidget(app(MayaCatalogScreen(repository: repo)));
-    await tester.pumpAndSettle();
+    await waitForCatalog(tester, find.text('Retry'));
     expect(find.text('Retry'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     fail = false;
     await tester.tap(find.text('Retry'));
-    await tester.pumpAndSettle();
+    await waitForCatalog(tester, find.text('Recovered movie'));
     expect(find.text('Recovered movie'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
