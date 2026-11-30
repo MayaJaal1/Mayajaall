@@ -1,143 +1,214 @@
 part of 'main.dart';
 
-/// Visible source preparation, followed by the existing MayaJaal native player.
-/// A failed or protected source is reported; an embed URL is never passed as video.
-class MayaCinemaResolveScreen extends StatefulWidget {
+/// Prepares a checked stream inside the MayaJaal player surface.
+class MayaCinemaPreparation extends StatefulWidget {
   final Uri source;
-  final String title;
-  const MayaCinemaResolveScreen({super.key, required this.source, required this.title});
-  @override State<MayaCinemaResolveScreen> createState() => _MayaCinemaResolveScreenState();
+  final ValueChanged<MayaCinemaMedia> onResolved;
+  final ValueChanged<String> onFailed;
+  const MayaCinemaPreparation({
+    super.key,
+    required this.source,
+    required this.onResolved,
+    required this.onFailed,
+  });
+  @override
+  State<MayaCinemaPreparation> createState() => _MayaCinemaPreparationState();
 }
 
-class _MayaCinemaResolveScreenState extends State<MayaCinemaResolveScreen>
+class _MayaCinemaPreparationState extends State<MayaCinemaPreparation>
     with WidgetsBindingObserver {
   MethodChannel? _channel;
   Timer? _timeout;
   List<MayaCatalogServer> _servers = const [];
-  int? _selected;
-  int _generation = 0;
-  bool _loading = true, _opening = false, _active = true;
-  String _error = '', _status = 'Connecting to the video source…';
+  int _server = 0, _generation = 0;
+  bool _loading = true,
+      _finished = false,
+      _active = true,
+      _probing = false,
+      _switching = false;
+  String _lastFailure =
+      'No playable stream is available for this title. Please retry later.';
 
-  @override void initState() {
+  @override
+  void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_load());
   }
+
   Future<void> _load() async {
     final generation = ++_generation;
     try {
       final detail = await MayaCatalogRepository.shared.detail(widget.source);
       if (!mounted || generation != _generation) return;
-      _servers = detail.servers;
-      if (_servers.isNotEmpty) {
-        _selected = _servers.firstWhere((s) => s.name.toLowerCase() == 'vidrift',
-          orElse: () => _servers.first).index;
-      }
+      final preferred = detail.servers.where(
+        (s) => s.name.toLowerCase() == 'vidrift',
+      );
+      _servers = [
+        ...preferred,
+        ...detail.servers.where((s) => s.name.toLowerCase() != 'vidrift'),
+      ];
       setState(() => _loading = false);
       _armTimeout();
     } catch (_) {
-      if (mounted && generation == _generation) setState(() {
-        _loading = false;
-        _error = 'The source is unavailable. Check your connection and retry.';
-      });
+      _fail('The video source could not connect. Please retry.');
     }
   }
+
   void _armTimeout() {
     _timeout?.cancel();
-    _timeout = Timer(const Duration(seconds: 45), () async {
-      if (!mounted || _opening || !_active) return;
-      await _stop();
-      if (mounted) setState(() => _error =
-        'This server has not provided a video for the MayaJaal player. Choose another server or retry.');
-    });
+    if (!_active || _finished) return;
+    _timeout = Timer(const Duration(seconds: 20), () => unawaited(_next()));
   }
+
+  void _fail(String message) {
+    if (!mounted || _finished) return;
+    _finished = true;
+    _timeout?.cancel();
+    widget.onFailed(message);
+  }
+
   Future<void> _onView(int id) async {
-    _channel?.setMethodCallHandler(null);
-    _channel = MethodChannel('mayajaal/cinema_source/$id');
-    _channel!.setMethodCallHandler((call) async {
-      if (!mounted || !_active || _opening) return;
-      if (call.method == 'media') {
+    if (!mounted || _finished) return;
+    final generation = _generation;
+    final channel = MethodChannel('mayajaal/cinema_source/$id');
+    _channel = channel;
+    channel.setMethodCallHandler((call) async {
+      if (!mounted ||
+          !_active ||
+          _finished ||
+          _switching ||
+          generation != _generation)
+        return;
+      if (call.method == 'media' && !_probing) {
         final media = MayaCinemaMedia.fromEvent(call.arguments);
-        if (media == null) return;
-        _opening = true;
-        _timeout?.cancel();
-        await _stop();
-        if (mounted) Navigator.of(context).pop(media);
+        if (media == null) {
+          await _reject(
+            channel,
+            call.arguments is Map ? '${call.arguments['url'] ?? ''}' : '',
+          );
+          return;
+        }
+        _probing = true;
+        try {
+          final checked = await MayaCinemaProbe.verify(media);
+          if (!mounted || _finished || generation != _generation) return;
+          _finished = true;
+          _timeout?.cancel();
+          await _stop(channel);
+          if (mounted) widget.onResolved(checked);
+        } catch (error) {
+          if (!mounted || _finished || generation != _generation) return;
+          _lastFailure =
+              error is MayaCinemaSourceException ? error.message : _lastFailure;
+          unawaited(_reject(channel, media.url.toString()));
+        } finally {
+          if (generation == _generation) _probing = false;
+        }
       } else if (call.method == 'error') {
-        _timeout?.cancel();
-        await _stop();
-        if (mounted) setState(() => _error = call.arguments == 'protected'
-          ? 'This source requires a protected player and cannot be opened in the native player.'
-          : call.arguments == 'webview'
-            ? 'Update Android System WebView to prepare this source in the native player.'
-            : 'The video source could not connect. Choose another server or retry.');
-      } else if (call.method == 'ready') {
-        setState(() => _status = 'Preparing MayaJaal player · tap source Play if needed');
+        if (call.arguments == 'webview') {
+          await _stop(channel);
+          _fail('Update Android System WebView, then retry this video.');
+        } else {
+          _lastFailure =
+              call.arguments == 'protected'
+                  ? 'This source requires protected playback and cannot provide a stream for this player.'
+                  : 'The video source could not connect. Please retry.';
+          await _next();
+        }
       }
     });
-    await _channel!.invokeMethod<void>('start');
+    try {
+      await channel.invokeMethod<void>('start');
+    } catch (_) {
+      if (mounted && generation == _generation) await _next();
+    }
   }
-  Future<void> _stop() async {
-    try { await _channel?.invokeMethod<void>('stop'); } catch (_) {}
+
+  Future<void> _stop(MethodChannel? channel) async {
+    try {
+      await channel?.invokeMethod<void>('stop');
+    } catch (_) {}
   }
-  Future<void> _retry([int? index]) async {
+
+  Future<void> _reject(MethodChannel channel, String url) async {
+    try {
+      await channel.invokeMethod<void>('rejectMedia', url);
+    } catch (_) {}
+  }
+
+  Future<void> _next() async {
+    if (!mounted || _finished || _switching) return;
+    _switching = true;
     _timeout?.cancel();
-    await _stop();
-    _channel?.setMethodCallHandler(null);
+    final channel = _channel;
     _channel = null;
-    if (!mounted) return;
+    _generation++;
+    channel?.setMethodCallHandler(null);
+    await _stop(channel);
+    if (!mounted || _finished) return;
+    _switching = false;
+    if (_servers.isEmpty || _server + 1 >= _servers.length) {
+      _fail(_lastFailure);
+      return;
+    }
     setState(() {
-      _error = ''; _status = 'Connecting to the video source…';
-      if (index != null) _selected = index;
-      _generation++;
+      _server++;
+      _probing = false;
     });
-    if (_servers.isEmpty) { setState(() => _loading = true); await _load(); }
-    else _armTimeout();
+    _armTimeout();
   }
-  @override void didChangeAppLifecycleState(AppLifecycleState state) {
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
     _active = state == AppLifecycleState.resumed;
-    if (!_active) { _timeout?.cancel(); }
-    else if (_error.isEmpty && !_loading && !_opening) _armTimeout();
+    if (!_active)
+      _timeout?.cancel();
+    else if (!_loading)
+      _armTimeout();
   }
-  @override void dispose() {
+
+  @override
+  void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _generation++;
+    _finished = true;
     _timeout?.cancel();
     _channel?.setMethodCallHandler(null);
+    unawaited(_stop(_channel));
     super.dispose();
   }
-  @override Widget build(BuildContext context) => Scaffold(
-    backgroundColor: AppThemes.kBg,
-    appBar: AppBar(title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
-    body: Column(children: [
-      if (_servers.isNotEmpty) SizedBox(height: 52, child: ListView(
-        scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12),
-        children: _servers.map((s) => Padding(padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: ChoiceChip(label: Text(s.name), selected: _selected == s.index,
-            onSelected: _opening ? null : (_) => _retry(s.index), showCheckmark: false),
-        )).toList(),
-      )),
-      if (_loading) const Expanded(child: Center(child: CircularProgressIndicator()))
-      else if (_error.isNotEmpty) Expanded(child: Center(child: _CinemaMessage(
-        message: _error, onRetry: _retry,
-      )))
-      else if (!Platform.isAndroid) const Expanded(child: Center(child: Text('Android player required.')))
-      else Expanded(child: Column(children: [
-        Padding(padding: const EdgeInsets.fromLTRB(20, 12, 20, 14), child: Text(_status,
-          textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70, fontSize: 12))),
-        Expanded(child: AndroidView(
-          key: ValueKey('cinema-source-$_generation'),
-          viewType: 'mayajaal/cinema_source',
-          creationParamsCodec: const StandardMessageCodec(),
-          creationParams: {
-            'source': widget.source.toString(),
-            'prepareScript': mayaCinemaPlayerScript(widget.source, _selected),
-            'observerScript': mayaCinemaObserverScript,
-            'serverOrigins': _servers.map((s) => s.uri.origin).toSet().toList(),
-          },
-          onPlatformViewCreated: _onView,
-        )),
-      ])),
-    ]),
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      if (!_loading && Platform.isAndroid)
+        ExcludeSemantics(
+          child: IgnorePointer(
+            child: AndroidView(
+              key: ValueKey('cinema-source-$_generation'),
+              viewType: 'mayajaal/cinema_source',
+              creationParamsCodec: const StandardMessageCodec(),
+              creationParams: {
+                'source': widget.source.toString(),
+                'prepareScript': mayaCinemaPlayerScript(
+                  widget.source,
+                  _servers.isEmpty ? null : _servers[_server].index,
+                ),
+                'observerScript': mayaCinemaObserverScript,
+                'serverOrigins':
+                    _servers.map((s) => s.uri.origin).toSet().toList(),
+              },
+              onPlatformViewCreated: _onView,
+            ),
+          ),
+        ),
+      // Opaque from the first frame: the source website is never a visible screen.
+      const ColoredBox(
+        color: AppThemes.kBg,
+        child: ProfessionalLoader(message: 'Preparing your video…'),
+      ),
+    ],
   );
 }

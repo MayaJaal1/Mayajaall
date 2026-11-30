@@ -8348,14 +8348,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             prepared: _previewAd!.timeout(const Duration(milliseconds: 500), onTimeout: () => null));
         }
         if (!mounted) return;
-        final media = await Navigator.of(context).push<MayaCinemaMedia>(MaterialPageRoute(
-          builder: (_) => MayaCinemaResolveScreen(source: Uri.parse(widget.targetUrl), title: _videoTitle),
-        ));
-        if (!mounted || media == null) return;
         await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
-          videoUrl: media.url.toString(), title: _videoTitle, uploader: 'Cinema',
+          videoUrl: '', title: _videoTitle, uploader: 'Cinema',
           sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,
-          playbackHeaders: media.headers, sourceDuration: media.duration, playbackFormat: media.format,
         )));
       } finally {
         if (mounted) { setState(() => _loadingPlayback = false); _startCountdown(); }
@@ -13302,6 +13297,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool get _cinema => MayaCatalogSource.isWatchUri(Uri.tryParse(widget.sourcePageUrl));
   late Map<String, String> _playbackHeaders = Map.of(widget.playbackHeaders);
   late String _playbackFormat = widget.playbackFormat;
+  Completer<MayaCinemaMedia?>? _cinemaPreparation;
   bool get _channelVideo =>
       widget.channelId.isNotEmpty && widget.channelPostId.isNotEmpty;
   String get _channelPostPath =>
@@ -13719,14 +13715,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final position = _position;
     try {
       if (_cinema) {
-        final media = await Navigator.of(context).push<MayaCinemaMedia>(MaterialPageRoute(
-          builder: (_) => MayaCinemaResolveScreen(source: Uri.parse(widget.sourcePageUrl), title: widget.title),
-        ));
-        if (!mounted || media == null) return;
-        _qualityUrl = media.url.toString();
-        _playbackHeaders = Map.of(media.headers);
-        _playbackFormat = media.format;
-        _sourceDuration = media.duration;
+        // Resolve a fresh stream in this player; never navigate to a source page.
+        _qualityUrl = null;
       }
       if (_social) {
         final media = await MayaResolvedMedia.load(
@@ -13911,6 +13901,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _pendingPlay = playWhenReady;
     unawaited(_mayaKeepAwake(false));
     final attempt = ++_playbackAttempt;
+    final previousPreparation = _cinemaPreparation;
+    if (previousPreparation != null && !previousPreparation.isCompleted) previousPreparation.complete(null);
+    _cinemaPreparation = null;
     final oldController = _betterPlayerController;
     final oldDirect = _directPlayer;
     _betterPlayerController = null;
@@ -13925,6 +13918,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _directPlayerReady = false;
     });
     String realVideoUrl = (_qualityUrl ?? widget.videoUrl).trim();
+    if (_cinema && realVideoUrl.isEmpty) {
+      final pending = Completer<MayaCinemaMedia?>();
+      setState(() => _cinemaPreparation = pending);
+      final media = await pending.future;
+      if (!mounted || attempt != _playbackAttempt || media == null) return;
+      realVideoUrl = media.url.toString();
+      _qualityUrl = realVideoUrl;
+      _playbackHeaders = Map.of(media.headers);
+      _playbackFormat = media.format;
+      _sourceDuration = media.duration;
+      setState(() => _cinemaPreparation = null);
+    }
     if (_social && _qualityUrl == null) {
       try {
         final media = await MayaResolvedMedia.load(
@@ -14196,6 +14201,27 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       );
 
   Widget _buildUnifiedPlayback() {
+    final preparation = _cinemaPreparation;
+    if (_cinema && preparation != null && !preparation.isCompleted) {
+      return MayaCinemaPreparation(
+        key: ObjectKey(preparation),
+        source: Uri.parse(widget.sourcePageUrl),
+        onResolved: (media) {
+          if (mounted && identical(_cinemaPreparation, preparation) && !preparation.isCompleted) {
+            preparation.complete(media);
+          }
+        },
+        onFailed: (message) {
+          if (!mounted || !identical(_cinemaPreparation, preparation) || preparation.isCompleted) return;
+          setState(() {
+            _cinemaPreparation = null;
+            _hasError = true;
+            _streamError = message;
+          });
+          preparation.complete(null);
+        },
+      );
+    }
     if (_hasError)
       return Center(
         child: Column(
@@ -14443,6 +14469,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _feedbackTimer?.cancel();
     _watchTimer?.cancel();
     _playbackAttempt++;
+    final preparation = _cinemaPreparation;
+    if (preparation != null && !preparation.isCompleted) preparation.complete(null);
+    _cinemaPreparation = null;
     _betterPlayerController?.dispose(forceDispose: true);
     final direct = _directPlayer;
     _directPlayer = null;

@@ -1,9 +1,16 @@
-/// A stream observed during the source's normal, visible playback. No cookies,
+import 'dart:async';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+
+/// A stream observed during source preparation. No cookies,
 /// access tokens or DRM keys are exported from the browser to the native player.
 class MayaPreviewClock {
   int remaining = 10;
   bool get ready => remaining == 0;
-  void reset() { remaining = 10; }
+  void reset() {
+    remaining = 10;
+  }
+
   void tick({required bool visible}) {
     if (visible && remaining > 0) remaining--;
   }
@@ -14,15 +21,29 @@ class MayaCinemaMedia {
   final Map<String, String> headers;
   final Duration duration;
   final String format;
-  const MayaCinemaMedia({required this.url, this.headers = const {}, this.duration = Duration.zero, this.format = ''});
+  const MayaCinemaMedia({
+    required this.url,
+    this.headers = const {},
+    this.duration = Duration.zero,
+    this.format = '',
+  });
 
   static bool publicHttps(Uri? uri) {
-    if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty ||
-        uri.host.isEmpty || uri.host.length > 253 || uri.port != 443) return false;
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.userInfo.isNotEmpty ||
+        uri.host.isEmpty ||
+        uri.host.length > 253 ||
+        uri.port != 443)
+      return false;
     final host = uri.host.toLowerCase();
-    if (!host.contains('.') || host.endsWith('.local') || host.endsWith('.localhost') ||
-        host.endsWith('.internal') || host.contains(':') ||
-        RegExp(r'^[\d.]+$').hasMatch(host)) return false;
+    if (!host.contains('.') ||
+        host.endsWith('.local') ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.internal') ||
+        host.contains(':') ||
+        RegExp(r'^[\d.]+$').hasMatch(host))
+      return false;
     return true;
   }
 
@@ -34,28 +55,158 @@ class MayaCinemaMedia {
     if (uri == null || !publicHttps(uri) || uri.hasFragment) return null;
     final path = uri.path.toLowerCase();
     final format = value['format']?.toString() ?? '';
-    if (!path.endsWith('.m3u8') && !path.endsWith('.mp4') &&
-        !path.endsWith('.webm') && !const {'hls', 'mp4', 'webm'}.contains(format)) return null;
-    if (RegExp(r'(^|[/_.-])(ads?|vast|preroll|doubleclick)([/_.-]|$)').hasMatch(path)) return null;
+    if (!path.endsWith('.m3u8') &&
+        !path.endsWith('.mp4') &&
+        !path.endsWith('.webm') &&
+        !const {'hls', 'mp4', 'webm'}.contains(format))
+      return null;
+    if (RegExp(
+      r'(^|[/_.-])(ads?|vast|preroll|doubleclick)([/_.-]|$)',
+    ).hasMatch(path))
+      return null;
     final seconds = num.tryParse('${value['duration']}');
-    if (seconds == null || !seconds.isFinite || seconds < 120 || seconds > 86400) return null;
+    if (seconds == null ||
+        !seconds.isFinite ||
+        seconds < 120 ||
+        seconds > 86400)
+      return null;
     final headers = <String, String>{};
     final supplied = value['headers'];
     if (supplied is Map) {
       for (final entry in supplied.entries) {
         final name = entry.key.toString().toLowerCase();
         final text = entry.value.toString();
-        if (text.length > 2048 || text.contains(RegExp(r'[\r\n\x00]'))) continue;
-        if (name == 'user-agent') { headers['User-Agent'] = text; }
+        if (text.length > 2048 || text.contains(RegExp(r'[\r\n\x00]')))
+          continue;
+        if (name == 'user-agent') {
+          headers['User-Agent'] = text;
+        }
         if (name == 'referer' || name == 'origin') {
           final origin = Uri.tryParse(text);
           if (!publicHttps(origin)) continue;
-          // Keep only an origin; never export source query parameters or user data.
-          headers[name == 'referer' ? 'Referer' : 'Origin'] = origin!.origin + (name == 'referer' ? '/' : '');
+          // Preserve the embed path required by some CDNs, without query data.
+          headers[name == 'referer' ? 'Referer' : 'Origin'] =
+              name == 'referer'
+                  ? origin!
+                      .replace(query: '', fragment: '')
+                      .removeFragment()
+                      .toString()
+                  : origin!.origin;
         }
       }
     }
-    return MayaCinemaMedia(url: uri, headers: Map.unmodifiable(headers), format: format,
-      duration: Duration(milliseconds: (seconds * 1000).round()));
+    return MayaCinemaMedia(
+      url: uri,
+      headers: Map.unmodifiable(headers),
+      format: format,
+      duration: Duration(milliseconds: (seconds * 1000).round()),
+    );
+  }
+}
+
+class MayaCinemaSourceException implements Exception {
+  final String message;
+  const MayaCinemaSourceException(this.message);
+  @override
+  String toString() => message;
+}
+
+/// Check the bytes returned to the native client, rather than trusting a URL
+/// extension or a browser event. Cancel the response after a small prefix.
+class MayaCinemaProbe {
+  static Future<MayaCinemaMedia> verify(
+    MayaCinemaMedia media, {
+    http.Client? client,
+  }) async {
+    final transport = client ?? http.Client();
+    try {
+      return await _verify(
+        media,
+        transport,
+      ).timeout(const Duration(seconds: 8));
+    } on TimeoutException {
+      throw const MayaCinemaSourceException(
+        'The video source is taking too long. Please retry.',
+      );
+    } finally {
+      if (client == null) transport.close();
+    }
+  }
+
+  static Future<MayaCinemaMedia> _verify(
+    MayaCinemaMedia media,
+    http.Client client,
+  ) async {
+    var uri = media.url;
+    for (var redirect = 0; redirect < 5; redirect++) {
+      if (!MayaCinemaMedia.publicHttps(uri)) {
+        throw const MayaCinemaSourceException(
+          'This source did not provide a supported video address.',
+        );
+      }
+      final request =
+          http.Request('GET', uri)
+            ..followRedirects = false
+            ..headers.addAll(media.headers)
+            ..headers.addAll({
+              'Range': 'bytes=0-4095',
+              'Accept': '*/*',
+              'Accept-Encoding': 'identity',
+            });
+      final response = await client.send(request);
+      if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+        final location = response.headers['location'];
+        await response.stream.listen((_) {}).cancel();
+        if (location == null) break;
+        uri = uri.resolve(location);
+        continue;
+      }
+      if (response.statusCode != 200 && response.statusCode != 206) {
+        await response.stream.listen((_) {}).cancel();
+        throw MayaCinemaSourceException(
+          'The video source returned HTTP ${response.statusCode}. Please retry.',
+        );
+      }
+      final bytes = <int>[];
+      await for (final chunk in response.stream) {
+        bytes.addAll(chunk.take(4096 - bytes.length));
+        if (bytes.length >= 4096) break;
+      }
+      final prefix =
+          utf8
+              .decode(bytes, allowMalformed: true)
+              .replaceFirst('\uFEFF', '')
+              .trimLeft();
+      String format = '';
+      if (prefix.startsWith('#EXTM3U') &&
+          RegExp(
+            r'#EXT(?:INF:|-X-(?:STREAM-INF|TARGETDURATION|MEDIA):)',
+          ).hasMatch(prefix)) {
+        format = 'hls';
+      } else if (bytes.length >= 12 &&
+          ascii.decode(bytes.sublist(4, 8), allowInvalid: true) == 'ftyp') {
+        format = 'mp4';
+      } else if (bytes.length >= 4 &&
+          bytes[0] == 0x1a &&
+          bytes[1] == 0x45 &&
+          bytes[2] == 0xdf &&
+          bytes[3] == 0xa3) {
+        format = 'webm';
+      }
+      if (format.isEmpty) {
+        throw const MayaCinemaSourceException(
+          'This source returned a page or an invalid stream instead of video.',
+        );
+      }
+      return MayaCinemaMedia(
+        url: uri,
+        headers: media.headers,
+        duration: media.duration,
+        format: format,
+      );
+    }
+    throw const MayaCinemaSourceException(
+      'The video source redirected too many times. Please retry.',
+    );
   }
 }

@@ -30,7 +30,7 @@ void main() {
     expect(media.url.path, '/master.m3u8');
     expect(media.duration, const Duration(milliseconds: 5421250));
     expect(media.headers, {
-      'Origin': 'https://player.example.com', 'Referer': 'https://player.example.com/', 'User-Agent': 'Maya test',
+      'Origin': 'https://player.example.com', 'Referer': 'https://player.example.com/embed', 'User-Agent': 'Maya test',
     });
   });
   test('embed pages, blob URLs, ads, private hosts and protected media are rejected', () {
