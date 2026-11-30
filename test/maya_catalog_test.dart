@@ -8,7 +8,7 @@ import 'package:mayajaal/maya_catalog_player_script.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 http.Response cinemaResponse(String body, int status, {Map<String, String>? headers}) =>
-    http.Response(body, status, encoding: utf8,
+    http.Response.bytes(utf8.encode(body), status,
       headers: headers ?? const {'content-type': 'text/html; charset=utf-8'});
 
 String cinemaCard(String slug, String name, {
