@@ -4577,52 +4577,35 @@ class _AuthGateState extends State<AuthGate> {
   Future<void> _requestNotificationPermission(String uid) async {
     unawaited(_openPendingMayaPushInbox());
     if (_notificationRequestStarted || !mounted || !_mayaAuthorized(uid)) return;
-    _notificationRequestStarted=true;
+    _notificationRequestStarted = true;
     try {
       await OneSignal.login(uid);
-      _mayaPushLogin='Requested';
-    } catch(e) { _mayaPushLogin='Login failed: ${e.runtimeType}'; }
+      _mayaPushLogin = 'Requested';
+    } catch (e) { _mayaPushLogin = 'Login failed: ${e.runtimeType}'; }
     try {
       await _PermissionQueue.run(() async {
         if (!mounted || !_mayaAuthorized(uid)) return;
-        final prefs=await SharedPreferences.getInstance();
-        final key='maya_push_choice_v2_$uid';
-        final choice=prefs.getBool(key);
-        if(choice!=null){
-          if(choice&&(await Permission.notification.status).isGranted&&_mayaAuthorized(uid)){
-            await OneSignal.User.pushSubscription.optIn();
-          }else if(!choice&&_mayaAuthorized(uid)){
-            await OneSignal.User.pushSubscription.optOut();
-          }
-          return;
+        final prefs = await SharedPreferences.getInstance();
+        const askedKey = 'maya_native_push_requested_v3';
+        final key = 'maya_push_choice_v2_$uid';
+        final previous = prefs.getBool(key);
+        var status = await Permission.notification.status;
+        if (previous != false && !status.isGranted && !status.isPermanentlyDenied &&
+            !(prefs.getBool(askedKey) ?? false) && mounted && _mayaAuthorized(uid)) {
+          // Only the Android system permission prompt. No separate MayaJaal dialog.
+          await prefs.setBool(askedKey, true);
+          status = await Permission.notification.request();
         }
-        final navContext=navigatorKey.currentContext;
-        if(navContext==null||!navContext.mounted)return;
-        final allow=await showModalBottomSheet<bool>(
-          context:navContext,showDragHandle:true,backgroundColor:AppThemes.kCardBg,
-          builder:(sheet)=>SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(24,4,24,24),
-            child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-              const Icon(Icons.notifications_active_outlined,size:54,color:_mayaMint),
-              const SizedBox(height:16),
-              const Text('Stay up to date',textAlign:TextAlign.center,style:TextStyle(fontSize:26,fontWeight:FontWeight.w700)),
-              const SizedBox(height:8),
-              const Text('Get link expiry reminders, channel updates and important account alerts. You can change this anytime.',textAlign:TextAlign.center,style:TextStyle(color:Colors.white70,height:1.5)),
-              const SizedBox(height:24),
-              FilledButton(onPressed:()=>Navigator.pop(sheet,true),child:const Text('Allow notifications')),
-              TextButton(onPressed:()=>Navigator.pop(sheet,false),child:const Text('Not now')),
-            ]))),
-        );
-        if(!mounted||!_mayaAuthorized(uid)||allow==null)return;
-        var enabled=false;
-        if(allow) {
-          enabled=(await Permission.notification.request()).isGranted;
-          if(enabled&&_mayaAuthorized(uid))await OneSignal.User.pushSubscription.optIn();
+        if (!mounted || !_mayaAuthorized(uid)) return;
+        final enabled = status.isGranted && previous != false;
+        if (enabled) {
+          await OneSignal.User.pushSubscription.optIn();
         } else {
           await OneSignal.User.pushSubscription.optOut();
         }
-        if(_mayaAuthorized(uid))await _mayaSetPushChoice(uid,enabled);
+        if (_mayaAuthorized(uid)) await _mayaSetPushChoice(uid, enabled);
       });
-    } catch(e) { _mayaPushLogin='Permission or connection error: ${e.runtimeType}'; }
+    } catch(e) { _mayaPushLogin = 'Permission or connection error: ${e.runtimeType}'; }
   }
 
   @override
@@ -10168,6 +10151,110 @@ class _MayaChannelPageState extends State<MayaChannelPage>
           r'\.(jpg|jpeg|png|webp|gif)$',
           caseSensitive: false,
         ).hasMatch(_draftPath!);
+    final video = _draftPath != null && RegExp(r'\.(mp4|mov|mkv|webm|m4v)
+      child: SafeArea(
+        top: false,
+        child: Material(
+          color: AppThemes.kBg,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_busy) const LinearProgressIndicator(minHeight: 2),
+                if (_draftPath != null)
+                  Container(
+                    margin: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+                    padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+                    decoration: BoxDecoration(color: AppThemes.kCardBg, borderRadius: BorderRadius.circular(14),border: Border.all(color: AppThemes.kBorder)),
+                    child: Row(
+                      children: [
+                        if (image)
+                          SizedBox(
+                            width: 64,
+                            height: 64,
+                            child: Image.file(
+                              File(_draftPath!),
+                              fit: BoxFit.contain,
+                            ),
+                          )
+                        else
+                          Icon(video ? Icons.movie_outlined : Icons.insert_drive_file_outlined, size:36,color:_mayaMint),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                            Text(_draftName ?? 'Attachment',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w600)),
+                            const SizedBox(height:3),
+                            Text(video?'Video · add a caption':image?'Photo · add a caption':'File · add a caption',style:const TextStyle(fontSize:12,color:Colors.white60)),
+                          ]),
+                        ),
+                        IconButton(
+                          tooltip: 'Remove attachment',
+                          onPressed:
+                              _busy
+                                  ? null
+                                  : () => setState(() {
+                                    _draftPath = _draftName = null;
+                                  }),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
+                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    IconButton(
+                      tooltip: 'Add attachment',
+                      onPressed: _busy ? null : _attachments,
+                      icon: const Icon(Icons.attach_file_rounded, size: 24),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _draft,
+                        focusNode: _draftFocus,
+                        enabled: !_busy,
+                        minLines: 1,
+                        maxLines: 5,
+                        maxLength: 5000,
+                        keyboardType: TextInputType.multiline,
+                        textInputAction: TextInputAction.newline,
+                        textCapitalization: TextCapitalization.sentences,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          hintText: _draftPath == null ? 'Message or link…' : 'Add a caption…',
+                          counterText: '',
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: EdgeInsets.symmetric(
+                            vertical: 13,
+                            horizontal: 8,
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton.filled(
+                      tooltip: 'Post update',
+                      onPressed:
+                          _busy ||
+                                  (_draft.text.trim().isEmpty &&
+                                      _draftPath == null)
+                              ? null
+                              : _publish,
+                      icon: const Icon(Icons.send_rounded,size:20),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+,caseSensitive:false).hasMatch(_draftPath!);
     return Padding(
       padding: EdgeInsets.only(bottom: keyboard),
       child: SafeArea(
@@ -11267,6 +11354,15 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
     final p = widget.post;
     final text = '${p['text'] ?? ''}';
     final kind = '${p['kind'] ?? 'text'}';
+    final screen = MediaQuery.sizeOf(context);
+    final maxBubbleWidth = math.min(430.0, screen.width * .86);
+    final maxMediaHeight = math.min(360.0, screen.height * .43);
+    final rawWidth = (p['width'] as num?)?.toDouble() ?? 0;
+    final rawHeight = (p['height'] as num?)?.toDouble() ?? 0;
+    final ratio = rawWidth > 0 && rawHeight > 0 ? rawWidth / rawHeight : 16/9;
+    final mediaWidth = math.min(maxBubbleWidth - 2, maxMediaHeight * ratio);
+    final mediaHeight = mediaWidth / ratio;
+    final imageUrl = '${p['thumbnail'] ?? ''}'.isNotEmpty ? '${p['thumbnail']}' : '${p['media'] ?? ''}';
     final created =
         DateTime.fromMillisecondsSinceEpoch(
           ((p['created'] as num?)?.toInt() ?? 0) * 1000,
@@ -11297,118 +11393,38 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
         ),
       ),
     );
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12,0,12,10),
-      padding: const EdgeInsets.fromLTRB(6,4,6,6),
-      decoration: BoxDecoration(color: AppThemes.kCardBg,
-        borderRadius: BorderRadius.circular(18), border: Border.all(color:AppThemes.kBorder)),
+    return Align(alignment:Alignment.centerLeft,child:Container(
+      width:maxBubbleWidth,
+      margin:const EdgeInsets.fromLTRB(10,0,8,10),
+      clipBehavior:Clip.antiAlias,
+      decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(14),border:Border.all(color:AppThemes.kBorder)),
 
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                if (p['forwarded'] == true)
-                  const Text(
-                    'Forwarded update',
-                    style: TextStyle(fontSize: 11, color: Colors.white54),
-                  ),
-                const Spacer(),
-                Text(
-                  '${created.day}/${created.month} · ${TimeOfDay.fromDateTime(created).format(context)}',
-                  style: const TextStyle(fontSize: 11, color: Colors.white54),
-                ),
-                if (widget.canDelete)
-                  PopupMenuButton<String>(
-                    iconSize: 18,
-                    onSelected: (v) => widget.onAction(v, null),
-                    itemBuilder:
-                        (_) => [
-                          const PopupMenuItem(
-                            value: 'delete',
-                            child: Text('Delete post'),
-                          ),
-                        ],
-                  ),
-              ],
-            ),
-          ),
+          if (p['forwarded'] == true)
+            const Padding(padding:EdgeInsets.fromLTRB(10,8,10,5),child:Text('Forwarded update',style:TextStyle(fontSize:11,color:_mayaMint))),
           if (kind == 'image')
-            GestureDetector(
-              onTap: widget.onMedia,
-              child: Center(child: ClipRRect(borderRadius:BorderRadius.circular(12),child: ConstrainedBox(
-                constraints: BoxConstraints(maxHeight:math.min(300.0, MediaQuery.sizeOf(context).height*.36)),
-                child: Image.network(
-                '${p['thumbnail'] ?? ''}'.isNotEmpty
-                    ? '${p['thumbnail']}'
-                    : '${p['media'] ?? ''}',
-                gaplessPlayback: true,
-                width: double.infinity,
-                fit: BoxFit.contain,
-                cacheWidth: (MediaQuery.sizeOf(context).width *
-                        MediaQuery.devicePixelRatioOf(context))
-                    .round()
-                    .clamp(1, 1440),
-                errorBuilder:
-                    (_, __, ___) => Image.network(
-                      '${p['media'] ?? ''}',
-                      fit: BoxFit.contain,
-                      errorBuilder:
-                          (_, __, ___) => const SizedBox(
-                            height: 180,
-                            child: Center(
-                              child: Text('Image unavailable · tap to reopen'),
-                            ),
-                          ),
-                    ),
+            GestureDetector(onTap:widget.onMedia,child:Center(child:SizedBox(
+              width:mediaWidth,height:mediaHeight,
+              child:Image.network(imageUrl,gaplessPlayback:true,fit:BoxFit.contain,
+                cacheWidth:(mediaWidth*MediaQuery.devicePixelRatioOf(context)).round().clamp(1,1440),
+                errorBuilder:(_,__,___)=>Image.network('${p['media'] ?? ''}',fit:BoxFit.contain,
+                  errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.broken_image_outlined,color:Colors.white54))),
               ),
-            ))),),
+            ))),
           if (kind == 'video')
-            GestureDetector(
-              onTap: widget.onMedia,
-              child: Center(child: ConstrainedBox(constraints:BoxConstraints(maxHeight:math.min(300.0,MediaQuery.sizeOf(context).height*.36)),child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: AspectRatio(
-                  aspectRatio:
-                      (p['width'] is num &&
-                              p['height'] is num &&
-                              (p['height'] as num) > 0)
-                          ? (p['width'] as num) / (p['height'] as num)
-                          : 16 / 9,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      buildMediaThumbnail(
-                        '${p['thumbnail'] ?? p['media'] ?? ''}',
-                        text,
-                        '${p['preview'] ?? ''}'.isNotEmpty
-                            ? '${p['preview']}'
-                            : '${p['media'] ?? ''}',
-                        loopPreview: true,
-                        fit: BoxFit.contain,
-                      ),
-                      if (kind == 'video')
-                        const Align(
-                          alignment: Alignment.bottomRight,
-                          child: Padding(
-                            padding: EdgeInsets.all(10),
-                            child: Icon(
-                              Icons.play_circle_fill,
-                              color: Colors.white,
-                              size: 30,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            )),),
+            GestureDetector(onTap:widget.onMedia,child:Center(child:SizedBox(
+              width:mediaWidth,height:mediaHeight,
+              child:Stack(fit:StackFit.expand,children:[
+                buildMediaThumbnail(imageUrl,text,'',fit:BoxFit.contain),
+                Center(child:Container(width:44,height:44,decoration:const BoxDecoration(color:Colors.black54,shape:BoxShape.circle),
+                  child:const Icon(Icons.play_arrow_rounded,color:Colors.white,size:30))),
+              ]),
+            ))),
           if (kind == 'document')
             ListTile(
-              contentPadding: EdgeInsets.zero,
+              contentPadding: const EdgeInsets.symmetric(horizontal:10),
               leading: const Icon(
                 Icons.description_outlined,
                 color: _mayaMint,
@@ -11441,20 +11457,20 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
               onPressed: () => widget.onAction('translate', null),
               child: const Text('Translate'),
             ),
-          Row(
-            children: [
-              const Icon(
-                Icons.visibility_outlined,
-                size: 14,
-                color: Colors.white54,
-              ),
-              const SizedBox(width: 5),
-              Text(
-                "${p['views'] ?? 0} ${(p['views'] ?? 0) == 1 ? 'view' : 'views'}",
-                style: const TextStyle(fontSize: 11, color: Colors.white54),
-              ),
-            ],
-          ),
+          Padding(padding:const EdgeInsets.fromLTRB(10,0,6,0),child:Row(
+            mainAxisAlignment:MainAxisAlignment.end,children:[
+              const Icon(Icons.visibility_outlined,size:13,color:Colors.white54),
+              const SizedBox(width:4),
+              Text("${p['views'] ?? 0}",style:const TextStyle(fontSize:11,color:Colors.white54)),
+              const SizedBox(width:10),
+              Text('${created.day}/${created.month} · ${TimeOfDay.fromDateTime(created).format(context)}',style:const TextStyle(fontSize:11,color:Colors.white54)),
+              if(widget.canDelete)
+                PopupMenuButton<String>(padding:EdgeInsets.zero,iconSize:18,
+                  onSelected:(v)=>widget.onAction(v,null),itemBuilder:(_)=>const [
+                    PopupMenuItem(value:'delete',child:Text('Delete post')),
+                  ]),
+            ])),
+          const Divider(height:1,color:Colors.white10),
           Row(
             children: [
               action(
@@ -11485,7 +11501,7 @@ class _MayaChannelPostState extends State<MayaChannelPost> {
           ),
         ],
       ),
-    );
+    ));
   }
 }
 
