@@ -17,6 +17,7 @@ const mayaCinemaObserverScript = r'''
       if (/(^|[/_.-])(ads?|vast|preroll|doubleclick)([/_.-]|$)/i.test(u.pathname)) return;
       let format = /\.m3u8$/i.test(u.pathname) || /mpegurl/i.test(type) ? 'hls' :
         /\.mp4$/i.test(u.pathname) || /video\/mp4/i.test(type) ? 'mp4' :
+        /\.mkv$/i.test(u.pathname) || /matroska/i.test(type) ? 'mkv' :
         /\.webm$/i.test(u.pathname) || /video\/webm/i.test(type) ? 'webm' : '';
       if (!format || rejected.has(u.href) || candidates.some(c => c.url === u.href)) return;
       candidates.push({url:u.href, format});

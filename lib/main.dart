@@ -9,6 +9,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'maya_cinema_media.dart';
+import 'maya_cinema_links.dart';
+import 'maya_catalog_browser.dart';
+import 'maya_media_tracks.dart';
 import 'maya_cinema_observer.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
@@ -39,6 +42,8 @@ import 'maya_catalog_player_script.dart';
 
 part 'maya_catalog.dart';
 part 'maya_cinema.dart';
+part 'maya_cinema_ui.dart';
+part 'maya_cinema_home.dart';
 part 'maya_channel_post.dart';
 
 
@@ -3915,6 +3920,7 @@ class WatchHistory {
 // ═══════════════════════════════════════════════════════════════════════════════
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  MayaCatalogRepository.renderDocument = MayaCatalogBrowser.load;
 
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
@@ -3941,6 +3947,7 @@ Future<void> main() async {
     final uiPrefs = await SharedPreferences.getInstance();
     themeNotifier.value = uiPrefs.getString('app_theme') ?? 'Cyber Emerald';
     languageNotifier.value = uiPrefs.getString('language') ?? 'English';
+    mayaCinemaContentLanguage.value = MayaContentLanguage.code(uiPrefs.getString('maya_content_lang') ?? '');
     soundEnabledNotifier.value = uiPrefs.getBool('sound_enabled') ?? true;
   } catch (e) {
     debugPrint("Firebase Init Error: $e");
@@ -6047,7 +6054,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, MayaCinemaLocaleState<HomeScreen> {
   final TextEditingController _linkController = TextEditingController();
   final FocusNode _linkFocus = FocusNode();
   late AnimationController _pulseController;
@@ -6135,16 +6142,16 @@ class _HomeScreenState extends State<HomeScreen>
     ));
   }
 
-  Widget _catCard(IconData icon, String title, String subtitle) {
+  Widget _catCard(IconData icon, String title, String subtitle, {MayaCatalogKind? kind}) {
     return GestureDetector(
       onTap: () {
         SoundService.playClick();
         Haptic.light();
-        if (title == 'Movies' || title == 'Web Series') {
+        if (kind != null || title == 'Movies' || title == 'Web Series') {
           Navigator.of(context).push(MaterialPageRoute(
             builder: (_) => MayaCatalogScreen(
-              initialKind: title == 'Movies'
-                  ? MayaCatalogKind.movies : MayaCatalogKind.series,
+              initialKind: kind ?? (title == 'Movies'
+                  ? MayaCatalogKind.movies : MayaCatalogKind.series),
             ),
           ));
           return;
@@ -6344,10 +6351,12 @@ class _HomeScreenState extends State<HomeScreen>
 
               Container(
                 width: double.infinity,
+                height: 210,
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 child: Stack(
                   alignment: Alignment.center,
                   children: [
+                    Positioned.fill(child: MayaCinemaOrbit(active: widget.adsActive)),
                     Positioned(
                       left: 18,
                       child: Text(
@@ -6597,16 +6606,18 @@ class _HomeScreenState extends State<HomeScreen>
                     Expanded(
                       child: _catCard(
                         Icons.movie_creation_outlined,
-                        'Movies',
+                        cinemaText('movies'),
                         'Latest',
+                        kind: MayaCatalogKind.movies,
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: _catCard(
                         Icons.live_tv_rounded,
-                        'Web Series',
+                        cinemaText('series'),
                         'Binge',
+                        kind: MayaCatalogKind.series,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -13129,7 +13140,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
 }
 
 class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen> {
   BetterPlayerController? _betterPlayerController;
   VideoPlayerController? _directPlayer;
   int _playbackAttempt = 0;
@@ -13889,6 +13900,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         );
       return;
     }
+    if (_cinema) {
+      message = languageNotifier.value == 'Hindi'
+          ? 'वीडियो अभी नहीं चल पा रहा है। फिर कोशिश करें या दूसरा उपलब्ध वीडियो चुनें।'
+          : 'This video could not play right now. Retry or choose another available video.';
+    }
     setState(() => _streamError = message);
   }
 
@@ -14102,6 +14118,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               return;
             if (!initialized.isCompleted) initialized.complete();
             setState(() => _isInitialized = true);
+            unawaited(mayaRestorePlaybackLanguages(controller));
             if (playWhenReady && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
               _resumeAdPosition = startPosition;
               _resumeAdAttempt = attempt;
@@ -14287,6 +14304,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                             'Quality',
                             _showQualityDialog,
                           ),
+                          _control(Icons.translate_rounded, cinemaText('audio'),
+                            () => mayaShowPlaybackLanguages(context, _betterPlayerController)),
                           Expanded(
                             child: Text(
                               _selectedQuality,
@@ -14880,6 +14899,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _startInAppDownloadImpl() async {
+    if (_cinema) {
+      final stream = Uri.tryParse(_qualityUrl ?? widget.videoUrl);
+      await mayaDownloadCinema(context, Uri.parse(widget.sourcePageUrl), widget.title, widget.thumbnailUrl,
+        beforeAd: _pauseForDownloadAd,
+        current: stream == null || !MayaCinemaMedia.publicHttps(stream) ? null : MayaCinemaMedia(
+          url: stream, headers: _playbackHeaders, format: _playbackFormat, duration: _duration));
+      return;
+    }
     if (_channelVideo) {
       try {
         final post = await MayaChannelsApi.request(_channelPostPath);
@@ -15293,9 +15320,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         title: const MayaBrandTitle(section: 'Player'),
         actions: [
           IconButton(
-            tooltip: 'AI translation trial',
+            tooltip: cinemaText('audio'),
             icon: const Icon(Icons.translate),
-            onPressed: () => MayaAI.open(context),
+            onPressed: () => mayaShowPlaybackLanguages(context, _betterPlayerController),
           ),
           IconButton(
             onPressed: _shareVideoLink,
@@ -16923,6 +16950,7 @@ class MayaDownloads {
     Uri source,
     String title, {
     String thumbnail = '',
+    Map<String, String> headers = const {},
   }) async {
     final id = DateTime.now().microsecondsSinceEpoch.toString();
     // Preserve Hindi and other Unicode titles; remove path/control characters.
@@ -16943,6 +16971,10 @@ class MayaDownloads {
       final folder = await directory(uid);
       partial = File('${folder.path}/$id.part');
       final request = await client.getUrl(source);
+      for (final entry in headers.entries) {
+        if (entry.value.contains(RegExp(r'[\r\n\x00]'))) continue;
+        request.headers.set(entry.key, entry.value);
+      }
       final response = await request.close().timeout(
         const Duration(seconds: 30),
       );

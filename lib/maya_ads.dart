@@ -190,7 +190,7 @@ class MayaAds {
     }
   }
 
-  /// Start.io VIDEO, approved InMobi interstitial, then Start.io AUTOMATIC. Not VAST.
+  /// Start.io VIDEO, Start.io AUTOMATIC, then an approved fallback network.
   /// Failure/no-fill never prevents playback or download. The native layer caps requests.
   static Future<void> videoTransition(BuildContext context, {
     required String placement, Future<void> Function()? beforeDisplay, bool Function()? mayDisplay,
@@ -245,6 +245,29 @@ class MayaAds {
       }
       _videoTransitionBusy = false;
     }
+  }
+  static Future<String> offers(BuildContext context) async {
+    await load();
+    if (!canShow || !startEnabled || _videoTransitionBusy || !_visibleRoute(context)) return 'unavailable';
+    _videoTransitionBusy = true;
+    try { return await _bridge.invokeMethod<String>('offerwall').timeout(const Duration(seconds: 140)) ?? 'unavailable'; }
+    catch (_) { return 'unavailable'; }
+    finally { _videoTransitionBusy = false; }
+  }
+  static Future<bool> rewardedBreak(BuildContext context) async {
+    await load();
+    if (!canShow || _videoTransitionBusy || !_visibleRoute(context)) return false;
+    _videoTransitionBusy = true;
+    try {
+      final earned = await _bridge.invokeMethod<bool>('reward').timeout(const Duration(seconds: 150)) == true;
+      if (!earned) return false;
+      adFreeUntil = DateTime.now().add(const Duration(minutes: 2));
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_adFreeKey, adFreeUntil!.millisecondsSinceEpoch);
+      _scheduleExpiry(); changes.value++;
+      return true;
+    } catch (_) { return false; }
+    finally { _videoTransitionBusy = false; }
   }
   static Future<void> prepareInterstitial() async {
     await load();

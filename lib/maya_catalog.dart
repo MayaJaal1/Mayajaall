@@ -14,10 +14,11 @@ class MayaCatalogScreen extends StatefulWidget {
   State<MayaCatalogScreen> createState() => _MayaCatalogScreenState();
 }
 
-class _MayaCatalogScreenState extends State<MayaCatalogScreen> {
+class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLocaleState<MayaCatalogScreen> {
   late final TextEditingController _search = TextEditingController(text: widget.initialQuery);
   late MayaCatalogKind _kind = widget.initialKind;
   late String _query = widget.initialQuery.trim();
+  String _contentLanguage = mayaCinemaContentLanguage.value;
   Timer? _debounce;
   @override
   void dispose() {
@@ -32,6 +33,25 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> {
     appBar: AppBar(
       title: const MayaSectionTitle('Cinema', Icons.movie_filter_rounded),
       actions: [
+        IconButton(tooltip: tr('language'), onPressed: () => mayaShowAppLanguage(context), icon: const Icon(Icons.translate_rounded)),
+        PopupMenuButton<String>(icon: const Icon(Icons.more_vert),
+          itemBuilder: (_) => [
+            const PopupMenuItem(value: 'downloads', child: Text('Downloads')),
+            if (MayaAds.startEnabled) const PopupMenuItem(value: 'offers', child: Text('Sponsored offers')),
+            if (MayaAds.startEnabled || MayaAds.inmobiEnabled) const PopupMenuItem(value: 'reward', child: Text('Watch a video · 2 minute ad break')),
+          ],
+          onSelected: (option) async {
+            if (option == 'downloads') { await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen())); return; }
+            final messenger = ScaffoldMessenger.of(context);
+            messenger.showSnackBar(const SnackBar(content: Text('Checking available ads…')));
+            if (option == 'offers') {
+              final status = await MayaAds.offers(context);
+              if (mounted && status != 'closed') messenger.showSnackBar(const SnackBar(content: Text('No offers are available right now.')));
+            } else {
+              final earned = await MayaAds.rewardedBreak(context);
+              if (mounted) messenger.showSnackBar(SnackBar(content: Text(earned ? 'Your 2 minute ad break is active.' : 'A rewarded video is not available right now.')));
+            }
+          }),
         IconButton(
           tooltip: 'Saved videos',
           onPressed: () => Navigator.of(context).push(MaterialPageRoute(
@@ -59,7 +79,7 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> {
             setState(() => _query = value.trim());
           },
           decoration: InputDecoration(
-            counterText: '', hintText: 'Search movies and web series',
+            counterText: '', hintText: cinemaText('search'),
             prefixIcon: Icon(Icons.search_rounded, color: _cinemaAccent(context)),
             suffixIcon: _search.text.isEmpty ? null : IconButton(
               tooltip: 'Clear search',
@@ -74,8 +94,10 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> {
         ),
       ),
       _CinemaFilters(value: _kind, onChanged: (kind) => setState(() => _kind = kind)),
+      MayaCinemaLanguageFilter(value: _contentLanguage, onChanged: (value) => setState(() => _contentLanguage = value)),
+      const MayaAdSlot(key: ValueKey('cinema_search_banner')),
       Expanded(child: MayaCatalogGrid(
-        kind: _kind, query: _query, repository: widget.repository,
+        kind: _kind, query: _query, language: _contentLanguage, repository: widget.repository,
       )),
     ]),
   );
@@ -92,7 +114,7 @@ class _CinemaFilters extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 3),
         child: ChoiceChip(
-          label: Center(child: Text(kind.label, maxLines: 1)),
+          label: Center(child: Text(kind == MayaCatalogKind.all ? kind.label : cinemaText(kind == MayaCatalogKind.movies ? 'movies' : 'series'), maxLines: 1)),
           selected: value == kind, showCheckmark: false,
           selectedColor: _cinemaAccent(context).withOpacity(.17),
           labelStyle: TextStyle(
@@ -109,15 +131,16 @@ class _CinemaFilters extends StatelessWidget {
 class MayaCatalogGrid extends StatefulWidget {
   final MayaCatalogKind kind;
   final String query;
+  final String language;
   final MayaCatalogRepository? repository;
   const MayaCatalogGrid({
-    super.key, this.kind = MayaCatalogKind.all, this.query = '', this.repository,
+    super.key, this.kind = MayaCatalogKind.all, this.query = '', this.language = '', this.repository,
   });
   @override
   State<MayaCatalogGrid> createState() => _MayaCatalogGridState();
 }
 
-class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingObserver {
+class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingObserver, MayaCinemaLocaleState<MayaCatalogGrid> {
   final _scroll = ScrollController();
   final _items = <MayaCatalogTitle>[];
   MayaCatalogRepository get _repo => widget.repository ?? MayaCatalogRepository.shared;
@@ -144,7 +167,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
   @override
   void didUpdateWidget(covariant MayaCatalogGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.kind != widget.kind || oldWidget.query != widget.query ||
+    if (oldWidget.kind != widget.kind || oldWidget.query != widget.query || oldWidget.language != widget.language ||
         oldWidget.repository != widget.repository) {
       if (_scroll.hasClients) _scroll.jumpTo(0);
       _load();
@@ -168,7 +191,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
       _more = false;
     });
     try {
-      final result = await _repo.page(kind: widget.kind, query: widget.query, force: force);
+      final result = await _repo.page(kind: widget.kind, query: widget.query, language: widget.language, force: force);
       if (!mounted || generation != _generation) return;
       setState(() {
         _items..clear()..addAll(result.items);
@@ -193,12 +216,12 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
     setState(() { _more = true; _error = ''; });
     try {
       final result = await _repo.page(
-        kind: widget.kind, query: widget.query, page: next,
+        kind: widget.kind, query: widget.query, language: widget.language, page: next,
       );
       if (!mounted || generation != _generation) return;
-      final existing = _items.map((e) => e.uri.path).toSet();
+      final existing = _items.map((e) => e.uri.toString()).toSet();
       setState(() {
-        _items.addAll(result.items.where((e) => existing.add(e.uri.path)));
+        _items.addAll(result.items.where((e) => existing.add(e.uri.toString())));
         _next = result.nextPage;
       });
     } catch (_) {
@@ -388,8 +411,9 @@ class MayaCatalogSearchPanel extends StatefulWidget {
   State<MayaCatalogSearchPanel> createState() => _MayaCatalogSearchPanelState();
 }
 
-class _MayaCatalogSearchPanelState extends State<MayaCatalogSearchPanel> {
+class _MayaCatalogSearchPanelState extends State<MayaCatalogSearchPanel> with MayaCinemaLocaleState<MayaCatalogSearchPanel> {
   int _tab = 0;
+  String _contentLanguage = mayaCinemaContentLanguage.value;
   late String _query = widget.query;
   Timer? _debounce;
   @override
@@ -421,9 +445,11 @@ class _MayaCatalogSearchPanelState extends State<MayaCatalogSearchPanel> {
           ),
         )).toList()),
       ),
+      if (_tab != 2) MayaCinemaLanguageFilter(value: _contentLanguage,
+        onChanged: (value) => setState(() => _contentLanguage = value)),
       Expanded(child: _tab == 2 ? widget.peopleBuilder() : MayaCatalogGrid(
         kind: _tab == 0 ? MayaCatalogKind.movies : MayaCatalogKind.series,
-        query: _query, repository: widget.repository,
+        query: _query, language: _contentLanguage, repository: widget.repository,
       )),
     ]),
   );
@@ -506,7 +532,9 @@ class _MayaCatalogShelfState extends State<MayaCatalogShelf> with WidgetsBinding
 
 Map<String, dynamic> _cinemaRecord(MayaCatalogTitle item, {Uri? source, String? name}) {
   final uri = source ?? item.uri;
-  final identity = crypto.sha256.convert(utf8.encode(uri.origin + uri.path)).toString();
+  final episode = uri.queryParameters['episode'];
+  final identity = crypto.sha256.convert(utf8.encode(uri.origin + uri.path +
+    (episode == null ? '' : '?episode=$episode'))).toString();
   return {
     'id': 'cinema_' + identity.substring(0, 32),
     'url': uri.toString(), 'title': name ?? item.title,
@@ -527,7 +555,7 @@ class MayaCatalogDetailScreen extends StatefulWidget {
   State<MayaCatalogDetailScreen> createState() => _MayaCatalogDetailScreenState();
 }
 
-class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> {
+class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with MayaCinemaLocaleState<MayaCatalogDetailScreen> {
   MayaCatalogRepository get _repo => widget.repository ?? MayaCatalogRepository.shared;
   MayaCatalogDetail? _detail;
   bool _loading = true, _opening = false, _saved = false, _saving = false;
@@ -641,9 +669,14 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> {
               icon: _opening ? const SizedBox(width: 18, height: 18,
                 child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.play_arrow_rounded),
-              label: Text(_opening ? 'Opening…' : 'Play'),
+              label: Text(_opening ? 'Opening…' : cinemaText('play')),
             )),
             const SizedBox(width: 10),
+            IconButton.filledTonal(
+              tooltip: cinemaText('download'),
+              onPressed: _loading ? null : () => mayaDownloadCinema(context, widget.source, title.title, title.poster),
+              icon: const Icon(Icons.download_rounded),
+            ),
             IconButton.filledTonal(
               tooltip: _saved ? 'Remove from saved' : 'Save title',
               onPressed: _saving ? null : _bookmark,

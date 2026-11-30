@@ -1,0 +1,219 @@
+part of 'main.dart';
+
+final ValueNotifier<String> mayaCinemaContentLanguage = ValueNotifier('');
+mixin MayaCinemaLocaleState<T extends StatefulWidget> on State<T> {
+  void _localeChanged() { if (mounted) setState(() {}); }
+  @override void initState() { super.initState(); languageNotifier.addListener(_localeChanged); }
+  @override void dispose() { languageNotifier.removeListener(_localeChanged); super.dispose(); }
+}
+String cinemaText(String key) {
+  const english = <String,String>{'all':'All languages','content':'Content language','audio':'Audio language','subtitles':'Subtitles','app':'App language','original':'Original audio','no_audio':'This video has no additional audio tracks.','no_subtitles':'No subtitles are available for this video.','off':'Off','download':'Download','checking':'Checking file availability…','none':'No downloadable file is available right now.','retry':'Retry','latest':'New arrivals','search':'Search movies and web series','movies':'Movies','series':'Web Series','play':'Play'};
+  const hindi = <String,String>{'all':'सभी भाषाएँ','content':'वीडियो की भाषा','audio':'आवाज़ की भाषा','subtitles':'सबटाइटल','app':'ऐप की भाषा','original':'मूल आवाज़','no_audio':'इस वीडियो में दूसरी भाषा की आवाज़ उपलब्ध नहीं है।','no_subtitles':'इस वीडियो के सबटाइटल उपलब्ध नहीं हैं।','off':'बंद','download':'डाउनलोड','checking':'फ़ाइल की उपलब्धता जाँची जा रही है…','none':'अभी डाउनलोड करने योग्य फ़ाइल उपलब्ध नहीं है।','retry':'फिर कोशिश करें','latest':'नए जोड़े गए','search':'फ़िल्में और वेब सीरीज़ खोजें','movies':'फ़िल्में','series':'वेब सीरीज़','play':'चलाएँ'};
+  if (const {'download', 'play'}.contains(key)) return tr(key);
+  return (languageNotifier.value == 'Hindi' ? hindi[key] : null) ?? english[key] ?? key;
+}
+
+Future<void> mayaShowAppLanguage(BuildContext context) => showModalBottomSheet<void>(
+  context: context, isScrollControlled: true, backgroundColor: AppThemes.kCardBg,
+  builder: (sheet) => SafeArea(child: SizedBox(height: MediaQuery.of(sheet).size.height * .72,
+    child: ValueListenableBuilder<String>(valueListenable: languageNotifier, builder: (_, current, __) => ListView(children: [
+      ListTile(title: Text(cinemaText('app'), style: const TextStyle(fontWeight: FontWeight.w700))),
+      for (final name in mayaLanguageNames.keys) RadioListTile<String>(value: name, groupValue: current,
+        title: Text(mayaLanguageNames[name] ?? name), subtitle: Text(name),
+        onChanged: (value) async {
+          if (value == null) return;
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('language', value);
+          languageNotifier.value = value;
+          if (sheet.mounted) Navigator.pop(sheet);
+        }),
+    ])),
+  )),
+);
+
+class MayaCinemaLanguageFilter extends StatelessWidget {
+  final String value;
+  final ValueChanged<String> onChanged;
+  const MayaCinemaLanguageFilter({super.key, required this.value, required this.onChanged});
+  @override Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+    child: Row(children: [
+      const Icon(Icons.language_rounded, size: 19), const SizedBox(width: 10),
+      Expanded(child: DropdownButtonHideUnderline(child: DropdownButton<String>(
+        value: MayaContentLanguage.names.containsKey(value) ? value : '', isExpanded: true,
+        dropdownColor: AppThemes.kCardBg,
+        items: [DropdownMenuItem(value: '', child: Text(cinemaText('all'))),
+          ...MayaContentLanguage.names.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))],
+        onChanged: (code) {
+          if (code == null) return;
+          mayaCinemaContentLanguage.value = code;
+          unawaited(SharedPreferences.getInstance().then((p) => p.setString('maya_content_lang', code)));
+          onChanged(code);
+        },
+      ))),
+    ]),
+  );
+}
+
+Future<void> mayaRestorePlaybackLanguages(BetterPlayerController controller) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final selected = prefs.getString('maya_preferred_audio') ?? '';
+    var nativeSelected = false;
+    if (selected.isNotEmpty) {
+      for (final track in await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId)) {
+        if (MayaContentLanguage.code(track.language) == selected) { nativeSelected = await MayaNativeMediaTracks.select(controller.videoPlayerController?.textureId, track); if (nativeSelected) break; }
+      }
+    }
+    if (selected.isNotEmpty && !nativeSelected) {
+      for (final track in controller.betterPlayerAsmsAudioTracks ?? <BetterPlayerAsmsAudioTrack>[]) {
+        if (MayaContentLanguage.code(track.language ?? '') == selected) { controller.setAudioTrack(track); break; }
+      }
+    }
+    final subtitles = prefs.getString('maya_preferred_subtitles');
+    if (subtitles != null) {
+      for (final source in controller.betterPlayerSubtitlesSourceList) {
+        if (source.name == subtitles) { await controller.setupSubtitleSource(source); break; }
+      }
+    }
+  } catch (_) {}
+}
+
+bool _mayaLanguageSheetOpen = false;
+void _mayaTrackFailure(BuildContext context) {
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(languageNotifier.value == 'Hindi'
+    ? 'यह ट्रैक नहीं बदल पाया। फिर कोशिश करें।' : 'This track could not be selected. Please retry.')));
+}
+Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerController? controller) async {
+  if (_mayaLanguageSheetOpen) return;
+  _mayaLanguageSheetOpen = true;
+  try {
+  final texture = controller?.videoPlayerController?.textureId;
+  final nativeAudio = await MayaNativeMediaTracks.audio(texture);
+  if (!context.mounted) return;
+  String? nativeSelected;
+  for (final track in nativeAudio) { if (track.selected) { nativeSelected = track.key; break; } }
+  await showModalBottomSheet<void>(
+  context: context, isScrollControlled: true, backgroundColor: AppThemes.kCardBg,
+  builder: (sheet) => StatefulBuilder(builder: (sheet, update) {
+    final audio = controller?.betterPlayerAsmsAudioTracks ?? <BetterPlayerAsmsAudioTrack>[];
+    final subtitles = [...?controller?.betterPlayerSubtitlesSourceList];
+    if (!subtitles.any((s) => s.type == BetterPlayerSubtitlesSourceType.none)) {
+      subtitles.add(BetterPlayerSubtitlesSource(type: BetterPlayerSubtitlesSourceType.none, name: 'Off'));
+    }
+    return SafeArea(child: SizedBox(height: MediaQuery.of(sheet).size.height * .76,
+      child: ListView(padding: const EdgeInsets.only(bottom: 20), children: [
+        ListTile(leading: const Icon(Icons.language), title: Text(cinemaText('app')),
+          subtitle: Text(mayaLanguageNames[languageNotifier.value] ?? languageNotifier.value),
+          trailing: const Icon(Icons.chevron_right), onTap: () async {
+            await mayaShowAppLanguage(sheet); if (sheet.mounted) update(() {});
+          }),
+        const Divider(), ListTile(title: Text(cinemaText('audio'), style: const TextStyle(fontWeight: FontWeight.w700))),
+        if (audio.isEmpty && nativeAudio.isEmpty) ListTile(title: Text(cinemaText('original')), subtitle: Text(cinemaText('no_audio'))),
+        for (final track in nativeAudio) RadioListTile<String>(value: track.key, groupValue: nativeSelected,
+          title: Text(MayaContentLanguage.names[MayaContentLanguage.code(track.language)] ?? track.label),
+          subtitle: Text(track.label), onChanged: (value) async {
+            if (value == null) return;
+            try {
+              final changed = await MayaNativeMediaTracks.select(texture, track);
+              if (!changed) { _mayaTrackFailure(sheet); return; }
+              if (!sheet.mounted) return;
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString('maya_preferred_audio', MayaContentLanguage.code(track.language));
+              if (sheet.mounted) update(() => nativeSelected = track.key);
+            } catch (_) { _mayaTrackFailure(sheet); }
+          }),
+        for (final track in nativeAudio.isEmpty ? audio : <BetterPlayerAsmsAudioTrack>[]) RadioListTile<BetterPlayerAsmsAudioTrack>(value: track,
+          groupValue: controller?.betterPlayerAsmsAudioTrack,
+          title: Text(track.label?.isNotEmpty == true ? track.label! : MayaContentLanguage.names[MayaContentLanguage.code(track.language ?? '')] ?? cinemaText('original')),
+          subtitle: track.language == null ? null : Text(track.language!), onChanged: (value) async {
+            if (value == null || controller == null) return;
+            try {
+              controller.setAudioTrack(value);
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString('maya_preferred_audio', MayaContentLanguage.code(value.language ?? ''));
+              if (sheet.mounted) update(() {});
+            } catch (_) { _mayaTrackFailure(sheet); }
+          }),
+        const Divider(), ListTile(title: Text(cinemaText('subtitles'), style: const TextStyle(fontWeight: FontWeight.w700))),
+        if (subtitles.every((s) => s.type == BetterPlayerSubtitlesSourceType.none)) Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4), child: Text(cinemaText('no_subtitles'), style: const TextStyle(color: Colors.white54))),
+        for (final source in subtitles) RadioListTile<BetterPlayerSubtitlesSource>(value: source,
+          groupValue: controller?.betterPlayerSubtitlesSource,
+          title: Text(source.type == BetterPlayerSubtitlesSourceType.none ? cinemaText('off') : source.name ?? cinemaText('subtitles')),
+          onChanged: controller == null ? null : (value) async {
+            if (value == null) return;
+            try {
+              await controller.setupSubtitleSource(value);
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString('maya_preferred_subtitles', value.name ?? 'Off');
+              if (sheet.mounted) update(() {});
+            } catch (_) { _mayaTrackFailure(sheet); }
+          }),
+      ]),
+    ));
+  }),
+);
+  } finally { _mayaLanguageSheetOpen = false; }
+}
+
+Future<void> mayaDownloadCinema(BuildContext context, Uri source, String title, String thumbnail, {
+  MayaCinemaMedia? current, Future<void> Function()? beforeAd,
+}) async {
+  final media = await showModalBottomSheet<MayaCinemaMedia>(context: context, isScrollControlled: true,
+    backgroundColor: AppThemes.kCardBg, builder: (_) => _MayaCinemaDownloadSheet(source: source, current: current));
+  if (media == null || !context.mounted) return;
+  await MayaAds.videoTransition(context, placement: 'cinema download', beforeDisplay: beforeAd);
+  if (!context.mounted) return;
+  unawaited(MayaDownloads.start(FirebaseAuth.instance.currentUser?.uid ?? 'guest', media.url, title,
+    thumbnail: thumbnail, headers: media.headers));
+  await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen()));
+}
+
+class _MayaCinemaDownloadSheet extends StatefulWidget {
+  final Uri source;
+  final MayaCinemaMedia? current;
+  const _MayaCinemaDownloadSheet({required this.source, this.current});
+  @override State<_MayaCinemaDownloadSheet> createState() => _MayaCinemaDownloadSheetState();
+}
+class _MayaCinemaDownloadSheetState extends State<_MayaCinemaDownloadSheet> {
+  List<MayaCatalogDownload> _choices = [];
+  bool _loading = true, _busy = false;
+  String _message = '';
+  @override void initState() { super.initState(); unawaited(_load()); }
+  Future<void> _load() async {
+    try {
+      final details = await MayaCatalogRepository.shared.detail(widget.source);
+      final choices = <MayaCatalogDownload>[
+        if (widget.current?.downloadable == true) MayaCatalogDownload('Original video', widget.current!.url),
+        ...details.downloads,
+      ];
+      final seen = <String>{};
+      if (mounted) setState(() => _choices = choices.where((c) => seen.add(c.uri.toString())).toList());
+    } catch (_) { if (mounted && widget.current?.downloadable == true) _choices = [MayaCatalogDownload('Original video', widget.current!.url)]; }
+    finally { if (mounted) setState(() => _loading = false); }
+  }
+  Future<void> _choose(MayaCatalogDownload choice) async {
+    if (_busy) return;
+    setState(() { _busy = true; _message = cinemaText('checking'); });
+    final media = choice.uri == widget.current?.url && widget.current?.downloadable == true
+      ? widget.current : await MayaCinemaLinkResolver.resolve([choice.uri], source: widget.source, downloadOnly: true);
+    if (!mounted) return;
+    if (media != null) { Navigator.pop(context, media); return; }
+    setState(() { _busy = false; _message = cinemaText('none'); });
+  }
+  @override Widget build(BuildContext context) => SafeArea(child: SizedBox(
+    height: MediaQuery.of(context).size.height * .65,
+    child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 20), children: [
+      ListTile(leading: const Icon(Icons.download_rounded), title: Text(cinemaText('download'))),
+      if (_loading || _busy) const LinearProgressIndicator(),
+      if (!_loading && _choices.isEmpty) Padding(padding: const EdgeInsets.all(20), child: Text(cinemaText('none'))),
+      if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(16), child: Text(_message)),
+      for (var i = 0; i < _choices.length; i++) ListTile(enabled: !_busy,
+        leading: const Icon(Icons.video_file_outlined), title: Text(_choices[i].label),
+        trailing: const Icon(Icons.download_outlined), onTap: () => _choose(_choices[i])),
+      const MayaAdSlot(key: ValueKey('cinema_download_banner')),
+    ]),
+  ));
+}

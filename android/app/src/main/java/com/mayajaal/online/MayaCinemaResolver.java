@@ -202,8 +202,10 @@ public final class MayaCinemaResolver {
         void start(){
             if(disposed || closed)return;
             if(!supported){channel.invokeMethod("error","webview");return;}
-            if(!publicHttps(source) || !"m1.multimovies.courses".equals(source.getHost()) ||
-                !source.getPath().matches("/(movie|series)/[^/]+(/season/[0-9]+/episode/[0-9]+)?")){
+            Set<String> sources=new HashSet<>(java.util.Arrays.asList("m1.multimovies.courses","cinegram.tv","cinemalux.motorcycles","9xflix.review","nightflix.st","net11.cc","ghostflix.st"));
+            if(!publicHttps(source) || !sources.contains(source.getHost()) ||
+                !source.getPath().matches("/(movie|movies|series|tv|tvshows|episodes|watch|show|shows|m)/.+") ||
+                source.getPath().contains("..")){
                 channel.invokeMethod("error","source");return;
             }
             stopped=false;sent=false;mediaReply=null;

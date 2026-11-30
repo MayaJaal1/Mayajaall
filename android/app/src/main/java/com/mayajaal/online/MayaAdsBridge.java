@@ -208,6 +208,7 @@ public final class MayaAdsBridge {
     }
     private void loadTransitionBackup(MethodChannel.Result result,String primary){
         if(transitionLoad!=result || transitionUsingBackup)return;
+        if(!transitionTriedStatic && startAllowed && startReady){loadTransitionStatic(result,primary);return;}
         if(transitionTriedInMobi){finishTransitionLoad(primary+"; InMobi already attempted");return;}
         transitionFailure=primary;transitionTriedInMobi=true;transitionUsingBackup=true;transitionVideo=null;
         Log.i(TAG,primary);
@@ -234,7 +235,7 @@ public final class MayaAdsBridge {
     }
     private void transitionInMobiFailed(MethodChannel.Result result,String reason){
         if(transitionLoad!=result)return;
-        loadTransitionStatic(result,reason);
+        finishTransitionLoad(reason);
     }
     private String adError(Ad ad){
         if(ad==null)return "no SDK error object";
@@ -246,7 +247,8 @@ public final class MayaAdsBridge {
     private void loadTransitionStatic(MethodChannel.Result result,String reason){
         if(transitionLoad!=result)return;
         if(transitionTriedStatic || !startAllowed || !startReady || !allowed || !visible()){
-            finishTransitionLoad(reason+"; Start.io AUTOMATIC unavailable");return;
+            transitionTriedStatic=true;
+            loadTransitionBackup(result,reason+"; Start.io AUTOMATIC unavailable");return;
         }
         transitionFailure=reason;transitionTriedStatic=true;transitionStatic=true;transitionUsingBackup=false;transitionBackup=null;
         Log.i(TAG,reason+"; requesting Start.io AUTOMATIC interstitial (display or video)");
@@ -257,11 +259,11 @@ public final class MayaAdsBridge {
                     if(transitionLoad==result && transitionVideo==ad){transitionLoadedAt=System.currentTimeMillis();finishTransitionLoad("ready: Start.io interstitial");}
                 });}
                 public void onFailedToReceiveAd(Ad a){ui.post(()->{
-                    if(transitionLoad==result && transitionVideo==ad)finishTransitionLoad(reason+"; Start.io AUTOMATIC: "+adError(a));
+                    if(transitionLoad==result && transitionVideo==ad)loadTransitionBackup(result,reason+"; Start.io AUTOMATIC: "+adError(a));
                 });}
             });
-            ui.postDelayed(()->{if(transitionLoad==result && transitionVideo==ad)finishTransitionLoad(reason+"; Start.io AUTOMATIC timeout");},10000);
-        }catch(RuntimeException | LinkageError e){Log.w(TAG,"Standard interstitial load",e);finishTransitionLoad(reason+"; Start.io AUTOMATIC load error");}
+            ui.postDelayed(()->{if(transitionLoad==result && transitionVideo==ad)loadTransitionBackup(result,reason+"; Start.io AUTOMATIC timeout");},10000);
+        }catch(RuntimeException | LinkageError e){Log.w(TAG,"Standard interstitial load",e);loadTransitionBackup(result,reason+"; Start.io AUTOMATIC load error");}
     }
     private void showTransitionVideo(MethodChannel.Result result){
         if(!canTransition() || transitionLoad!=null || transitionShow!=null || System.currentTimeMillis()-transitionLoadedAt>=60000){result.success("not ready or frequency limit");return;}
@@ -467,9 +469,7 @@ public final class MayaAdsBridge {
                 if(!"load".equals(call.method)){result.notImplemented();return;}
                 result.success(null);
                 if(disposed || started)return;started=true;
-                boolean both=startAllowed && startReady && inmobiAllowed && !mrec && !cover;
-                if(both && (slotNetworkSequence++ % 2 == 1)) loadBackup();
-                else if(startAllowed && startReady) loadStart();
+                if(startAllowed && startReady) loadStart();
                 else {
                     if(startAllowed) primaryFailure="Start.io SDK unavailable";
                     loadBackup();

@@ -28,6 +28,8 @@ class MayaCinemaMedia {
     this.format = '',
   });
 
+  bool get downloadable => const {'mp4', 'webm', 'mkv'}.contains(format);
+
   static bool publicHttps(Uri? uri) {
     if (uri == null ||
         uri.scheme != 'https' ||
@@ -57,8 +59,8 @@ class MayaCinemaMedia {
     final format = value['format']?.toString() ?? '';
     if (!path.endsWith('.m3u8') &&
         !path.endsWith('.mp4') &&
-        !path.endsWith('.webm') &&
-        !const {'hls', 'mp4', 'webm'}.contains(format))
+        !path.endsWith('.webm') && !path.endsWith('.mkv') &&
+        !const {'hls', 'mp4', 'webm', 'mkv'}.contains(format))
       return null;
     if (RegExp(
       r'(^|[/_.-])(ads?|vast|preroll|doubleclick)([/_.-]|$)',
@@ -111,6 +113,13 @@ class MayaCinemaSourceException implements Exception {
 /// Check the bytes returned to the native client, rather than trusting a URL
 /// extension or a browser event. Cancel the response after a small prefix.
 class MayaCinemaProbe {
+  static String formatForBytes(List<int> bytes, {Uri? uri}) {
+    final prefix = utf8.decode(bytes, allowMalformed: true).replaceFirst('\uFEFF', '').trimLeft();
+    if (prefix.startsWith('#EXTM3U') && RegExp(r'#EXT(?:INF:|-X-(?:STREAM-INF|TARGETDURATION|MEDIA):)').hasMatch(prefix)) return 'hls';
+    if (bytes.length >= 12 && ascii.decode(bytes.sublist(4, 8), allowInvalid: true) == 'ftyp') return 'mp4';
+    if (bytes.length >= 4 && bytes[0] == 0x1a && bytes[1] == 0x45 && bytes[2] == 0xdf && bytes[3] == 0xa3) return uri?.path.toLowerCase().endsWith('.mkv') == true ? 'mkv' : 'webm';
+    return '';
+  }
   static Future<MayaCinemaMedia> verify(
     MayaCinemaMedia media, {
     http.Client? client,
@@ -169,27 +178,7 @@ class MayaCinemaProbe {
         bytes.addAll(chunk.take(4096 - bytes.length));
         if (bytes.length >= 4096) break;
       }
-      final prefix =
-          utf8
-              .decode(bytes, allowMalformed: true)
-              .replaceFirst('\uFEFF', '')
-              .trimLeft();
-      String format = '';
-      if (prefix.startsWith('#EXTM3U') &&
-          RegExp(
-            r'#EXT(?:INF:|-X-(?:STREAM-INF|TARGETDURATION|MEDIA):)',
-          ).hasMatch(prefix)) {
-        format = 'hls';
-      } else if (bytes.length >= 12 &&
-          ascii.decode(bytes.sublist(4, 8), allowInvalid: true) == 'ftyp') {
-        format = 'mp4';
-      } else if (bytes.length >= 4 &&
-          bytes[0] == 0x1a &&
-          bytes[1] == 0x45 &&
-          bytes[2] == 0xdf &&
-          bytes[3] == 0xa3) {
-        format = 'webm';
-      }
+      final format = formatForBytes(bytes, uri: uri);
       if (format.isEmpty) {
         throw const MayaCinemaSourceException(
           'This source returned a page or an invalid stream instead of video.',

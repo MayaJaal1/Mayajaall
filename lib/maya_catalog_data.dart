@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:html/parser.dart' as html;
+import 'package:html/dom.dart' as dom;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+part 'maya_catalog_sources.dart';
 
 enum MayaCatalogKind { all, movies, series }
 
@@ -33,7 +36,9 @@ class MayaCatalogSource {
   }
 
   static bool isWatchUri(Uri? uri, [Uri? origin]) {
-    if (uri == null || !sameOrigin(uri, origin)) return false;
+    if (uri == null) return false;
+    if (origin == null && MayaCatalogProviders.isTitle(uri)) return true;
+    if (!sameOrigin(uri, origin)) return false;
     final p = uri.pathSegments;
     if (p.length < 2 || !const {'movie', 'series'}.contains(p[0]) ||
         p[1].isEmpty || const {'.', '..'}.contains(p[1])) return false;
@@ -73,23 +78,27 @@ class MayaCatalogTitle {
   final Uri uri;
   final String title, poster, year, rating;
   final MayaCatalogKind kind;
+  final List<String> languages;
   const MayaCatalogTitle({
     required this.uri, required this.title, this.poster = '', this.year = '',
-    this.rating = '', this.kind = MayaCatalogKind.movies,
+    this.rating = '', this.kind = MayaCatalogKind.movies, this.languages = const [],
   });
   Map<String, dynamic> toJson() => {
     'url': uri.toString(), 'title': title, 'poster': poster,
-    'year': year, 'rating': rating, 'kind': kind.name,
+    'year': year, 'rating': rating, 'kind': kind.name, 'languages': languages,
   };
   static MayaCatalogTitle? fromJson(Map data, Uri origin) {
     final uri = Uri.tryParse(_value(data['url']));
-    if (!MayaCatalogSource.isWatchUri(uri, origin)) return null;
+    if (!MayaCatalogSource.isWatchUri(uri, origin) &&
+        !MayaCatalogProviders.isTitle(uri)) return null;
     final title = _value(data['title']).trim();
     if (title.isEmpty) return null;
     return MayaCatalogTitle(
       uri: uri!, title: title, poster: _value(data['poster']),
       year: _value(data['year']), rating: _value(data['rating']),
-      kind: uri.pathSegments.first == 'series'
+      languages: (data['languages'] is List ? data['languages'] as List : const [])
+          .map((v) => v.toString()).where(MayaContentLanguage.names.containsKey).toList(),
+      kind: data['kind'] == 'series' || uri.pathSegments.first == 'series' || MayaCatalogProviders.kind(uri) == MayaCatalogKind.series
           ? MayaCatalogKind.series : MayaCatalogKind.movies,
     );
   }
@@ -113,7 +122,14 @@ class MayaCatalogServer {
   final int index;
   final String name;
   final Uri uri;
-  const MayaCatalogServer(this.index, this.name, this.uri);
+  final bool direct;
+  const MayaCatalogServer(this.index, this.name, this.uri, {this.direct = false});
+}
+
+class MayaCatalogDownload {
+  final String label;
+  final Uri uri;
+  const MayaCatalogDownload(this.label, this.uri);
 }
 
 class MayaCatalogEpisode {
@@ -133,11 +149,13 @@ class MayaCatalogDetail {
   final int selectedSeason;
   final List<MayaCatalogEpisode> episodes;
   final List<MayaCatalogServer> servers;
+  final List<MayaCatalogDownload> downloads;
+  final bool browserPlayback;
   const MayaCatalogDetail({
     required this.title, this.overview = '', this.backdrop = '',
     this.genres = '', this.quality = '', this.language = '', this.runtime = '',
     this.seasons = const [], this.selectedSeason = 1,
-    this.episodes = const [], this.servers = const [],
+    this.episodes = const [], this.servers = const [], this.downloads = const [], this.browserPlayback = true,
   });
 }
 
@@ -191,6 +209,7 @@ class MayaCatalogParser {
         year: year,
         rating: _clean(card.querySelector('.poster-rating')?.text)
             .replaceFirst('★', '').trim(),
+        languages: MayaContentLanguage.detect(_clean(card.querySelector('.poster-audio,.audio,.language')?.text)),
         kind: target.pathSegments.first == 'series'
             ? MayaCatalogKind.series : MayaCatalogKind.movies,
       ));
@@ -309,24 +328,31 @@ class MayaCatalogRepository {
   final http.Client _client;
   final Uri origin;
   final bool persist;
+  final bool additionalSources;
+  static Future<String> Function(Uri)? renderDocument;
   final DateTime Function() now;
+  final updates = StreamController<MayaCatalogPage>.broadcast();
   final Map<String, (DateTime, MayaCatalogPage)> _pages = {};
   final Map<String, Future<MayaCatalogPage>> _pending = {};
   final Map<String, (DateTime, MayaCatalogDetail)> _details = {};
   MayaCatalogRepository({
     http.Client? client, Uri? origin, this.persist = true, DateTime Function()? clock,
+    bool? includeAdditionalSources,
   }) : _client = client ?? http.Client(),
        origin = origin ?? MayaCatalogSource.base,
+       additionalSources = includeAdditionalSources ?? (client == null && origin == null),
        now = clock ?? DateTime.now;
 
-  Future<String> _get(Uri uri) async {
+  Future<String> _get(Uri uri, {Uri? expectedOrigin}) async {
+    final allowedOrigin = expectedOrigin ?? origin;
     for (var redirect = 0; redirect < 4; redirect++) {
-      if (!MayaCatalogSource.sameOrigin(uri, origin)) {
+      if (!MayaCatalogSource.sameOrigin(uri, allowedOrigin)) {
         throw const MayaCatalogException('The library address is unavailable.');
       }
       final request = http.Request('GET', uri)
         ..followRedirects = false
-        ..headers['Accept'] = 'text/html';
+        ..headers['Accept'] = 'text/html'
+        ..headers['User-Agent'] = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
       final response = await _client.send(request).timeout(const Duration(seconds: 18));
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers['location'];
@@ -355,25 +381,25 @@ class MayaCatalogRepository {
 
   Future<MayaCatalogPage> page({
     MayaCatalogKind kind = MayaCatalogKind.all, String query = '',
-    int page = 1, bool force = false,
+    int page = 1, bool force = false, String language = '',
   }) {
     final uri = MayaCatalogSource.catalogUri(kind: kind, query: query, page: page, origin: origin);
-    final key = uri.toString();
+    final key = uri.toString() + (language.isEmpty ? '' : '|language=$language');
     if (_pending.containsKey(key)) return _pending[key]!;
     final cached = _pages[key];
     if (!force && cached != null && now().difference(cached.$1) < const Duration(seconds: 60)) {
       return Future.value(cached.$2);
     }
     late Future<MayaCatalogPage> task;
-    task = _loadPage(uri).whenComplete(() {
+    task = _loadPage(uri, language: language).whenComplete(() {
       if (identical(_pending[key], task)) _pending.remove(key);
     });
     _pending[key] = task;
     return task;
   }
 
-  Future<MayaCatalogPage> _loadPage(Uri uri) async {
-    final key = uri.toString();
+  Future<MayaCatalogPage> _loadPage(Uri uri, {String language = ''}) async {
+    final key = uri.toString() + (language.isEmpty ? '' : '|language=$language');
     final disk = persist && !uri.queryParameters.containsKey('q') &&
         uri.queryParameters['page'] == '1';
     final cacheKey = 'maya_cinema_v1_' + base64Url.encode(utf8.encode(key));
@@ -393,9 +419,16 @@ class MayaCatalogRepository {
       } catch (_) {}
     }
     try {
-      final result = MayaCatalogParser.page(await _get(uri), uri);
+      var result = additionalSources
+          ? await this._federated(uri)
+          : MayaCatalogParser.page(await _get(uri), uri);
+      if (language.isNotEmpty) result = await this._languagePage(result, language);
       if (_pages.length >= 40) _pages.remove(_pages.keys.first);
       _pages[key] = (now(), result);
+      if (language.isEmpty && !uri.queryParameters.containsKey('q') &&
+          !uri.queryParameters.containsKey('type') && uri.queryParameters['page'] == '1') {
+        updates.add(result);
+      }
       if (disk) {
         try {
           final prefs = await SharedPreferences.getInstance();
@@ -412,16 +445,18 @@ class MayaCatalogRepository {
     }
   }
 
-  Future<MayaCatalogDetail> detail(Uri uri, {bool force = false}) async {
-    if (!MayaCatalogSource.isWatchUri(uri, origin)) {
+  Future<MayaCatalogDetail> detail(Uri uri, {bool force = false, bool renderPlayback = false}) async {
+    if (!MayaCatalogSource.isWatchUri(uri, origin) && !MayaCatalogProviders.isTitle(uri)) {
       throw const MayaCatalogException('This is not a supported movie or episode link.');
     }
-    final key = uri.removeFragment().toString();
+    final key = uri.removeFragment().toString() + (renderPlayback ? '|playback' : '');
     final cached = _details[key];
     if (!force && cached != null && now().difference(cached.$1) < const Duration(minutes: 2)) {
       return cached.$2;
     }
-    final detail = MayaCatalogParser.detail(await _get(Uri.parse(key)), uri);
+    final detail = MayaCatalogProviders.isTitle(uri)
+        ? await this._providerDetail(uri, renderPlayback: renderPlayback)
+        : MayaCatalogParser.detail(await _get(uri.removeFragment()), uri);
     if (_details.length >= 20) _details.remove(_details.keys.first);
     _details[key] = (now(), detail);
     return detail;

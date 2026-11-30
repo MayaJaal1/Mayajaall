@@ -10,7 +10,23 @@ const _playerScript = r'''
 (() => {
   if (location.origin !== __MAYA_ORIGIN__) return JSON.stringify({ready:false});
   const stage = document.getElementById('cinejoyPlayerArea');
-  if (!stage) return JSON.stringify({ready:false});
+  if (!stage) {
+    const wanted = __MAYA_SERVER__;
+    if (location.hostname === 'nightflix.st' && Number.isInteger(wanted)) {
+      const names = ['Vidcore AdFree','Vidsu AdFree','Vidme AdFree','Vidru AdFree'];
+      const button = Array.from(document.querySelectorAll('button')).find(e =>
+        (e.textContent || '').trim() === names[wanted]);
+      if (button && window.__mayaSourceServer !== wanted) {
+        window.__mayaSourceServer = wanted;
+        button.click();
+      }
+    }
+    if (!window.__mayaSourcePlayRequested) {
+      const button = document.querySelector('.video-play-button,button[aria-label="Play"],button[title="Play Movie"]');
+      if (button) { window.__mayaSourcePlayRequested = true; button.click(); }
+    }
+    return JSON.stringify({ready:document.querySelectorAll('video,iframe[src]').length > 0});
+  }
   const play = document.querySelector('.cinejoy-btn-play');
   if (play && getComputedStyle(stage).display === 'none') play.click();
   const chips = Array.from(document.querySelectorAll('#playerServerGrid .server-chip[data-server-index]'));

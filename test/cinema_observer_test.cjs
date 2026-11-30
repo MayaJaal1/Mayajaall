@@ -45,8 +45,8 @@ test('short ads and known ad containers are excluded', () => {
   }
 });
 
-test('direct MP4 and WebM sources retain their native format', () => {
-  for (const format of ['mp4', 'webm']) {
+test('direct MP4, WebM and MKV sources retain their native format', () => {
+  for (const format of ['mp4', 'webm', 'mkv']) {
     const f = frame({currentSrc: 'https://media.example.com/video.' + format});
     f.tick();
     assert.equal(f.messages[0].format, format);

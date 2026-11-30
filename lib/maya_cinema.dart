@@ -39,8 +39,21 @@ class _MayaCinemaPreparationState extends State<MayaCinemaPreparation>
   Future<void> _load() async {
     final generation = ++_generation;
     try {
-      final detail = await MayaCatalogRepository.shared.detail(widget.source);
+      final detail = await MayaCatalogRepository.shared.detail(widget.source,
+        renderPlayback: MayaCatalogProviders.forUri(widget.source) != null);
       if (!mounted || generation != _generation) return;
+      if (detail.downloads.isNotEmpty || detail.servers.any((s) => s.direct)) {
+        final media = await MayaCinemaLinkResolver.resolve([
+          ...detail.servers.where((s) => s.direct).map((s) => s.uri),
+          ...detail.downloads.take(4).map((s) => s.uri),
+        ], source: widget.source);
+        if (!mounted || generation != _generation) return;
+        if (media != null) { _finished = true; widget.onResolved(media); return; }
+      }
+      if (!detail.browserPlayback) {
+        _fail('A playable video is not available for this title right now.');
+        return;
+      }
       final preferred = detail.servers.where(
         (s) => s.name.toLowerCase() == 'vidrift',
       );
@@ -191,14 +204,18 @@ class _MayaCinemaPreparationState extends State<MayaCinemaPreparation>
               viewType: 'mayajaal/cinema_source',
               creationParamsCodec: const StandardMessageCodec(),
               creationParams: {
-                'source': widget.source.toString(),
-                'prepareScript': mayaCinemaPlayerScript(
-                  widget.source,
+            'source': MayaCatalogProviders.playbackPage(widget.source).toString(),
+            'prepareScript': mayaCinemaPlayerScript(
+              MayaCatalogProviders.playbackPage(widget.source),
                   _servers.isEmpty ? null : _servers[_server].index,
                 ),
                 'observerScript': mayaCinemaObserverScript,
-                'serverOrigins':
-                    _servers.map((s) => s.uri.origin).toSet().toList(),
+                'serverOrigins': {
+                  ..._servers.map((s) => s.uri.origin),
+                  if (widget.source.host == 'nightflix.st') ...{
+                    'https://vidcore.net', 'https://player-4aq.pages.dev', 'https://vidzen.fun', 'https://ythd.org',
+                  },
+                }.toList(),
               },
               onPlatformViewCreated: _onView,
             ),
