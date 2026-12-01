@@ -190,6 +190,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     try { await _buffered; } catch (_) { _controller?.dispose(forceDispose:true);_controller=null; }
     if (_disposed || _claimed) return null;
     _claimed = true;
+    if(identical(_sessions[source.toString()],this))_sessions.remove(source.toString());
     final controller = _controller;_controller=null;
     return controller;
   }

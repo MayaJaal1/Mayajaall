@@ -74,4 +74,33 @@ void main() {
     expect(MayaCinemaEpisodes.start(source,detail),source);
     expect(detail.episodes.single.title,'Four');
   });
+  test('CinemaLux series use their published series route and retain category pagination',(){
+    final provider=MayaCatalogProviders.all.firstWhere((p)=>p.host=='cinemalux.motorcycles');
+    final listing=provider.pageUri(MayaCatalogKind.series,'',2);
+    expect(listing.path,'/genre/series/page/2/');
+    final page=MayaCatalogProviders.parsePage('<article class="item tvshows"><img src="https://image.tmdb.org/cafe.jpg">'
+      '<div class="data"><h3><a href="/series/the-law-cafe-2022/">The Law Cafe 2022</a></h3></div></article>',listing,kind:MayaCatalogKind.series);
+    expect(page.items.single.uri.path,'/series/the-law-cafe-2022/');
+    expect(page.items.single.kind,MayaCatalogKind.series);
+  });
+  test('language enrichment retains the search words and saves the verified language',() async {
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((r) async=>cinemaResponse(
+      r.url.path=='/catalog'?cinemaListing([cinemaCard('right','Right Film'),cinemaCard('other','Other Film')]):
+      '<h1 class="cinejoy-detail-title">Film</h1><span class="cinejoy-badge-audio">Hindi</span>',200)));
+    final result=await repo.watchPage(query:'Right',language:'hi').last;
+    expect(result.items.map((t)=>t.title),['Right Film']);
+    expect(result.items.single.languages,['hi']);
+  });
+  test('season changes retain the actual three-part Nightflix watch route',(){
+    expect(MayaCatalogSource.seasonUri(Uri.parse('https://nightflix.st/watch/tv/1399?season=1&episode=10'),2).toString(),
+      'https://nightflix.st/watch/tv/1399?season=2');
+  });
+  test('episodes with the same number in different seasons retain distinct media choices',(){
+    final page=MayaCatalogProviders.parseDetail('<h1 class="entry-title">Series</h1><div class="entry clearfix">'
+      '<a href="https://files.example.com/s1e1.mkv">S01E01 720p</a>'
+      '<a href="https://files.example.com/s2e1.mkv">S02E01 720p</a></div>',
+      Uri.parse('https://9xflix.review/m/example/?season=2&episode=1'));
+    expect(MayaCinemaEpisodes.ordered(page.episodes).length,2);
+    expect(page.selectedSeason,2);expect(page.downloads.single.uri.path,'/s2e1.mkv');
+  });
 }

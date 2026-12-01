@@ -25,7 +25,11 @@ class MayaCinemaEpisodes {
   Future<MayaCatalogEpisode?> next(Uri source) async {
     final detail=await repository.detail(source);
     final rows=ordered(detail.episodes);
-    final index=rows.indexWhere((e)=>identity(e.uri)==identity(source));
+    var index=rows.indexWhere((e)=>identity(e.uri)==identity(source));
+    if(index<0 && source.queryParameters.containsKey('episode') && !source.queryParameters.containsKey('season')) {
+      final number=int.tryParse(source.queryParameters['episode']!);
+      index=rows.indexWhere((e)=>e.number==number && e.season==detail.selectedSeason);
+    }
     if(index>=0 && index+1<rows.length)return rows[index+1];
     if(index<0 && !isEpisode(source) && rows.isNotEmpty)return rows.first;
     final current=index>=0?rows[index].season:detail.selectedSeason;

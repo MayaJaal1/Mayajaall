@@ -115,7 +115,10 @@ extension _MayaFastCatalog on MayaCatalogRepository {
       final all=MayaCatalogPage(items:merge(),page:page,nextPage:received.values.any((p)=>p.nextPage!=null)?page+1:null);
       try {
         final enriched=await _languagePage(all,language).timeout(const Duration(seconds:10));
-        _pages[key]=(now(),enriched);_feedEvents.add(_MayaFeedEvent(key,page:enriched));
+        _rememberFeed(enriched.items);
+        final filtered=MayaCatalogPage(items:enriched.items.where((t)=>_matches(t,kind,query,language)).toList(),
+          page:enriched.page,nextPage:enriched.nextPage,total:enriched.total);
+        _pages[key]=(now(),filtered);_feedEvents.add(_MayaFeedEvent(key,page:filtered));
       }catch(_){}
     }
     _feedEvents.add(_MayaFeedEvent(key,done:true));

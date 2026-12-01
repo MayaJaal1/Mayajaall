@@ -13904,6 +13904,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     Uri uri,
     Map<String, String> headers,
   ) async {
+    if(headers.containsKey(MayaCinemaSession.mediaHeader)) {
+      if(mounted && attempt==_playbackAttempt && _hasError)setState(()=>_streamError=
+        languageNotifier.value=='Hindi'?'वीडियो का कनेक्शन रुक गया। फिर कोशिश करें या उपलब्ध फ़ाइल डाउनलोड करें।':
+        'The video connection stopped. Retry or download an available file.');
+      return;
+    }
     final client = http.Client();
     String message;
     var status = 0;
@@ -17862,7 +17868,7 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
   Future<MayaResolvedMedia> _load() async {
     if (_isSocialLink(widget.source.toString())) {
       final media=await MayaResolvedMedia.load(widget.source);
-      if(mounted && media.stream!=null)_warmPlayback=MayaCinemaSession.warm(widget.source,MayaCinemaMedia(
+      if(mounted && !widget.showDownloads && media.stream!=null)_warmPlayback=MayaCinemaSession.warm(widget.source,MayaCinemaMedia(
         url:media.stream!,format:media.stream!.path.endsWith('.m3u8')?'hls':'mp4',duration:media.sourceDuration));
       return media;
     }

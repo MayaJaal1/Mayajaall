@@ -47,7 +47,8 @@ class MayaCatalogProvider {
       ? origin.replace(path: '/m/search.html', queryParameters: {'q': query, if (page > 1) 'page': '$page'})
       : origin.replace(path: kind == MayaCatalogKind.series ? '/m/web-series/' : page > 1 ? '/m/page/$page/' : home);
     if (host == 'cinemalux.motorcycles') return origin.replace(
-      path: page > 1 ? '/page/$page/' : query.isNotEmpty ? '/' : kind == MayaCatalogKind.movies ? '/genre/movies/' : kind == MayaCatalogKind.series ? '/genre/series/' : home,
+      path: query.isNotEmpty ? '/' : kind == MayaCatalogKind.movies ? '/genre/movies/${page>1?'page/$page/':''}' :
+        kind == MayaCatalogKind.series ? '/genre/series/${page>1?'page/$page/':''}' : page>1?'/page/$page/':home,
       queryParameters: query.isNotEmpty ? {'s': query} : null);
     if (host == 'nightflix.st') return origin.replace(
       path: query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/tv' : home,
@@ -84,7 +85,7 @@ class MayaCatalogProviders {
         return (p.length == 2 && const {'movie', 'tv'}.contains(p[0]) && int.tryParse(p[1]) != null) ||
           (p.length == 3 && p[0] == 'watch' && const {'movie', 'tv'}.contains(p[1]) && int.tryParse(p[2]) != null);
       case 'cinemalux.motorcycles':
-        return p.length == 2 && const {'movies', 'tvshows', 'episodes'}.contains(p[0]);
+        return p.length == 2 && const {'movies', 'series', 'tvshows', 'episodes'}.contains(p[0]);
       default:
         return const {'movie', 'movies', 'series', 'tv', 'watch', 'show', 'shows'}.contains(p[0]) && p.length <= 5;
     }
@@ -177,6 +178,7 @@ class MayaCatalogProviders {
       addServer(publicMediaUri(node.attributes['src'] ?? node.attributes['data-embed'], uri));
     }
     final selectedEpisode = int.tryParse(uri.queryParameters['episode'] ?? '');
+    final requestedSeason = int.tryParse(uri.queryParameters['season'] ?? '');
     for (final anchor in doc.querySelectorAll(r'.entry-content a[href],.entry.clearfix a[href],.custom-links a[href],.wp-content a[href],a.download-button[href],a[href$=".mp4"],a[href$=".mkv"]')) {
       final label = _clean(anchor.text);
       final target = publicMediaUri(anchor.attributes['href'], uri);
@@ -184,9 +186,10 @@ class MayaCatalogProviders {
       final ep = RegExp(r'S(\d{1,2})E(\d{1,3})', caseSensitive: false).firstMatch(label);
       if (ep != null && uri.host == '9xflix.review') {
         final season = int.parse(ep[1]!), number = int.parse(ep[2]!);
-        episodes.add(MayaCatalogEpisode(uri: uri.replace(queryParameters: {'episode': '$number'}), season: season, number: number,
+        episodes.add(MayaCatalogEpisode(uri: uri.replace(queryParameters: {'season':'$season','episode': '$number'}), season: season, number: number,
           title: label, poster: meta('og:image')));
         if (selectedEpisode != null && selectedEpisode != number) continue;
+        if (requestedSeason != null && requestedSeason != season) continue;
       }
       if (RegExp(r'480p|720p|1080p|2160p|\bdownload\b|S\d+E\d+', caseSensitive: false).hasMatch(label) || direct(target)) {
         addDownload(label.isEmpty ? 'Video ${downloads.length + 1}' : label, target);
@@ -249,7 +252,7 @@ class MayaCatalogProviders {
       language: languages.map((code) => MayaContentLanguage.names[code]).join(' · '),
       quality: _clean(doc.querySelector('.quality-value,.featu')?.text),
       episodes: episodes.where((e)=>e.season==selectedSeason || uri.host=='9xflix.review').toList(), seasons: seasons,
-      selectedSeason:uri.host=='9xflix.review' && seasons.isNotEmpty?seasons.last:selectedSeason,
+      selectedSeason:uri.host=='9xflix.review' && requestedSeason==null && seasons.isNotEmpty?seasons.last:selectedSeason,
       servers: servers, downloads: downloads,
       browserPlayback: uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
   }
@@ -326,7 +329,10 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     }));
     final verified = Map.fromEntries(checked);
     for (final item in page.items) {
-      if (item.languages.contains(code) || verified[item.uri.toString()]?.contains(code) == true) found.add(item);
+      if(item.languages.contains(code)){found.add(item);continue;}
+      final languages=verified[item.uri.toString()];
+      if(languages?.contains(code)==true)found.add(MayaCatalogTitle(uri:item.uri,title:item.title,poster:item.poster,
+        year:item.year,rating:item.rating,kind:item.kind,languages:languages!));
     }
     return MayaCatalogPage(items: found, page: page.page, nextPage: page.nextPage, total: null, stale: page.stale);
   }
