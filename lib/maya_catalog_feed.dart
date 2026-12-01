@@ -43,7 +43,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     if(previous!=null)for(final row in previous.entries)_localTitles.putIfAbsent(row.key,()=>row.value);
     // Retain newly indexed pages even when the local metadata cache is full.
     // The cache is not an authoritative count of the remote catalog.
-    const maxCachedTitles = 20000;
+    const maxCachedTitles = 100000;
     if (_localTitles.length > maxCachedTitles) {
       final incoming = items.map((t) => t.uri.toString()).toSet();
       final older = _localTitles.keys.where((key) => !incoming.contains(key)).toList().reversed;
@@ -55,7 +55,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     }
     if(!persist)return;
     _saveFeed?.cancel();
-    _saveFeed=Timer(const Duration(milliseconds:300),() async {
+    _saveFeed=Timer(const Duration(seconds:2),() async {
       try { await (await SharedPreferences.getInstance()).setString('maya_catalog_index_v3',jsonEncode(_localTitles.values.map((t)=>t.toJson()).toList())); } catch (_) {}
     });
   }
