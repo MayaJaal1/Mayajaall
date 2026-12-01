@@ -7,14 +7,20 @@ class MayaCinemaHomeShelf extends StatefulWidget {
 }
 class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCinemaLocaleState<MayaCinemaHomeShelf> {
   StreamSubscription<MayaCatalogPage>? _feed;
+  StreamSubscription<MayaCatalogPage>? _updates;
   List<MayaCatalogTitle> _items=[];
+  void _apply(MayaCatalogPage page) {
+    if(mounted && page.items.isNotEmpty) setState(()=>_items=page.items.take(16).toList());
+  }
   @override void initState() {
     super.initState();
-    _feed=MayaCatalogRepository.shared.watchPage().listen((page) {
-      if(mounted)setState(()=>_items=page.items.take(16).toList());
-    },onError:(Object _){});
+    final repo=MayaCatalogRepository.shared;
+    // The home orbit already refreshes the shared feed every two minutes
+    // while active. Keep the arrivals shelf in sync without another poller.
+    _updates=repo.updates.stream.listen(_apply);
+    _feed=repo.watchPage().listen(_apply,onError:(Object _){});
   }
-  @override void dispose() {_feed?.cancel();super.dispose();}
+  @override void dispose() {_updates?.cancel();_feed?.cancel();super.dispose();}
   @override Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     if(_items.isNotEmpty) ...[
       Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
