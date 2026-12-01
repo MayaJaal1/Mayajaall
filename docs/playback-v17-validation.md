@@ -9,6 +9,8 @@ Implemented for review:
 - Exact-title/year matching for episode enrichment; an advertised TMDb identifier must match before substituting a player catalog record. Never invent episode URLs absent from published metadata.
 - Read 7reels public rendered title/season/episode controls. Direct source support is not proof of complete playback compatibility.
 - Recover missing cinema history posters from source metadata.
+- After provider failure, try a matching published movie/episode only when content type and year/ID agree; retain selected season and reject known incompatible audio.
+- Share continuation and language preference across verified provider fallbacks without mixing users.
 
 Observed in normal public browser interactions:
 
@@ -23,4 +25,4 @@ Observed in normal public browser interactions:
 | Ghostflix | Explicit Cloudflare access-denied page in browser. | Access block prevents verification; no bypass attempted. |
 | Instagram sample | Earlier independent source inspection found an H264/AAC variant. | Updated Android viewport/audio behavior is unverified on device. |
 
-Six checks-only CI runs succeeded (latest: 77 Flutter tests and 13 observer tests). These tests and analyzer results are not end-to-end source playback or audible-audio proof. No new APK is delivered.
+Latest checks-only CI succeeded: 84 Flutter tests and 13 observer tests (run 46667790748). These tests and analyzer results are not end-to-end source playback or audible-audio proof. No new APK is delivered.
