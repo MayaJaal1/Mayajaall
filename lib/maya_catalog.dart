@@ -551,6 +551,9 @@ Map<String, dynamic> _cinemaRecord(MayaCatalogTitle item, {Uri? source, String? 
   };
 }
 
+String _mayaCinemaProgressKey(Uri source) =>
+    'maya_cinema_position_v1_${MayaJaalAccount.cachedUid ?? 'guest'}_${MayaCinemaEpisodes.identity(source)}';
+
 class MayaCatalogDetailScreen extends StatefulWidget {
   final Uri source;
   final MayaCatalogTitle? initialTitle;
@@ -569,8 +572,17 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   int _generation = 0;
   late int _season = int.tryParse(widget.source.queryParameters['season'] ?? '') ??
       (widget.source.pathSegments.length == 6
-          ? int.parse(widget.source.pathSegments[3]) : 1);
+          ? (int.tryParse(widget.source.pathSegments[3]) ?? 1) : 1);
   String _error = '';
+  String _audioLanguage = '';
+  bool _audioChanged = false;
+  final Map<String, int> _episodePositions = {};
+  MayaCatalogEpisode? _resumeEpisode;
+  bool _movieResume = false;
+  Set<String> get _availableAudio => {
+    ..._title.languages.map(MayaContentLanguage.code).where((code) => code.isNotEmpty),
+    ...MayaContentLanguage.detect(_detail?.language ?? ''),
+  };
   MayaCatalogTitle get _title => _detail?.title ?? widget.initialTitle ??
       MayaCatalogTitle(uri: widget.source, title: 'Cinema');
   @override
@@ -578,6 +590,38 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     super.initState();
     _load();
     _readSaved();
+    unawaited(_readAudioLanguage());
+    unawaited(_readProgress());
+  }
+  Future<void> _readAudioLanguage() async {
+    final prefs = await SharedPreferences.getInstance();
+    final selected = MayaContentLanguage.code(prefs.getString('maya_preferred_audio') ?? '');
+    if (mounted && !_audioChanged) setState(() => _audioLanguage = selected);
+  }
+  Future<void> _readProgress() async {
+    final generation = _generation;
+    final prefs = await SharedPreferences.getInstance();
+    final positions = <String, int>{};
+    MayaCatalogEpisode? resume;
+    var latest = 0;
+    for (final episode in _detail?.episodes ?? <MayaCatalogEpisode>[]) {
+      final key = _mayaCinemaProgressKey(episode.uri);
+      final pos = prefs.getInt(key) ?? 0;
+      positions[episode.uri.toString()] = pos;
+      final updated = prefs.getInt(key + '_updated') ?? 0;
+      if (pos > 0 && updated >= latest) { latest = updated; resume = episode; }
+    }
+    if (!mounted || generation != _generation) return;
+    setState(() {
+      _episodePositions..clear()..addAll(positions);
+      _resumeEpisode = resume;
+      _movieResume = (prefs.getInt(_mayaCinemaProgressKey(widget.source)) ?? 0) > 0;
+    });
+  }
+  String _resumeLabel(int ms) {
+    final d = Duration(milliseconds: ms);
+    final minutes = d.inMinutes;
+    return '$minutes:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
   }
   Future<void> _readSaved() async {
     final uid = MayaJaalAccount.cachedUid ?? 'guest';
@@ -588,13 +632,21 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   }
   Future<void> _load({bool force = false, bool changingSeason = false}) async {
     final generation = ++_generation;
-    setState(() { _loading = true; _error = ''; });
+    setState(() {
+      _loading = true;
+      _error = '';
+      if (changingSeason) {
+        _resumeEpisode = null;
+        _episodePositions.clear();
+      }
+    });
     try {
-      final uri = changingSeason && widget.source.pathSegments.first == 'series'
+      final uri = changingSeason && _title.kind == MayaCatalogKind.series
           ? MayaCatalogSource.seasonUri(widget.source, _season) : widget.source;
       final detail = await _repo.detail(uri, force: force);
       if (!mounted || generation != _generation) return;
       setState(() { _detail = detail; _season = detail.selectedSeason; });
+      unawaited(_readProgress());
     } catch (e) {
       if (mounted && generation == _generation) setState(() =>
         _error = e is MayaCatalogException ? e.message : 'Could not load this title. Please retry.');
@@ -625,21 +677,30 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     }
   }
   Future<void> _play([MayaCatalogEpisode? episode]) async {
-    if (_opening) return;
+    if (_opening || _loading) return;
     setState(() => _opening = true);
     final detail = _detail;
-    final target = episode?.uri ?? MayaCinemaEpisodes.start(widget.source,detail);
-    final name = episode == null ? _title.title :
-        _title.title + ' · S' + episode.season.toString() +
-        ' E' + episode.number.toString() + ' · ' + episode.title;
+    final selected = episode ?? _resumeEpisode;
+    final target = selected?.uri ?? MayaCinemaEpisodes.start(
+      _title.kind == MayaCatalogKind.series && _season != 1 && !MayaCinemaEpisodes.isEpisode(widget.source)
+          ? MayaCatalogSource.seasonUri(widget.source, _season) : widget.source, detail);
+    final name = selected == null ? _title.title :
+        _title.title + ' · S' + selected.season.toString() +
+        ' E' + selected.number.toString() + ' · ' + selected.title;
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final selectedLanguage = _availableAudio.isEmpty || _availableAudio.contains(_audioLanguage) ? _audioLanguage : '';
+      await prefs.setString('maya_preferred_audio', selectedLanguage);
       if (!mounted) return;
       await Navigator.of(context).push<void>(MaterialPageRoute(
         builder: (_) => StreamPreviewScreen(
           targetUrl: target.toString(), initialTitle: name, initialThumbnail: _title.poster,
         ),
       ));
-      if (mounted) unawaited(MayaAds.afterVideo(context));
+      if (mounted) {
+        unawaited(_readProgress());
+        unawaited(MayaAds.afterVideo(context));
+      }
     } finally {
       if (mounted) setState(() => _opening = false);
     }
@@ -655,7 +716,8 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     return Scaffold(
       backgroundColor: AppThemes.kBg,
       appBar: AppBar(
-        title: Text(title.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(title.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, letterSpacing: -.3)),
         actions: [
           IconButton(
             tooltip: 'Share title',
@@ -670,11 +732,14 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Row(children: [
             Expanded(child: FilledButton.icon(
-              onPressed: _opening ? null : () => _play(),
+              onPressed: _opening || _loading ? null : () => _play(),
+              style: FilledButton.styleFrom(minimumSize: const Size(0, 54),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
               icon: _opening ? const SizedBox(width: 18, height: 18,
                 child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.play_arrow_rounded),
-              label: Text(_opening ? 'Opening…' : cinemaText('play')),
+              label: Text(_opening ? 'Opening…' : (_resumeEpisode != null || _movieResume) ? 'Continue watching' : cinemaText('play')),
             )),
             const SizedBox(width: 10),
             IconButton.filledTonal(
@@ -727,6 +792,35 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
             if (_error.isNotEmpty) _CinemaMessage(
               message: _error, onRetry: () => _load(force: true, changingSeason: true)),
             if (data != null) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                  decoration: BoxDecoration(color: AppThemes.kCardBg,
+                    border: Border.all(color: AppThemes.kBorder),
+                    borderRadius: BorderRadius.circular(14)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(cinemaText('audio'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                    DropdownButtonHideUnderline(child: DropdownButton<String>(
+                      isExpanded: true, dropdownColor: AppThemes.kCardBg,
+                      value: _availableAudio.contains(_audioLanguage) || (_availableAudio.isEmpty && MayaContentLanguage.names.containsKey(_audioLanguage)) ? _audioLanguage : '',
+                      items: [
+                        DropdownMenuItem(value: '', child: Text(cinemaText('original'))),
+                        for (final code in (_availableAudio.isEmpty ? MayaContentLanguage.names.keys : _availableAudio))
+                          DropdownMenuItem(value: code, child: Text(MayaContentLanguage.names[code] ?? code)),
+                      ],
+                      onChanged: _opening ? null : (value) {
+                        if (value != null) setState(() {
+                          _audioChanged = true;
+                          _audioLanguage = value;
+                        });
+                      },
+                    )),
+                    const Text('Audio selection is applied when the chosen track is available.',
+                      style: TextStyle(fontSize: 11, color: Colors.white54)),
+                  ]),
+                ),
+              ),
               if (data.genres.isNotEmpty) Padding(
                 padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
                 child: Text(data.genres, style: TextStyle(color: _cinemaAccent(context), fontSize: 12)),
@@ -736,7 +830,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
                 child: Text(data.overview, style: const TextStyle(
                   color: Colors.white70, fontSize: 14, height: 1.6)),
               ),
-              if (title.kind == MayaCatalogKind.series) ...[
+              if (title.kind == MayaCatalogKind.series || data.episodes.isNotEmpty) ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
                   child: Row(children: [
@@ -757,10 +851,9 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
                     ),
                   ]),
                 ),
-                if (data.episodes.isEmpty) const Padding(
-                  padding: EdgeInsets.all(20),
-                  child: Text('Episodes are not listed for this season yet.',
-                    style: TextStyle(color: Colors.white54)),
+                if (data.episodes.isEmpty && !_loading) _CinemaMessage(
+                  message: 'No episode information was returned. Refresh to try again.',
+                  onRetry: () => _load(force: true, changingSeason: true),
                 ),
                 ...MayaCinemaEpisodes.ordered(data.episodes).map((episode) => ListTile(
                   enabled: !_opening && !_loading,
@@ -772,8 +865,9 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
                   title: Text(episode.number.toString() + '. ' + episode.title,
                     maxLines: 2, overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                  subtitle: Text(episode.runtime.isEmpty
-                      ? 'Season ' + episode.season.toString() : episode.runtime,
+                  subtitle: Text((_episodePositions[episode.uri.toString()] ?? 0) > 0
+                      ? 'Resume at ' + _resumeLabel(_episodePositions[episode.uri.toString()]!)
+                      : episode.runtime.isEmpty ? 'Season ' + episode.season.toString() : episode.runtime,
                     style: const TextStyle(fontSize: 11, color: Colors.white38)),
                   trailing: Icon(Icons.play_circle_rounded, color: _cinemaAccent(context)),
                   onTap: () => _play(episode),
