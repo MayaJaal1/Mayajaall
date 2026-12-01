@@ -735,7 +735,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
         actions: [
           IconButton(
             tooltip: 'Share title',
-            onPressed: () => Share.share(title.title + '\n' + widget.source.toString()),
+            onPressed: () => _mayaCatalogShareSheet(context, widget.source, title.title),
             icon: const Icon(Icons.share_outlined),
           ),
         ],
@@ -1020,7 +1020,8 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
           leading: SizedBox(width: 128, height: 72, child: _CinemaImage(url: 'https://i.ytimg.com/vi/${video.$3}/hqdefault.jpg')),
           title: Text(video.$1),
           subtitle: Text(video.$2),
-          trailing: const Icon(Icons.play_circle_outline),
+          trailing: IconButton(tooltip: 'Share title', icon: const Icon(Icons.share_outlined),
+            onPressed: () => _mayaCatalogShareSheet(context, Uri.https('www.youtube.com', '/watch', {'v': video.$3}), video.$1)),
           onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => _MayaOfficialYouTubeScreen(title: video.$1, id: video.$3))),
         )),
 
@@ -1037,6 +1038,59 @@ Future<void> _mayaOpenOfficialCatalog(BuildContext context, Uri uri) async {
     return;
   }
   if (context.mounted) await _mayaOpenOfficialLink(context, uri);
+}
+
+
+Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title) async {
+  final action = await showModalBottomSheet<String>(
+    context: context,
+    builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      const ListTile(title: Text('Share title'), subtitle: Text('Referral links are unique. Earnings are not enabled yet.')),
+      ListTile(leading: const Icon(Icons.copy), title: const Text('Copy MayaJaal referral link'),
+        onTap: () => Navigator.pop(sheet, 'copy')),
+      ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal referral link'),
+        onTap: () => Navigator.pop(sheet, 'share')),
+      ListTile(leading: const Icon(Icons.link), title: const Text('Share original link (no earnings)'),
+        onTap: () => Navigator.pop(sheet, 'original')),
+    ])),
+  );
+  if (action == null || !context.mounted) return;
+  if (action == 'original') {
+    await Share.share('$title\n$source');
+    return;
+  }
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw Exception('Login required');
+    final token = await user.getIdToken();
+    if (token == null || token.isEmpty) throw Exception('Login required');
+    final response = await http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
+      headers: {'Authorization':'Bearer $token','Content-Type':'application/json'},
+      body: jsonEncode({'source':source.toString()})).timeout(const Duration(seconds: 15));
+    final data = jsonDecode(response.body);
+    if (response.statusCode != 200 || data is! Map || data['success'] != true) {
+      if (response.statusCode == 403) throw Exception('This title is not approved for referral sharing.');
+      throw Exception('Referral service is not available.');
+    }
+    final link = Uri.tryParse(data['url'].toString());
+    if (link == null || link.scheme != 'https' || link.host != 'www.mayajaal.online' ||
+        !RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(link.path)) {
+      throw Exception('Invalid referral link');
+    }
+    if (!context.mounted) return;
+    if (action == 'copy') {
+      await Clipboard.setData(ClipboardData(text:link.toString()));
+      if (context.mounted) messenger.showSnackBar(const SnackBar(content:Text('Referral link copied. Earnings are not enabled.')));
+    } else {
+      await Share.share('$title\n$link');
+    }
+  } catch (error) {
+    if (context.mounted) messenger.showSnackBar(SnackBar(content: Text(
+      error.toString().replaceFirst('Exception: ', '').startsWith('This title')
+        ? 'This title is not approved for referral sharing.'
+        : 'Could not create a MayaJaal referral link. Check your login and try again.')));
+  }
 }
 
 Future<void> _mayaOpenOfficialLink(BuildContext context, Uri uri) async {
