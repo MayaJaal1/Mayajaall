@@ -27,10 +27,10 @@ class _MayaSnakePlayButtonState extends State<MayaSnakePlayButton> with SingleTi
 /// silently for five seconds; ownership transfers intact to the full player.
 class MayaCinemaLoopPreview extends StatefulWidget {
   final Uri source;
-  final String title,poster;
+  final String title,poster,audioLanguage;
   final bool autoStart;
   final BoxFit fit;
-  const MayaCinemaLoopPreview({super.key,required this.source,required this.title,this.poster='',this.autoStart=false,this.fit=BoxFit.cover});
+  const MayaCinemaLoopPreview({super.key,required this.source,required this.title,this.poster='',this.audioLanguage='',this.autoStart=false,this.fit=BoxFit.cover});
   @override State<MayaCinemaLoopPreview> createState()=>_MayaCinemaLoopPreviewState();
 }
 class _MayaCinemaLoopPreviewState extends State<MayaCinemaLoopPreview> with WidgetsBindingObserver {
@@ -71,7 +71,7 @@ class _MayaCinemaLoopPreviewState extends State<MayaCinemaLoopPreview> with Widg
     if(_active!=this){_active?._engaged=false;_active?._stop();}_active=this;
     for(final other in _VideoLoopThumbnailState._active.toList()){other._stop();if(other.mounted)other.setState((){});}
     try{
-      final session=MayaCinemaSession.prepare(widget.source);_session=session;
+      final session=MayaCinemaSession.prepare(widget.source,audioLanguage:widget.audioLanguage);_session=session;
       await session.media;
       if(!mounted||generation!=_generation||!_visible)return;
       final controller=session.previewController;
@@ -82,13 +82,14 @@ class _MayaCinemaLoopPreviewState extends State<MayaCinemaLoopPreview> with Widg
       await controller.setVolume(0);if(!_owns)return;await controller.seekTo(Duration.zero);if(!_owns)return;
       controller.videoPlayerController?.addListener(_onFrame);
       if(_owns&&_visible)await controller.play();
-      if(mounted&&generation==_generation)setState(()=>_ready=true);
+      if(mounted&&generation==_generation)_onFrame();
     }catch(_){if(mounted&&generation==_generation)setState(()=>_failed=true);}
     finally{if(generation==_generation)_starting=false;}
   }
   void _onFrame(){
     if(!_owns||_rewinding||!_visible)return;
     final position=_controller?.videoPlayerController?.value.position??Duration.zero;
+    if(!_ready&&position>=const Duration(milliseconds:250)&&mounted)setState(()=>_ready=true);
     if(position>=const Duration(seconds:5)){
       _rewinding=true;final controller=_controller!;
       unawaited(controller.seekTo(Duration.zero).then((_) async{if(_owns&&_visible)await controller.play();}).catchError((Object _){}).whenComplete(()=>_rewinding=false));

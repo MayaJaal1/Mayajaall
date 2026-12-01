@@ -87,6 +87,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
           if(i<rows.length && seen.add(rows[i].uri.toString()))result.add(rows[i]);
         }
       }
+      if(page==1)for(final cached in _localTitles.values)if(seen.add(cached.uri.toString()))result.add(cached);
       for(final title in result)_firstSeen.putIfAbsent(title.uri.toString(),()=>now().millisecondsSinceEpoch);
       final positions={for(var i=0;i<result.length;i++)result[i].uri.toString():i};
       result.sort((a,b){final newer=(_firstSeen[b.uri.toString()]??0).compareTo(_firstSeen[a.uri.toString()]??0);return newer==0?positions[a.uri.toString()]!.compareTo(positions[b.uri.toString()]!):newer;});

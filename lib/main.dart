@@ -6115,6 +6115,7 @@ class _HomeScreenState extends State<HomeScreen>
   }
   Future<void> _saveHome() async {
     final offset=_homeScroll.hasClients?_homeScroll.offset:null,draft=_linkController.text;
+    if(_restoringHome&&draft.isEmpty)return;
     final prefs=await SharedPreferences.getInstance();
     if(offset!=null&&!_restoringHome)await prefs.setDouble('maya_home_scroll_v1_$_homeOwner',offset);
     await prefs.setString('maya_home_draft_v1_$_homeOwner',draft);
@@ -8570,7 +8571,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                           fit: StackFit.expand,
                           alignment: Alignment.center,
                           children: [
-                            _isCinema?MayaCinemaLoopPreview(source:Uri.parse(widget.targetUrl),title:_videoTitle,poster:_thumbnailUrl,autoStart:true):buildMediaThumbnail(
+                            _isCinema?MayaCinemaLoopPreview(source:Uri.parse(widget.targetUrl),title:_videoTitle,poster:_thumbnailUrl,audioLanguage:widget.preferredAudio??'',autoStart:true):buildMediaThumbnail(
                                 _thumbnailUrl.isNotEmpty ? _thumbnailUrl : null,
                                 _videoTitle,
                                 _streamUrl,
