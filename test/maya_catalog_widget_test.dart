@@ -4,7 +4,7 @@ import 'package:http/testing.dart';
 import 'package:mayajaal/main.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'maya_catalog_test.dart' show cinemaListing, cinemaCard, cinemaResponse;
+import 'maya_catalog_test.dart' show cinemaListing, cinemaCard, cinemaResponse, cinemaSeries;
 
 Future<void> waitForCatalog(WidgetTester tester, Finder finder) async {
   for (var frame = 0; frame < 40; frame++) {
@@ -80,4 +80,26 @@ void main() {
     expect(find.text('Recovered movie'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('title page lists real episodes and remembers audio before playback', (tester) async {
+    final uri=Uri.parse('https://m1.multimovies.courses/series/example');
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((_) async=>cinemaResponse(
+      cinemaSeries.replaceFirst('<div id="playerServerGrid">','<span class="cinejoy-badge-audio">Hindi &amp; English</span><div id="playerServerGrid">'),200)));
+    await tester.pumpWidget(app(MayaCatalogDetailScreen(source:uri,repository:repo)));
+    await waitForCatalog(tester,find.byKey(const ValueKey('cinema_title_audio')));
+    expect(find.byKey(const ValueKey('cinema_title_play')),findsOneWidget);
+    final dropdown=find.byKey(const ValueKey('cinema_title_audio'));
+    await tester.ensureVisible(dropdown);await tester.pumpAndSettle();
+    await tester.tap(dropdown);await tester.pumpAndSettle();
+    await tester.tap(find.text('हिन्दी').last);await tester.pumpAndSettle();
+    await tester.runAsync(() async {await Future<void>.delayed(const Duration(milliseconds:30));});
+    expect((await SharedPreferences.getInstance()).getString('maya_preferred_audio'),'hi');
+    await tester.ensureVisible(find.text('Episode One'));await tester.pumpAndSettle();
+    expect(find.text('Episode One'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(app(MayaCatalogDetailScreen(source:uri,repository:repo)));
+    await waitForCatalog(tester,find.byKey(const ValueKey('cinema_title_audio')));
+    expect(tester.widget<DropdownButton<String>>(find.byKey(const ValueKey('cinema_title_audio'))).value,'hi');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
 }

@@ -647,6 +647,9 @@ class MayaPosterCache {
       if (_isSocialLink(source)) {
         final media = await MayaResolvedMedia.load(Uri.parse(source));
         await remember(source, media.thumbnail);
+      } else if (uri != null && MayaCatalogSource.isWatchUri(uri)) {
+        final detail=await MayaCatalogRepository.shared.detail(uri);
+        await remember(source,detail.title.poster);
       } else if (uri != null &&
           _isMayaJaalHost(uri.host) &&
           uri.pathSegments.length == 2 &&
@@ -8576,63 +8579,20 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   }
 
   Widget _buildRedSnakePlayButton() {
-    return AnimatedBuilder(
-      animation: Listenable.merge([_snakeCtrl, _pulseAnimation]),
-      builder:
-          (c, _) => Transform.scale(
-            scale: _pulseAnimation.value,
-            child: GestureDetector(
-              onTap: _launchNativePlayer,
-              child: Container(
-                width: double.infinity,
-                height: 58,
-                decoration: BoxDecoration(
-                  color: Colors.black,
-                  borderRadius: BorderRadius.circular(29),
-                  boxShadow: [
-                    BoxShadow(
-                      color: _mayaMint.withOpacity(0.4),
-                      blurRadius: 18,
-                    ),
-                  ],
-                ),
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    Positioned.fill(
-                      child: CustomPaint(
-                        painter: SnakeBorderPainter(
-                          progress: _snakeCtrl.value,
-                          color: _mayaMint,
-                        ),
-                      ),
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: const [
-                        Icon(
-                          Icons.play_arrow_rounded,
-                          color: _mayaMint,
-                          size: 30,
-                        ),
-                        SizedBox(width: 8),
-                        Text(
-                          'Play video',
-                          style: TextStyle(
-                            color: _mayaMint,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 2.0,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-    );
+    return Semantics(button:true,label:'Play video',child:Material(color:Colors.transparent,
+      child:InkWell(key:const ValueKey('preview_manual_play'),borderRadius:BorderRadius.circular(18),
+        onTap:_loadingPlayback?null:_launchNativePlayer,
+        child:Ink(height:60,padding:const EdgeInsets.symmetric(horizontal:20),
+          decoration:BoxDecoration(borderRadius:BorderRadius.circular(18),
+            gradient:const LinearGradient(colors:[Color(0xFF80F0B6),Color(0xFF38D992)]),
+            boxShadow:[BoxShadow(color:_mayaMint.withOpacity(.16),blurRadius:18,offset:const Offset(0,5))]),
+          child:Row(children:[
+            Container(width:34,height:34,decoration:const BoxDecoration(color:Color(0xFF082D1C),shape:BoxShape.circle),
+              child:_loadingPlayback?const Padding(padding:EdgeInsets.all(8),child:CircularProgressIndicator(strokeWidth:2,color:Colors.white)):const Icon(Icons.play_arrow_rounded,color:Colors.white,size:26)),
+            const SizedBox(width:13),const Expanded(child:Text('Play video',style:TextStyle(color:Color(0xFF062B1B),fontSize:16,fontWeight:FontWeight.w800))),
+            const Icon(Icons.arrow_forward_rounded,color:Color(0xFF082D1C),size:22),
+          ])),
+      )));
   }
 
   @override

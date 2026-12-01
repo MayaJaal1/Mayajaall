@@ -33,7 +33,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   Uri get _root=>_resolvedRoot??widget.source;
   Future<void> _readProgress() async {
     final audio=await MayaWatchProgress.audio(_owner,_root);
-    final last=await MayaWatchProgress.last(_owner,_root);
+    var last=await MayaWatchProgress.last(_owner,_root);
     final sources=_detail?.episodes.map((e)=>e.uri).toList()??<Uri>[];
     final progress=await MayaWatchProgress.episodes(_owner,sources);
     // Preserve playback positions saved by earlier app versions.
@@ -42,7 +42,11 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       for(final source in sources){
         final identity=MayaWatchProgress.identity(source);
         final saved=prefs.getInt(_mayaCinemaProgressKey(source))??0;
-        if(!progress.containsKey(identity)&&saved>0)progress[identity]=MayaWatchPoint(source:source,position:Duration(milliseconds:saved));
+        if(!progress.containsKey(identity)&&saved>0){
+          final point=MayaWatchPoint(source:source,position:Duration(milliseconds:saved),updated:prefs.getInt('${_mayaCinemaProgressKey(source)}_updated')??0);
+          progress[identity]=point;
+          if(last==null||point.updated>last.updated)last=point;
+        }
       }
     }
     if(mounted)setState((){_audio=audio;_continue=last;_progress=progress;});
