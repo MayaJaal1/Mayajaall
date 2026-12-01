@@ -82,10 +82,10 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   }
   Future<void> _runFeed(String key,Uri uri,MayaCatalogKind kind,String query,int page,String language) async {
     final received=<int,MayaCatalogPage>{};
-    final sources=<Future<MayaCatalogPage> Function()>[
-      ()=>_get(uri).then((html)=>MayaCatalogParser.page(html,uri)),
-      if(additionalSources) ...MayaCatalogProviders.all.where((p)=>page==1 || !p.rendered)
-        .map((provider)=>()=>_providerPage(provider,kind,query,page)),
+    final sources=<(Future<MayaCatalogPage> Function(),Duration)>[
+      (()=>_get(uri).then((html)=>MayaCatalogParser.page(html,uri)),const Duration(seconds:11)),
+      if(additionalSources) ...MayaCatalogProviders.all.where((p)=>page==1 || !p.rendered || p.host=='7reels.cc')
+        .map((provider)=>(()=>_providerPage(provider,kind,query,page),Duration(seconds:MayaCatalogRepository.renderDocument!=null&&provider.host!='ghostflix.st'?35:11))),
     ];
     List<MayaCatalogTitle> merge() {
       final result=<MayaCatalogTitle>[];final seen=<String>{};
@@ -97,7 +97,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
         }
       }
       if(page==1)for(final cached in _localTitles.values)if(seen.add(cached.uri.toString()))result.add(cached);
-      for(final title in result)_firstSeen.putIfAbsent(title.uri.toString(),()=>now().millisecondsSinceEpoch);
+      for(final title in result)_firstSeen.putIfAbsent(title.uri.toString(),()=>page==1?now().millisecondsSinceEpoch:0);
       final positions={for(var i=0;i<result.length;i++)result[i].uri.toString():i};
       result.sort((a,b){final newer=(_firstSeen[b.uri.toString()]??0).compareTo(_firstSeen[a.uri.toString()]??0);return newer==0?positions[a.uri.toString()]!.compareTo(positions[b.uri.toString()]!):newer;});
       return result;
@@ -112,7 +112,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     }
     await Future.wait(List.generate(sources.length,(i) async {
       try {
-        received[i]=await sources[i]().timeout(const Duration(seconds:11));
+        received[i]=await sources[i].$1().timeout(sources[i].$2);
         final rows=merge();_rememberFeed(rows,latest:query.isEmpty && page==1);
         final snapshot=current(rows);
         if(snapshot.items.isNotEmpty){

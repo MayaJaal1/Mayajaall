@@ -3943,6 +3943,7 @@ class WatchHistory {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MayaCatalogRepository.renderDocument = MayaCatalogBrowser.load;
+  MayaCatalogRepository.renderCatalog = MayaCatalogBrowser.catalog;
 
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
