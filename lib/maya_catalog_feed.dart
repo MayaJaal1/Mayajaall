@@ -68,7 +68,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
       if(event.error!=null && !displayed)stream.addError(event.error!);
       if(event.done)unawaited(stream.close());
     });
-    _liveFeeds.putIfAbsent(key,()=>_runFeed(key,uri,kind,query,page,language).whenComplete(()=>_liveFeeds.remove(key)));
+    _liveFeeds.putIfAbsent(key,()=>_runFeed(key,uri,kind,query,page,language).whenComplete((){_liveFeeds.remove(key);}));
     try {yield* stream.stream;} finally {await subscription.cancel();if(!stream.isClosed)unawaited(stream.close());}
   }
   Future<void> _runFeed(String key,Uri uri,MayaCatalogKind kind,String query,int page,String language) async {
