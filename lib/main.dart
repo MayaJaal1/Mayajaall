@@ -13833,7 +13833,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _expiryRecoveryUsed = false;
       _preparationRetries = 0;
     }
-    final position = _position;
+    final position = _cinema && !_isInitialized && _pendingStartPosition > Duration.zero
+        ? _pendingStartPosition : _position;
     try {
       if (_cinema) {
         // Resolve a fresh stream within the same player.
@@ -14019,9 +14020,25 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       return;
     }
     if (_cinema) {
-      message = languageNotifier.value == 'Hindi'
-          ? 'वीडियो अभी नहीं चल पा रहा है। फिर कोशिश करें या दूसरा उपलब्ध वीडियो चुनें।'
-          : 'This video could not play right now. Retry or choose another available video.';
+      final hindi = languageNotifier.value == 'Hindi';
+      if (status == 401 || status == 403) {
+        message = hindi ? 'स्रोत ने वीडियो चलाने की अनुमति नहीं दी (HTTP $status)।'
+            : 'The source denied playback access (HTTP $status).';
+      } else if (status == 404 || status == 410) {
+        message = hindi ? 'वीडियो स्रोत अब उपलब्ध नहीं है (HTTP $status)।'
+            : 'The video source is no longer available (HTTP $status).';
+      } else if (status >= 500) {
+        message = hindi ? 'वीडियो सर्वर में समस्या है (HTTP $status)।'
+            : 'The video server is unavailable (HTTP $status).';
+      } else if (status == 200 || status == 206) {
+        message = hindi ? 'वीडियो प्रारूप या decoder की समस्या है। फिर कोशिश करें।'
+            : 'The player could not decode the response. Please retry.';
+      } else if (status != 0) {
+        message = 'Video source returned HTTP $status. Please retry.';
+      } else {
+        message = hindi ? 'वीडियो सर्वर से कनेक्शन नहीं हो पाया। फिर कोशिश करें।'
+            : 'Could not connect to the video server. Please retry.';
+      }
     }
     setState(() => _streamError = message);
   }
@@ -14058,7 +14075,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final session = _cinemaSession ??= MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl));
       setState(() => _cinemaPreparation = pending);
       try {
-        final media = await session.media;
+        final media = await session.media.timeout(const Duration(seconds: 120));
         if (!mounted || attempt != _playbackAttempt) return;
         realVideoUrl = media.url.toString();
         _qualityUrl = realVideoUrl;
@@ -14076,7 +14093,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           if (!pending.isCompleted) pending.complete(null);
           setState(() {
             _cinemaPreparation = null; _hasError = true;
-            _streamError = error is MayaCinemaSourceException ? error.message : 'This source could not provide a video. Please retry.';
+            _streamError = error is MayaCinemaSourceException ? error.message :
+                error is MayaCatalogException ? error.message :
+                error is TimeoutException ? 'Video preparation timed out. Please retry.' :
+                'This source could not provide a video. Please retry.';
           });
           return;
         }
@@ -14412,6 +14432,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               padding: const EdgeInsets.all(12),
               child: Text(_streamError, textAlign: TextAlign.center),
             ),
+            if (_cinema) Text(Uri.tryParse(widget.sourcePageUrl)?.host ?? '',
+              style: const TextStyle(fontSize: 11, color: Colors.white54)),
             TextButton(onPressed: _retryVideo, child: const Text('Retry')),
           ],
         ),
