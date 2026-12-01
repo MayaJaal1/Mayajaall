@@ -50,6 +50,7 @@ class MayaCatalogProvider {
       path: query.isNotEmpty ? '/' : kind == MayaCatalogKind.movies ? '/genre/movies/${page>1?'page/$page/':''}' :
         kind == MayaCatalogKind.series ? '/genre/series/${page>1?'page/$page/':''}' : page>1?'/page/$page/':home,
       queryParameters: query.isNotEmpty ? {'s': query} : null);
+    if (host == '7reels.cc') return origin.replace(path: query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/series' : home, queryParameters: query.isNotEmpty ? {'q': query} : null);
     if (host == 'nightflix.st') return origin.replace(
       path: query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/tv' : home,
       queryParameters: query.isNotEmpty ? {'q': query} : null);
@@ -63,13 +64,13 @@ class MayaCatalogProviders {
     MayaCatalogProvider('cinemalux.motorcycles', '/'),
     MayaCatalogProvider('9xflix.review', '/m/'),
     MayaCatalogProvider('nightflix.st', '/', rendered: true),
+    MayaCatalogProvider('7reels.cc', '/', rendered: true),
     MayaCatalogProvider('net11.cc', '/home'),
     MayaCatalogProvider('ghostflix.st', '/'),
   ];
   static MayaCatalogProvider? forUri(Uri uri) {
     if (uri.scheme != 'https' || uri.port != 443 || uri.userInfo.isNotEmpty || uri.hasFragment) return null;
     for (final source in all) { if (source.host == uri.host) return source; }
-    if(uri.host=='7reels.cc')return const MayaCatalogProvider('7reels.cc','/',rendered:true);
     return null;
   }
   static bool isTitle(Uri? uri) {

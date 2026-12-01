@@ -139,7 +139,7 @@ jobs:
         python3 tool/patch_player_tracks.py "$PLUGIN_PATH"
     - name: Test cinema catalog, search and episodes
       run: |
-        node test/cinema_observer_test.cjs
+        node --test test/*_test.cjs
         flutter test test
     - name: Analyze app source
       run: flutter analyze --no-fatal-infos --no-fatal-warnings lib

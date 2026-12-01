@@ -40,7 +40,7 @@ jobs:
         \ 'Object.hash(', original)\n    if updated!=original:path.write_text(updated)\n\
         PYPLUGIN\npython3 tool/patch_player_tracks.py \"$PLUGIN_PATH\"\n"
     - name: Test cinema catalog, search and episodes
-      run: 'node test/cinema_observer_test.cjs
+      run: 'node --test test/*_test.cjs
 
         flutter test test
 

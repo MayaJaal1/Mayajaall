@@ -131,7 +131,7 @@ public final class MayaCinemaResolver {
         final Map<?,?> debugDocuments;
         MethodChannel.Result documentReply;
         long documentDeadline;
-        final String prepare, observer;
+        final String prepare, observer, catalogScript;
         final Set<String> origins = new HashSet<>();
         final Set<String> observedOrigins=Collections.synchronizedSet(new HashSet<>());
         final LinkedHashMap<String,Map<String,String>> requests=new LinkedHashMap<>();
@@ -148,7 +148,7 @@ public final class MayaCinemaResolver {
             debugDocuments=(activity.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE)!=0 && args.get("debugDocuments") instanceof Map
                 ?(Map<?,?>)args.get("debugDocuments"):null;
             source=Uri.parse(string(args.get("source")));
-            prepare=string(args.get("prepareScript"));observer=string(args.get("observerScript"));
+            prepare=string(args.get("prepareScript"));observer=string(args.get("observerScript"));catalogScript=string(args.get("catalogScript"));
             if(publicHttps(source))origins.add(origin(source));
             Object advertised=args.get("serverOrigins");
             if(advertised instanceof List)for(Object value:(List<?>)advertised){
@@ -316,6 +316,7 @@ public final class MayaCinemaResolver {
             String selector=titleDocument?"main h1,h1.entry-title,h1.font-display,h1.font-bebas,.data h1,.videodetails h1":"a[href*=\\\"/movie/\\\"] img,a[href*=\\\"/tv/\\\"] img,a[href*=\\\"/watch/\\\"] img";
             String js="(()=>{if(((location.hostname==='nightflix.st' && location.pathname.startsWith('/watch/tv/')) || (location.hostname==='7reels.cc' && location.pathname.startsWith('/tv/'))) && document.documentElement.getAttribute('data-maya-episode-ready')!=='1')return '';const ready=document.querySelector('"+selector+"');"+
                 "if(!ready || document.querySelector('.cf-turnstile,.g-recaptcha,.h-captcha,input[name=cf-turnstile-response]') || /just a moment|attention required.*cloudflare/i.test(document.title) || /sorry,? you have been blocked/i.test(document.body?.innerText||''))return '';const copy=document.documentElement.cloneNode(true);copy.querySelectorAll('script,style,noscript,nav,header,footer').forEach(e=>e.remove());return copy.outerHTML.slice(0,1800000);})()";
+            if(!titleDocument && !catalogScript.isEmpty())js=catalogScript;
             web.evaluateJavascript(js,value->{
                 if(disposed || documentReply==null)return;
                 try {
@@ -344,12 +345,12 @@ public final class MayaCinemaResolver {
                 channel.invokeMethod("error","source");return;
             }
             stopped=false;sent=false;mediaReply=null;
-            documentDeadline=System.currentTimeMillis()+10000;
+            documentDeadline=System.currentTimeMillis()+(catalogScript.isEmpty()?10000:20000);
             synchronized(requests){requests.clear();}
             web.onResume();web.loadUrl(source.toString());
             if(documentMode)web.postDelayed(()->{
                 if(documentReply!=null){MethodChannel.Result reply=documentReply;documentReply=null;reply.error("CATALOG_TIMEOUT","This library did not return readable titles.",null);dispose();}
-            },10500);
+            },catalogScript.isEmpty()?10500:20500);
         }
         void stop(){
             if(disposed)return;
