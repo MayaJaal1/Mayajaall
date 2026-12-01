@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 part 'maya_catalog_sources.dart';
 part 'maya_catalog_feed.dart';
+part 'maya_catalog_library.dart';
 
 enum MayaCatalogKind { all, movies, series }
 
@@ -147,7 +148,7 @@ class MayaCatalogEpisode {
 
 class MayaCatalogDetail {
   final MayaCatalogTitle title;
-  final String overview, backdrop, genres, quality, language, runtime;
+  final String overview, backdrop, genres, quality, language, runtime,externalId;
   final List<int> seasons;
   final int selectedSeason;
   final List<MayaCatalogEpisode> episodes;
@@ -156,7 +157,7 @@ class MayaCatalogDetail {
   final bool browserPlayback;
   const MayaCatalogDetail({
     required this.title, this.overview = '', this.backdrop = '',
-    this.genres = '', this.quality = '', this.language = '', this.runtime = '',
+    this.genres = '', this.quality = '', this.language = '', this.runtime = '',this.externalId='',
     this.seasons = const [], this.selectedSeason = 1,
     this.episodes = const [], this.servers = const [], this.downloads = const [], this.browserPlayback = true,
   });
@@ -322,6 +323,7 @@ class MayaCatalogParser {
           episodeSeason ?? int.tryParse(selectedOption ?? '') ??
           (seasons.isEmpty ? 1 : seasons.first),
       episodes: episodes.values.toList(growable: false), servers: servers,
+      externalId:_first(servers.where((s)=>s.uri.host=='rozgarlelo.modiplay.xyz').map((s)=>s.uri.queryParameters['id']??'').where((s)=>s.isNotEmpty))??'',
     );
   }
 }

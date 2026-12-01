@@ -254,6 +254,8 @@ class MayaCatalogProviders {
       episodes: episodes.where((e)=>e.season==selectedSeason || uri.host=='9xflix.review').toList(), seasons: seasons,
       selectedSeason:uri.host=='9xflix.review' && requestedSeason==null && seasons.isNotEmpty?seasons.last:selectedSeason,
       servers: servers, downloads: downloads,
+      externalId:uri.host=='cinegram.tv'?(doc.querySelector('.episode[data-tmdbid]')?.attributes['data-tmdbid']??
+        RegExp(r'''["']t["']\s*:\s*["'](\d+)["']''').firstMatch(source)?.group(1)??''):'',
       browserPlayback: uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
   }
 }

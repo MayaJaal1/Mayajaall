@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:better_player/better_player.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -15,12 +16,12 @@ class MayaCinemaSession with WidgetsBindingObserver {
   static const bridge = MethodChannel('mayajaal/cinema');
   static const mediaHeader = 'X-Maya-Media-Context';
   static MayaCinemaSession warm(Uri source,MayaCinemaMedia media) {
-    final cached=_sessions[source.toString()];
+    final cached=_sessions[source.toString()+'|audio='];
     if(cached!=null && !cached._disposed && !cached._failed && cached.resolved?.url==media.url)return cached;
     cached?.dispose();
     while (_sessions.length >= 3) { _sessions.remove(_sessions.keys.first)?.dispose(); }
     final session=MayaCinemaSession._(source,MayaCatalogRepository.shared,null,null);
-    _sessions[source.toString()]=session;WidgetsBinding.instance.addObserver(session);
+    _sessions[source.toString()+'|audio=']=session;WidgetsBinding.instance.addObserver(session);
     unawaited(session.media.then<void>((_) {},onError:(Object _,StackTrace __){}));
     unawaited(session._resolved(media).catchError((Object error,StackTrace stack)=>session._fail(error,stack)));
     return session;
@@ -28,19 +29,21 @@ class MayaCinemaSession with WidgetsBindingObserver {
   static final _sessions = <String, MayaCinemaSession>{};
   static final _workingServers=<String,String>{};
   static MayaCinemaSession prepare(Uri source, {bool force = false, MayaCatalogRepository? repository,
-      Map<String,String>? debugDocuments, double? debugMinimumDuration}) {
-    final key = source.toString();
+      Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage=''}) {
+    final key = source.toString()+'|audio='+audioLanguage;
     final cached = _sessions[key];
     if (!force && cached != null && !cached._disposed && !cached._failed && DateTime.now().difference(cached.created) < const Duration(minutes: 2)) return cached;
     cached?.dispose();
     while (_sessions.length >= 3) { _sessions.remove(_sessions.keys.first)?.dispose(); }
-    final session = MayaCinemaSession._(source, repository ?? MayaCatalogRepository.shared, debugDocuments, debugMinimumDuration);
+    final session = MayaCinemaSession._(source, repository ?? MayaCatalogRepository.shared, debugDocuments, debugMinimumDuration,audioLanguage:audioLanguage);
     _sessions[key] = session;
     WidgetsBinding.instance.addObserver(session);
     unawaited(session._start());
     return session;
   }
-  MayaCinemaSession._(this.source, this.repository, this._debugDocuments, this._debugMinimum);
+  MayaCinemaSession._(this.source, this.repository, this._debugDocuments, this._debugMinimum,{this.audioLanguage=''});
+  final String audioLanguage;
+  String get cacheKey=>source.toString()+'|audio='+audioLanguage;
   final Uri source;
   final MayaCatalogRepository repository;
   final Map<String,String>? _debugDocuments;
@@ -67,7 +70,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   Future<void> _start() async {
     unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     try {
-      detail = await repository.detail(source);
+      detail = await repository.libraryDetail(source);
       if (_disposed) return;
       final data = detail!;
       final choices = [...data.servers];
@@ -104,12 +107,13 @@ class MayaCinemaSession with WidgetsBindingObserver {
     await _closeNative();
     final found = Completer<MayaCinemaMedia>();
     bool checking = false;
-    final page = MayaCatalogProviders.playbackPage(source);
+    final page = MayaCatalogProviders.playbackPage(data.title.uri);
     final minimum = kDebugMode && _debugMinimum != null ? _debugMinimum! : 120.0;
     final id = await bridge.invokeMethod<int>('open', {
       'source': page.toString(), 'prepareScript': mayaCinemaPlayerScript(page, server?.index),
       'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
-        .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;'),
+        .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
+        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage)};'),
       'minimumDuration': minimum,
       'serverOrigins': data.servers.map((s) => s.uri.origin).toSet().toList(),
       if (kDebugMode && _debugDocuments != null) 'debugDocuments': _debugDocuments,
@@ -195,7 +199,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     try { await _buffered; } catch (_) { _controller?.dispose(forceDispose:true);_controller=null; }
     if (_disposed || _claimed) return null;
     _claimed = true;
-    if(identical(_sessions[source.toString()],this))_sessions.remove(source.toString());
+    if(identical(_sessions[cacheKey],this))_sessions.remove(cacheKey);
     final controller = _controller;_controller=null;
     return controller;
   }
@@ -211,7 +215,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     _controller?.dispose(forceDispose:true);_controller=null;
     unawaited(_closeNative());
     if (_context.isNotEmpty) unawaited(bridge.invokeMethod<void>('forget',{'context':_context}).catchError((Object _) {}));
-    if (identical(_sessions[source.toString()],this)) _sessions.remove(source.toString());
+    if (identical(_sessions[cacheKey],this)) _sessions.remove(cacheKey);
   }
 }
 

@@ -16,6 +16,7 @@ import 'maya_cinema_observer.dart';
 import 'maya_cinema_session.dart';
 import 'maya_cinema_episodes.dart';
 import 'maya_media_choices.dart';
+import 'maya_watch_progress.dart';
 export 'maya_media_choices.dart' show MayaPlaybackVariant;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
@@ -45,6 +46,7 @@ import 'maya_catalog_data.dart';
 import 'maya_catalog_player_script.dart';
 
 part 'maya_catalog.dart';
+part 'maya_cinema_title.dart';
 part 'maya_cinema.dart';
 part 'maya_cinema_ui.dart';
 part 'maya_cinema_home.dart';
@@ -7982,8 +7984,9 @@ class VideoMetaResolver {
 class StreamPreviewScreen extends StatefulWidget {
   final String targetUrl;
   final String initialTitle, initialThumbnail;
+  final String? preferredAudio;
   const StreamPreviewScreen({super.key, required this.targetUrl,
-    this.initialTitle = '', this.initialThumbnail = ''});
+    this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio});
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
 }
@@ -8066,7 +8069,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         uri: Uri.parse(widget.targetUrl), title: _videoTitle))['id'].toString();
       _uploaderName = 'Cinema';
       _startCountdown();
-      _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl));
+      _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'');
       unawaited(_loadCinemaPreview());
     } else if (_isTeraBox) {
       _rawId = 'terabox_stream_${DateTime.now().millisecondsSinceEpoch}';
@@ -8372,11 +8375,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         if (!mounted) return;
         // Metadata is optional. Transfer the session independently of the
         // displayed quality/runtime and leave stream validation to the player.
-        final session = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl));
+        final session = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'');
         _previewCinema = session;
         await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
           videoUrl: '', title: _videoTitle, uploader: 'Cinema',
-          sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,
+          sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,preferredAudio:widget.preferredAudio,
           preparedPlayback: session,
         )));
       } finally {
@@ -13122,6 +13125,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final String playbackFormat;
   final bool startFullscreen;
   final MayaCinemaSession? preparedPlayback;
+  final String? preferredAudio;
 
   const NativeVideoPlayerScreen({
     super.key,
@@ -13139,6 +13143,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.playbackFormat = '',
     this.startFullscreen = false,
     this.preparedPlayback,
+    this.preferredAudio,
   });
 
   @override
@@ -13151,6 +13156,39 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   BetterPlayerController? _betterPlayerController;
   VideoPlayerController? _directPlayer;
   int _playbackAttempt = 0;
+  late final String _watchOwner=MayaJaalAccount.cachedUid??'guest';
+  String? _chosenAudio;
+  DateTime _watchSavedAt=DateTime.fromMillisecondsSinceEpoch(0);
+  bool? _audioPresent;
+  bool _audioRecoveryTried=false;
+  Future<void> _saveWatchProgress({bool force=false}) async {
+    if(!_isInitialized || widget.sourcePageUrl.isEmpty || _duration<=Duration.zero)return;
+    final now=DateTime.now();
+    if(!force && now.difference(_watchSavedAt)<const Duration(seconds:5))return;
+    _watchSavedAt=now;
+    final source=Uri.tryParse(widget.sourcePageUrl);if(source==null)return;
+    final point=MayaWatchPoint(source:source,position:_position,duration:_duration,audio:_chosenAudio??'',updated:now.millisecondsSinceEpoch);
+    try{await MayaWatchProgress.save(_watchOwner,point);}catch(_){}
+  }
+  String get _displayQuality {
+    final size=_directPlayer?.value.size??_betterPlayerController?.videoPlayerController?.value.size;
+    if(!_isInitialized || size==null || size.isEmpty)return _selectedQuality;
+    return '${math.min(size.width,size.height).round()}p${_audioPresent==false?' · Audio unavailable':''}';
+  }
+  Future<void> _checkAudio(BetterPlayerController controller) async {
+    final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId);
+    if(!mounted || !identical(controller,_betterPlayerController))return;
+    setState(()=>_audioPresent=tracks.isNotEmpty?true:null);
+    if(tracks.isNotEmpty || !_social || _audioRecoveryTried)return;
+    _audioRecoveryTried=true;
+    try{
+      final media=await MayaResolvedMedia.load(Uri.parse(widget.sourcePageUrl),force:true);
+      if(!mounted || !identical(controller,_betterPlayerController))return;
+      final choices=media.variants.where((v)=>v.audioAvailable==true && v.url.toString()!=_qualityUrl).toList();
+      final alternative=MayaMediaChoices.preferred(choices,media.stream);
+      if(alternative!=null){_activeVariants=media.variants;await _switchQuality(alternative);}
+    }catch(_){}
+  }
   bool _expiryRecoveryUsed = false, _refreshingSocialLink = false;
   int _preparationRetries = 0;
   Duration _sourceDuration = Duration.zero;
@@ -13389,9 +13427,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _loadingNext=true;
     try {
       final source=Uri.parse(widget.sourcePageUrl);
-      final detail=await MayaCatalogRepository.shared.detail(source);
+      final detail=_cinemaSession?.detail??await MayaCatalogRepository.shared.libraryDetail(source);
       if(!mounted)return;
-      final next=await MayaCinemaEpisodes().next(source);
+      final next=await MayaCinemaEpisodes().next(detail.title.uri);
       if(mounted)setState(() {_nextEpisode=next;_nextLookup=detail.episodes.isNotEmpty || detail.seasons.isNotEmpty;});
     }catch(_){} finally {_loadingNext=false;}
   }
@@ -13402,7 +13440,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if(duration<=Duration.zero)return;
     final left=duration-_position;
     if(_nextEpisode!=null && _nextCinema==null && left<=const Duration(seconds:30) && left>Duration.zero) {
-      _nextCinema=MayaCinemaSession.prepare(_nextEpisode!.uri);
+      _nextCinema=MayaCinemaSession.prepare(_nextEpisode!.uri,audioLanguage:_chosenAudio??'');
     }
     if(!_playing && _position>=duration-const Duration(milliseconds:250))unawaited(_playNextEpisode(automatic:true));
   }
@@ -13417,9 +13455,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _playEpisode(MayaCatalogEpisode episode) async {
     if(_switchingEpisode || !mounted)return;
     setState(()=>_switchingEpisode=true);
+    await _saveWatchProgress(force:true);
     await _saveCinemaProgress(force: true);
     try {await _directPlayer?.pause();await _betterPlayerController?.pause();} catch (_) {}
-    if(_nextCinema?.source!=episode.uri) {_nextCinema?.dispose();_nextCinema=MayaCinemaSession.prepare(episode.uri);}
+    if(_nextCinema?.source!=episode.uri) {_nextCinema?.dispose();_nextCinema=MayaCinemaSession.prepare(episode.uri,audioLanguage:_chosenAudio??'');}
     final detail=_cinemaSession?.detail;
     final series=(detail?.title.title ?? widget.title).replaceFirst(RegExp(r' · S\d+.*$'),'');
     final name='$series · S${episode.season} E${episode.number} · ${episode.title}';
@@ -13427,8 +13466,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if(!mounted)return;
     await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder:(_)=>NativeVideoPlayerScreen(
       videoUrl:'',title:name,uploader:'Cinema',sourcePageUrl:episode.uri.toString(),videoId:id,
-      thumbnailUrl:episode.poster.isEmpty?widget.thumbnailUrl:episode.poster,startFullscreen:_isFullscreen,
-      preparedPlayback: MayaCinemaSession.prepare(episode.uri),
+      thumbnailUrl:episode.poster.isEmpty?widget.thumbnailUrl:episode.poster,startFullscreen:_isFullscreen,preferredAudio:_chosenAudio,
+      preparedPlayback: MayaCinemaSession.prepare(episode.uri,audioLanguage:_chosenAudio??''),
     )));
   }
   Future<void> _showEpisodes() async {
@@ -13460,6 +13499,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     unawaited(MayaAds.load());
     _activeVariants = widget.variants;
     _cinemaSession = widget.preparedPlayback;
+    _chosenAudio = widget.preferredAudio;
     if (widget.variants.isNotEmpty) {
       _selectedQuality =
           widget.variants
@@ -13488,6 +13528,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       if (mounted && _isInitialized) {
         if (_playing) unawaited(_saveCinemaProgress());
         _watchEpisodeEnd();
+        unawaited(_saveWatchProgress());
         final tick = _adClock.elapsedMilliseconds;
         final elapsed = tick - _lastAdTick;
         final position = _position.inMilliseconds;
@@ -13569,20 +13610,21 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _startInitialPlayback() async {
-    Duration resume = Duration.zero;
-    if (_cinema) {
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        resume = Duration(milliseconds: prefs.getInt(_cinemaProgressKey) ?? 0);
-      } catch (_) {}
+    final source=Uri.tryParse(widget.sourcePageUrl);
+    final point=source==null?null:await MayaWatchProgress.episode(_watchOwner,source);
+    if(_chosenAudio==null && source!=null)_chosenAudio=await MayaWatchProgress.audio(_watchOwner,source);
+    var resume=point?.resume??Duration.zero;
+    if(point==null && _cinema){
+      final prefs=await SharedPreferences.getInstance();
+      resume=Duration(milliseconds:prefs.getInt(_cinemaProgressKey)??0);
     }
-    if (mounted && _playbackAttempt == 0) await _initVideo(startPosition: resume);
+    if(mounted && _playbackAttempt==0)await _initVideo(startPosition:resume);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
-      unawaited(_saveCinemaProgress(force: true));
+      unawaited(_saveWatchProgress(force:true));
       if (_isInitialized && !_hasError && !_resumeAdBusy &&
           ModalRoute.of(context)?.isCurrent == true) _rememberAdPlayback();
       _resumeAdTimer?.cancel();
@@ -13839,7 +13881,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       if (_cinema) {
         // Resolve a fresh stream within the same player.
         _cinemaSession?.dispose();
-        _cinemaSession = MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl), force:true);
+        _cinemaSession = MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl),force:true,audioLanguage:_chosenAudio??'');
         _qualityUrl = null;
       }
       if (_social) {
@@ -14072,7 +14114,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     String realVideoUrl = (_qualityUrl ?? widget.videoUrl).trim();
     if (_cinema && realVideoUrl.isEmpty) {
       final pending = Completer<MayaCinemaMedia?>();
-      final session = _cinemaSession ??= MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl));
+      final session = _cinemaSession ??= MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl),audioLanguage:_chosenAudio??'');
       setState(() => _cinemaPreparation = pending);
       try {
         final media = await session.media.timeout(const Duration(seconds: 120));
@@ -14283,7 +14325,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               return;
             await controller.setVolume(_volume);
             await controller.setSpeed(_playbackSpeed);
-            await mayaRestorePlaybackLanguages(controller);
+            await mayaRestorePlaybackLanguages(controller,preferred:_chosenAudio);
             if (!mounted || attempt != _playbackAttempt || !identical(_betterPlayerController, controller)) return;
             if (playWhenReady && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await controller.play();
             if (!mounted ||
@@ -14292,6 +14334,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               return;
             if (!initialized.isCompleted) initialized.complete();
             setState(() => _isInitialized = true);
+            unawaited(_checkAudio(controller));
             if (playWhenReady && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
               _resumeAdPosition = startPosition;
               _resumeAdAttempt = attempt;
@@ -14492,10 +14535,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                           if (_nextEpisode!=null) _control(Icons.skip_next_rounded,'Next episode',()=>_playNextEpisode()),
                           if (_cinema && _nextLookup) _control(Icons.playlist_play_rounded,'Episodes',_showEpisodes),
                           _control(Icons.translate_rounded, cinemaText('audio'),
-                            () => mayaShowPlaybackLanguages(context, _betterPlayerController)),
+                            () => mayaShowPlaybackLanguages(context, _betterPlayerController,onAudioChanged:(code){_chosenAudio=code;unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));})),
                           Expanded(
                             child: Text(
-                              _selectedQuality,
+                              _displayQuality,
                               maxLines: 1,
                               style: const TextStyle(
                                 color: Colors.white,
@@ -14675,6 +14718,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _controlsTimer?.cancel();
     _feedbackTimer?.cancel();
     _watchTimer?.cancel();
+    unawaited(_saveWatchProgress(force:true));
     _playbackAttempt++;
     final preparation = _cinemaPreparation;
     if (preparation != null && !preparation.isCompleted) preparation.complete(null);
@@ -14700,6 +14744,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _togglePlayback() async {
+    unawaited(_saveWatchProgress(force:true));
     if (_resumeAdBusy) return;
     _resumeAdTimer?.cancel();
     _resumeAdPosition = null;
@@ -15388,6 +15433,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _betterPlayerController?.videoPlayerController?.value.size;
     if (size == null || size.width <= 0 || size.height <= 0)
       return const SizedBox.shrink();
+    // BetterPlayer defaults to 16:9 even inside a portrait texture-sized box.
+    // Match that inner frame to the actual video before fitting it once.
+    _betterPlayerController?.setOverriddenAspectRatio(size.width / size.height);
     return RepaintBoundary(
       key: _videoKey,
       child: RotatedBox(
@@ -15507,7 +15555,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           IconButton(
             tooltip: cinemaText('audio'),
             icon: const Icon(Icons.translate),
-            onPressed: () => mayaShowPlaybackLanguages(context, _betterPlayerController),
+            onPressed: () => mayaShowPlaybackLanguages(context,_betterPlayerController,onAudioChanged:(code){_chosenAudio=code;unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));}),
           ),
           IconButton(
             onPressed: _shareVideoLink,
@@ -15518,10 +15566,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       body: Column(
         children: [
           SizedBox(
-            height: math.min(
-              MediaQuery.of(context).size.height * (_aspect < .85 ? .68 : .42),
-              MediaQuery.of(context).size.width / (_aspect.isFinite && _aspect > 0 ? _aspect : 16 / 9),
-            ).clamp(160.0, math.max(160.0, MediaQuery.of(context).size.height * .68)).toDouble(),
+            height: (MediaQuery.of(context).size.width*9/16).clamp(180.0,MediaQuery.of(context).size.height*.40).toDouble(),
             width: double.infinity,
             child: _buildUnifiedPlayback(),
           ),
