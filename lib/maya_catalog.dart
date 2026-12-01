@@ -34,6 +34,8 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
     appBar: AppBar(
       title: const MayaSectionTitle('Cinema', Icons.movie_filter_rounded),
       actions: [
+        IconButton(tooltip: 'Official Hindi movies and series', icon: const Icon(Icons.verified_outlined),
+          onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const _MayaOfficialHindiScreen()))),
         IconButton(tooltip: tr('language'), onPressed: () => mayaShowAppLanguage(context), icon: const Icon(Icons.translate_rounded)),
         PopupMenuButton<String>(icon: const Icon(Icons.more_vert),
           itemBuilder: (_) => [
@@ -892,4 +894,90 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       ),
     );
   }
+}
+
+
+// Official publisher uploads retain YouTube's own player, controls and ads.
+// Other streaming services are opened on their own sites, not extracted.
+class _MayaOfficialHindiScreen extends StatelessWidget {
+  const _MayaOfficialHindiScreen();
+  static const _videos = <(String, String, String)>[
+    ('Dhamaal (2007)', 'Shemaroo Movies · Full Hindi movie', 'W7TtAld5wPs'),
+    ('Hera Pheri (2000)', 'Goldmines Bollywood · Full Hindi movie', 'TIQ5hrfermg'),
+    ('Aspirants · S1 E1', 'The Viral Fever · Hindi series episode', '0Kl1ucZuSZ8'),
+  ];
+  static const _sources = <(String, String, String)>[
+    ('Rajshri', 'Hindi films and playlists', 'https://www.youtube.com/channel/UCEKWXRsfUHkan-D_ljU8Asw'),
+    ('Shemaroo Movies', 'Hindi films', 'https://www.youtube.com/channel/UCBOmfqgTZi7yDp4-3Lr_3lA'),
+    ('Ultra Movie Parlour', 'Hindi films', 'https://www.youtube.com/channel/UCYauDsl-rswjQGpA0_-Z9Pw'),
+    ('Goldmines Movies', 'Hindi and Hindi-dubbed films', 'https://www.youtube.com/channel/UCs570zdFq_NNA5OcV8chnHw'),
+    ('The Viral Fever', 'Hindi web series', 'https://www.youtube.com/channel/UCNJcSUSzUeFm8W9P7UUlSeQ'),
+    ('Indian Movie Hour', 'Independent index of official YouTube film uploads', 'https://indianmoviehour.com/browse/hindi/'),
+    ('AniLove India', 'Independent series discovery index', 'https://aniloveindia.com/title/aspirants/'),
+    ('Prime Video', 'Free and paid films and series', 'https://www.primevideo.com/'),
+    ('ZEE5', 'Free and premium titles', 'https://www.zee5.com/'),
+    ('SonyLIV', 'Free and premium titles', 'https://www.sonyliv.com/'),
+  ];
+  @override Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppThemes.kBg,
+    appBar: AppBar(title: const Text('Official Hindi cinema')),
+    body: ListView(padding: const EdgeInsets.all(16), children: [
+      const Text('Watch official uploads', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      const Text('Playback uses the original publisher’s player. Availability may vary by region.', style: TextStyle(color: Colors.white70)),
+      const SizedBox(height: 12),
+      for (final video in _videos)
+        Card(child: ListTile(
+          contentPadding: const EdgeInsets.all(10),
+          leading: SizedBox(width: 128, height: 72, child: _CinemaImage(url: 'https://i.ytimg.com/vi/${video.$3}/hqdefault.jpg')),
+          title: Text(video.$1),
+          subtitle: Text(video.$2),
+          trailing: const Icon(Icons.play_circle_outline),
+          onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => _MayaOfficialYouTubeScreen(title: video.$1, id: video.$3))),
+        )),
+      const SizedBox(height: 18),
+      const Text('Browse publisher catalogs', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      const Text('These links open the original website or channel. Some titles may require a subscription.', style: TextStyle(color: Colors.white70)),
+      for (final source in _sources)
+        ListTile(leading: const Icon(Icons.language), title: Text(source.$1), subtitle: Text(source.$2),
+          trailing: const Icon(Icons.open_in_new),
+          onTap: () => _mayaOpenOfficialLink(context, Uri.parse(source.$3))),
+    ]),
+  );
+}
+
+Future<void> _mayaOpenOfficialLink(BuildContext context, Uri uri) async {
+  try {
+    if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+  } catch (_) {}
+  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open the official source.')));
+}
+
+class _MayaOfficialYouTubeScreen extends StatefulWidget {
+  final String title, id;
+  const _MayaOfficialYouTubeScreen({required this.title, required this.id});
+  @override State<_MayaOfficialYouTubeScreen> createState() => _MayaOfficialYouTubeScreenState();
+}
+class _MayaOfficialYouTubeScreenState extends State<_MayaOfficialYouTubeScreen> {
+  late final WebViewController _player;
+  @override void initState() {
+    super.initState();
+    _player = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(Colors.black)
+      ..loadRequest(Uri.https('www.youtube.com', '/embed/${widget.id}', {'autoplay':'0','playsinline':'1'}),
+        headers: const {'Referer':'https://com.mayajaal.online'});
+  }
+  @override Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.black,
+    appBar: AppBar(title: Text(widget.title)),
+    body: SafeArea(child: Column(children: [
+      Expanded(child: WebViewWidget(controller: _player)),
+      TextButton.icon(
+        onPressed: () => _mayaOpenOfficialLink(context, Uri.https('www.youtube.com','/watch',{'v':widget.id})),
+        icon: const Icon(Icons.open_in_new), label: const Text('Watch on YouTube'),
+      ),
+    ])),
+  );
 }
