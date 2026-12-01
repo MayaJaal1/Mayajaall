@@ -14090,6 +14090,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         if (!mounted || attempt != _playbackAttempt) return;
         final available = session.resolved;
         if (available == null || session.isDisposed) {
+          // A failed or timed-out preparation must not keep a background
+          // media session alive while the error screen is visible.
+          session.dispose();
+          if (identical(_cinemaSession, session)) _cinemaSession = null;
           if (!pending.isCompleted) pending.complete(null);
           setState(() {
             _cinemaPreparation = null; _hasError = true;
