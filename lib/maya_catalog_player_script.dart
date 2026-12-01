@@ -19,10 +19,13 @@ const _playerScript = r'''
         const toggle=Array.from(panel.querySelectorAll('button')).find(b=>/Episodes available/i.test(b.textContent||''));
         let menu=panel.querySelector('div.absolute.top-full');
         if(toggle && !menu) {toggle.click();menu=panel.querySelector('div.absolute.top-full');}
-        const current=Number((toggle?.querySelector('p')?.textContent||'').match(/Season\s+(\d+)/i)?.[1]||
+        // Keep adjacent text nodes separated: season 1 + episode count 1 is not season 11.
+        const labelText=(node)=>!node?'':node.childNodes?.length
+          ?Array.from(node.childNodes).map(labelText).join(' '):(node.textContent||'');
+        const current=Number(labelText(toggle?.querySelector('p')).match(/Season\s+(\d+)/i)?.[1]||
           (panel.textContent||'').match(/\bS(\d+)\s*E\d+\b/)?.[1]||0);
         for(const button of Array.from(menu?.querySelectorAll('button')||[])) {
-          const label=button.querySelector('p')?.textContent||'';
+          const label=labelText(button.querySelector('p'));
           const season=Number(label.match(/Season\s+(\d+)/i)?.[1]||(/Limited Series/i.test(label)?1:0));
           if(season>0)button.setAttribute('data-maya-season-option',String(season));
           if(season===__MAYA_SEASON__ && current!==season)button.click();
