@@ -149,6 +149,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
   int _generation = 0;
   int? _next, _total;
   bool _loading = true, _more = false, _stale = false;
+  bool _loadedMore = false;
   String _error = '';
   Timer? _refresh;
   StreamSubscription<MayaCatalogPage>? _feed;
@@ -188,12 +189,15 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
         _next != null && !_loading && !_more && _error.isEmpty) _loadMore();
   }
   Future<void> _load({bool force = false, bool quiet = false}) async {
+    // A first-page background refresh must not discard later pages or
+    // invalidate a pagination request already in progress.
+    if (quiet && (_loadedMore || _more)) return;
     final generation = ++_generation;
     if(_feedDone?.isCompleted==false)_feedDone!.complete();
     await _feed?.cancel();
     if (!mounted || generation!=_generation) return;
     setState(() {
-      if (!quiet) { _loading=true;_items.clear();_next=null; }
+      if (!quiet) { _loading=true;_items.clear();_next=null;_loadedMore=false; }
       _error='';_more=false;
     });
     final done=Completer<void>();
@@ -209,14 +213,14 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
         _loading=false;_error=error is MayaCatalogException?error.message:'Could not load the library. Pull down to retry.';
       });
     },onDone:() {
-      if(mounted && generation==_generation)setState(()=>_loading=false);
       if(!done.isCompleted)done.complete();
+      if(mounted && generation==_generation)setState(()=>_loading=false);
     });
     await done.future;
   }
   Future<void> _loadMore() async {
     final next = _next;
-    if (next == null || _more) return;
+    if (next == null || _more || _feedDone?.isCompleted == false) return;
     final generation = _generation;
     setState(() { _more = true; _error = ''; });
     try {
@@ -227,6 +231,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
       final existing = _items.map((e) => e.uri.toString()).toSet();
       setState(() {
         _items.addAll(result.items.where((e) => existing.add(e.uri.toString())));
+        _loadedMore = true;
         _next = result.nextPage;
       });
     } catch (_) {
@@ -314,7 +319,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
             child: Center(child: _more
                 ? CircularProgressIndicator(color: _cinemaAccent(context))
                 : _next != null ? TextButton.icon(
-                    onPressed: _loadMore,
+                    onPressed: _feedDone?.isCompleted == false ? null : _loadMore,
                     icon: const Icon(Icons.expand_more_rounded),
                     label: const Text('Load more'),
                   ) : const SizedBox(height: 8)),
