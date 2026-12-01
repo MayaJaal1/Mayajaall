@@ -16,7 +16,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   MayaCatalogDetail? _detail;
   bool _loading = true, _opening = false, _saved = false, _saving = false;
   int _generation = 0;
-  late int _season = int.tryParse(widget.source.queryParameters['season'] ?? '') ??
+  late int _season = int.tryParse(widget.source.queryParameters['season'] ?? widget.source.queryParameters['s'] ?? '') ??
       (widget.source.pathSegments.length == 6
           ? (int.tryParse(widget.source.pathSegments[3]) ?? 1) : 1);
   String _error = '';

@@ -25,4 +25,15 @@ void main(){
     expect(MayaCatalogSource.isWatchUri(Uri.parse('https://7reels.cc/tv/91239/watch?s=1&e=2')),isTrue);
     for(final address in ['https://7reels.cc/movie/no-id/watch','https://7reels.cc.evil.test/movie/1368337/watch','https://7reels.cc/person/1','https://7reels.cc/movie/1368337/unknown'])expect(MayaCatalogSource.isWatchUri(Uri.parse(address)),isFalse);
   });
+  test('the supplied Hindi S20 folder uses only its published S20 episode links',() async {
+    final source=Uri.parse('https://cinemalux.motorcycles/series/bigg-boss-s20-episode-65-added-full-download-now-01/');
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((r) async=>cinemaResponse(
+      r.url.host==source.host?'<h1 class="entry-title">Bigg Boss [ Season 20 Episode 86 Added ]</h1><div class="entry-content">language- Hindi</div>':
+      '<h1 class="entry-title">Bigg Boss 2026 S20 Hindi 720p WEB-DL [Ep 86 Added]</h1><div class="entry-content"><a href="https://example.org/e85">S20E85 720p</a><a href="https://example.org/e86">S20E86 720p</a></div>',200)));
+    final detail=await repo.libraryDetail(source);
+    expect(detail.title.uri.host,'9xflix.review');
+    expect(detail.selectedSeason,20);expect(detail.episodes.map((e)=>e.number).toSet(),{85,86});
+    expect(detail.title.languages,contains('hi'));
+  });
+
 }

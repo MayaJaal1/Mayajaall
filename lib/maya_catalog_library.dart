@@ -9,6 +9,19 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
     final original=await detail(source,force:force);
     final primary=MayaCatalogSource.sameOrigin(source,origin);
     final needsEpisodes=original.title.kind==MayaCatalogKind.series && original.episodes.isEmpty;
+    // This supplied CinemaLux title is the Hindi S20 season folder. Its
+    // supplied 9xflix counterpart publishes individual episode records.
+    if(source.host=='cinemalux.motorcycles' && needsEpisodes &&
+        RegExp(r'^Bigg Boss\s*\[\s*Season\s+20\b',caseSensitive:false).hasMatch(original.title.title) &&
+        (source.queryParameters['season']==null||source.queryParameters['season']=='20')){
+      try{
+        final published=Uri.parse('https://9xflix.review/m/bigg-boss-2026-s20/').replace(queryParameters:{
+          'season':'20',if(source.queryParameters['episode']!=null)'episode':source.queryParameters['episode']!});
+        final episodes=await detail(published,force:force);
+        if(RegExp(r'^Bigg Boss\s+2026\s+S20\s+Hindi\b',caseSensitive:false).hasMatch(episodes.title.title) &&
+            episodes.episodes.isNotEmpty && episodes.episodes.every((e)=>e.season==20))return episodes;
+      }catch(_){}
+    }
     if(primary || (!needsEpisodes && !const {'cinegram.tv','7reels.cc'}.contains(source.host)))return original;
     try{
       final query=original.title.title.replaceAll(RegExp(r'\b(?:19|20)\d{2}\b'),'').trim();

@@ -162,7 +162,7 @@ class MayaCatalogProviders {
     final text = _clean(content?.text);
     final languageLabels = doc.querySelectorAll('.custom-links p,.language,.audio,.cinejoy-badge-audio,a[href*="/search-language/"]').map((e) => _clean(e.text)).join(' ');
     final explicit = RegExp(r'Languages?\s*:\s*([^\n<]{1,110})', caseSensitive: false).firstMatch(source)?.group(1) ?? '';
-    final languages = MayaContentLanguage.detect('$languageLabels $explicit');
+    final languages = MayaContentLanguage.detect('$languageLabels $explicit ${uri.host=='9xflix.review'?title:''}');
     final year = RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(title + ' ' + text)?.group(0) ?? '';
     final servers = <MayaCatalogServer>[];
     final downloads = <MayaCatalogDownload>[];
