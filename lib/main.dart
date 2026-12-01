@@ -8373,6 +8373,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
           videoUrl: '', title: _videoTitle, uploader: 'Cinema',
           sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,
+          preparedPlayback: MayaCinemaSession.prepare(Uri.parse(widget.targetUrl)),
         )));
       } finally {
         if (mounted) { setState(() => _loadingPlayback = false); _startCountdown(); }
@@ -13423,6 +13424,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder:(_)=>NativeVideoPlayerScreen(
       videoUrl:'',title:name,uploader:'Cinema',sourcePageUrl:episode.uri.toString(),videoId:id,
       thumbnailUrl:episode.poster.isEmpty?widget.thumbnailUrl:episode.poster,startFullscreen:_isFullscreen,
+      preparedPlayback: MayaCinemaSession.prepare(episode.uri),
     )));
   }
   Future<void> _showEpisodes() async {
@@ -14064,14 +14066,25 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         if (!pending.isCompleted) pending.complete(media);
         setState(() => _cinemaPreparation = null);
       } catch (error) {
-        final available=session.resolved;
-        if(available!=null){_qualityUrl=available.url.toString();_playbackHeaders=available.headers;_playbackFormat=available.format;}
-        if (!pending.isCompleted) pending.complete(null);
-        if (mounted && attempt == _playbackAttempt) setState(() {
-          _cinemaPreparation = null; _hasError = true;
-          _streamError = error is MayaCinemaSourceException ? error.message : 'This source could not provide a video. Please retry.';
-        });
-        return;
+        if (!mounted || attempt != _playbackAttempt) return;
+        final available = session.resolved;
+        if (available == null || session.isDisposed) {
+          if (!pending.isCompleted) pending.complete(null);
+          setState(() {
+            _cinemaPreparation = null; _hasError = true;
+            _streamError = error is MayaCinemaSourceException ? error.message : 'This source could not provide a video. Please retry.';
+          });
+          return;
+        }
+        // A verified stream may still be usable when prebuffering fails.
+        // Let the standard native decoder try it without inventing a URL.
+        realVideoUrl = available.url.toString();
+        _qualityUrl = realVideoUrl;
+        _playbackHeaders = Map.of(available.headers);
+        _playbackFormat = available.format;
+        _sourceDuration = available.duration;
+        if (!pending.isCompleted) pending.complete(available);
+        setState(() => _cinemaPreparation = null);
       }
     }
     if (_social && _qualityUrl == null) {
@@ -14374,23 +14387,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Widget _buildUnifiedPlayback() {
     final preparation = _cinemaPreparation;
     if (_cinema && preparation != null && !preparation.isCompleted) {
-      return MayaCinemaPreparation(
-        key: ObjectKey(preparation),
-        source: Uri.parse(widget.sourcePageUrl),
-        onResolved: (media) {
-          if (mounted && identical(_cinemaPreparation, preparation) && !preparation.isCompleted) {
-            preparation.complete(media);
-          }
-        },
-        onFailed: (message) {
-          if (!mounted || !identical(_cinemaPreparation, preparation) || preparation.isCompleted) return;
-          setState(() {
-            _cinemaPreparation = null;
-            _hasError = true;
-            _streamError = message;
-          });
-          preparation.complete(null);
-        },
+      final session = _cinemaSession;
+      if (session == null) return const ProfessionalLoader(message: 'Preparing your video…');
+      return ValueListenableBuilder<String>(
+        valueListenable: session.status,
+        builder: (_, status, __) => ColoredBox(
+          color: AppThemes.kBg, child: ProfessionalLoader(message: status)),
       );
     }
     if (_hasError)
