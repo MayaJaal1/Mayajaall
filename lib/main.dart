@@ -13551,12 +13551,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final duration = _directPlayer?.value.duration ??
         _betterPlayerController?.videoPlayerController?.value.duration ?? Duration.zero;
     final pos = _position;
-    if (duration <= Duration.zero || pos < const Duration(seconds: 3)) return;
+    if (duration <= Duration.zero) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (!force && now - _lastCinemaProgressSave < 5000) return;
     _lastCinemaProgressSave = now;
     final key = _cinemaProgressKey;
-    final value = duration - pos <= const Duration(seconds: 3) ? 0 : pos.inMilliseconds;
+    final value = MayaCinemaEpisodes.resumePosition(pos, duration).inMilliseconds;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(key, value);
@@ -14249,8 +14249,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               controller.setOverriddenAspectRatio(videoSize.width / videoSize.height);
             }
             final duration = videoValue?.duration ?? Duration.zero;
-            final resume = duration > Duration.zero && startPosition >= duration
-                ? Duration.zero : startPosition;
+            final resume = _cinema && duration > Duration.zero
+                ? MayaCinemaEpisodes.resumePosition(startPosition, duration)
+                : duration > Duration.zero && startPosition >= duration ? Duration.zero : startPosition;
             await controller.seekTo(resume);
             if (!mounted ||
                 attempt != _playbackAttempt ||
@@ -14348,7 +14349,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           showError();
         }
       });
-      await direct.seekTo(direct.value.duration > Duration.zero && startPosition >= direct.value.duration ? Duration.zero : startPosition);
+      await direct.seekTo(_cinema && direct.value.duration > Duration.zero
+          ? MayaCinemaEpisodes.resumePosition(startPosition, direct.value.duration)
+          : direct.value.duration > Duration.zero && startPosition >= direct.value.duration ? Duration.zero : startPosition);
       if (!isActive()) return;
       await direct.setVolume(_volume);
       await direct.setPlaybackSpeed(_playbackSpeed);
