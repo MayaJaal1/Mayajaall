@@ -207,6 +207,25 @@ void main() {
     await expectLater(reopened.page(query: 'uncached'), throwsA(isA<MayaCatalogException>()));
   });
 
+  test('titles indexed on later pages survive a partial remote search', () async {
+    final repo = MayaCatalogRepository(persist: false,
+      client: MockClient((request) async {
+        if (request.url.queryParameters.containsKey('q')) {
+          return cinemaResponse(cinemaListing([
+            cinemaCard('remote-film', 'Example Remote Film'),
+          ]), 200);
+        }
+        return cinemaResponse(cinemaListing([
+          cinemaCard('indexed-film', 'Example Indexed Film'),
+        ]), 200);
+      }));
+    await repo.page(page: 2);
+    final results = await repo.watchPage(query: 'Example').toList();
+    expect(results.last.items.map((e) => e.title),
+      containsAll(['Example Remote Film', 'Example Indexed Film']));
+    expect(results.last.stale, isTrue);
+  });
+
   test('redirects cannot send catalog requests or account data to another origin', () async {
     final calls = <Uri>[];
     final repo = MayaCatalogRepository(persist: false, client: MockClient((request) async {
