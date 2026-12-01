@@ -4,6 +4,7 @@ name: Build MayaJaal APK
     branches:
     - main
     - fix/playback-v17
+    - fix/playback-v18
   workflow_dispatch:
     inputs:
       publish_release:

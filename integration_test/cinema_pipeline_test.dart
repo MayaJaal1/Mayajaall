@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:better_player/better_player.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:mayajaal/maya_catalog_card_script.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -42,6 +44,19 @@ Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async 
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('rendered catalog follows public card routes and keeps their posters',(tester) async {
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking public catalog cards'))));
+    const home='https://7reels.cc/';
+    const document="""<html><body><div data-movie-card="true" role="link" aria-label="Movie fixture" onclick="history.pushState({},'', '/movie/424242/watch')"><img alt="Movie fixture" src="https://7reels.cc/poster.jpg"><p>2026</p></div></body></html>""";
+    final html=await const MethodChannel('mayajaal/cinema').invokeMethod<String>('readDocument',{
+      'source':home,'documentMode':true,'titlePage':false,'documentGroup':'integration:public-cards',
+      'catalogScript':mayaCatalogCardScript,'debugDocuments':{home:document},
+    }).timeout(const Duration(seconds:25));
+    final page=MayaCatalogProviders.parsePage(html!,Uri.parse(home));
+    expect(page.items.length,1);expect(page.items.single.uri.toString(),'https://7reels.cc/movie/424242/watch');
+    expect(page.items.single.poster,'https://7reels.cc/poster.jpg');expect(page.items.single.year,'2026');
+  },timeout:const Timeout(Duration(seconds:40)));
+
   testWidgets('hidden preview resolves a nested frame and hands off buffered video with audio',(tester) async {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Ten-second preview'))));
     const revision=String.fromEnvironment('MAYA_CINEMA_TEST_REV',defaultValue:'main');
