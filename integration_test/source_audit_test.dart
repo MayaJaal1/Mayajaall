@@ -17,6 +17,9 @@ void main(){
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets('report requested provider playback and native audio availability',(tester) async {
     final previous=MayaCatalogRepository.renderDocument;
+    final previousDiagnostics=MayaCatalogRepository.diagnostics;
+    MayaCatalogRepository.diagnostics=(host,stage)=>debugPrint('MAYA_SOURCE_STAGE $host $stage');
+    addTearDown(()=>MayaCatalogRepository.diagnostics=previousDiagnostics);
     MayaCatalogRepository.renderDocument=MayaCatalogBrowser.load;
     addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
     final cases=<String,String>{
@@ -32,6 +35,9 @@ void main(){
       await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking video source'))));
       final source=Uri.parse(entry.value);
       final session=MayaCinemaSession.prepare(source,force:true);
+      final started=DateTime.now();
+      void stage()=>debugPrint('MAYA_SOURCE_STAGE ${entry.key}: ${session.status.value}; lifecycle=${WidgetsBinding.instance.lifecycleState}');
+      session.status.addListener(stage);stage();
       BetterPlayerController? controller;
       final result=<String,dynamic>{'name':entry.key,'source':entry.value,'status':'unavailable'};
       try{
@@ -56,10 +62,12 @@ void main(){
         });
         await controller.pause();
       }catch(error){
+        result['lastStage']=session.status.value;
+        result['elapsedMs']=DateTime.now().difference(started).inMilliseconds;
         result['reason']=error is MayaCinemaSourceException?error.message:error is MayaCatalogException?error.message:
           error is TimeoutException?'Source preparation exceeded the audit limit.':error.runtimeType.toString();
       }finally{
-        controller?.dispose(forceDispose:true);session.dispose();
+        session.status.removeListener(stage);controller?.dispose(forceDispose:true);session.dispose();
         await tester.pumpWidget(const SizedBox.shrink());
       }
       debugPrint('MAYA_SOURCE_AUDIT ${jsonEncode(result)}');

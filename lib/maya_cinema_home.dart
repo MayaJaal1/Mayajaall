@@ -2,32 +2,35 @@ part of 'main.dart';
 
 class MayaCinemaHomeShelf extends StatefulWidget {
   final bool active;
-  const MayaCinemaHomeShelf({super.key,this.active=true});
+  final String? title;
+  final int startIndex;
+  const MayaCinemaHomeShelf({super.key,this.active=true,this.title,this.startIndex=0});
   @override State<MayaCinemaHomeShelf> createState()=>_MayaCinemaHomeShelfState();
 }
 class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCinemaLocaleState<MayaCinemaHomeShelf> {
   StreamSubscription<MayaCatalogPage>? _feed;
+  Timer? _refresh;
   List<MayaCatalogTitle> _items=[];
   @override void initState() {
     super.initState();
-    _feed=MayaCatalogRepository.shared.watchPage().listen((page) {
-      if(mounted)setState(()=>_items=page.items.take(16).toList());
-    },onError:(Object _){});
+    _listen();
+    _refresh=Timer.periodic(const Duration(seconds:30),(_){if(widget.active&&(ModalRoute.of(context)?.isCurrent??false)&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)_listen(force:true);});
   }
-  @override void dispose() {_feed?.cancel();super.dispose();}
+  void _listen({bool force=false}){_feed?.cancel();_feed=MayaCatalogRepository.shared.watchPage(force:force).listen((page){if(mounted)setState(()=>_items=MayaCatalogDisplay.distinct(page.items));},onError:(Object _){});}
+  @override void dispose() {_refresh?.cancel();_feed?.cancel();super.dispose();}
   @override Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     if(_items.isNotEmpty) ...[
       Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
-        Expanded(child:Text(cinemaText('latest'),style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800))),
+        Expanded(child:Text(widget.title??cinemaText('latest'),style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800))),
         TextButton(onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaCatalogScreen())),child:const Text('View all')),
       ])),
       SizedBox(height:214,child:ListView.separated(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16),
-        itemCount:_items.length,separatorBuilder:(_,__)=>const SizedBox(width:12),itemBuilder:(context,index) {
-          final title=_items[index];
+        itemCount:math.min(16,_items.length),separatorBuilder:(_,__)=>const SizedBox(width:12),itemBuilder:(context,index) {
+          final title=_items[(index+(_items.length>widget.startIndex?widget.startIndex:0))%_items.length];
           return SizedBox(width:118,child:InkWell(borderRadius:BorderRadius.circular(13),
             onTap:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaCatalogDetailScreen(source:title.uri,initialTitle:title))),
             child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-              ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:118,height:161,child:_CinemaImage(url:title.poster))),
+              ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:118,height:161,child:MayaCinemaLoopPreview(source:title.uri,title:title.title,poster:title.poster))),
               const SizedBox(height:7),Text(title.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
             ])));
         })),
@@ -58,7 +61,7 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
       if (mounted) _apply(page);
     });
     unawaited(_load());
-    _refresh = Timer.periodic(const Duration(minutes: 2), (_) {
+    _refresh = Timer.periodic(const Duration(seconds: 30), (_) {
       if (widget.active && _foreground && (ModalRoute.of(context)?.isCurrent ?? false)) unawaited(_load(force: true));
     });
   }
@@ -82,7 +85,7 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
 
   void _apply(MayaCatalogPage page) {
     final seen = <String>{};
-    setState(() => _items = page.items.where((t) => t.poster.isNotEmpty && seen.add(t.poster)).take(10).toList());
+    setState(() => _items = MayaCatalogDisplay.distinct(page.items).where((t) => t.poster.isNotEmpty && seen.add(t.poster)).take(10).toList());
     _sync();
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -115,4 +118,17 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
       cards.sort((a, b) => a.$1.compareTo(b.$1));
       return Stack(clipBehavior: Clip.none, children: cards.map((c) => c.$2).toList());
     }));
+}
+
+class MayaCinemaHero extends StatelessWidget {
+  final bool active;
+  final MayaCatalogRepository? repository;
+  const MayaCinemaHero({super.key,this.active=true,this.repository});
+  @override Widget build(BuildContext context)=>SizedBox(height:210,width:double.infinity,child:Stack(alignment:Alignment.center,children:[
+    Positioned.fill(child:MayaCinemaOrbit(active:active,repository:repository)),
+    Center(child:Container(key:const ValueKey('home_orbit_logo'),width:110,height:110,
+      decoration:BoxDecoration(shape:BoxShape.circle,color:Colors.black.withOpacity(.55),border:Border.all(color:AppThemes.kGreen.withOpacity(.35))),
+      child:Center(child:ClipRRect(borderRadius:BorderRadius.circular(18),child:Image.asset('assets/icon/logo.png',width:80,height:80,fit:BoxFit.cover,
+        errorBuilder:(_,__,___)=>const Icon(Icons.movie_filter_rounded,size:55,color:AppThemes.kGreen)))))),
+  ]));
 }

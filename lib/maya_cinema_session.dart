@@ -58,6 +58,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
   final double? _debugMinimum;
   final created = DateTime.now();
   bool get isDisposed=>_disposed;
+  bool get isClaimed=>_claimed;
+  BetterPlayerController? get previewController=>_disposed||_claimed?null:_controller;
   final status = ValueNotifier('Preparing your video…');
   final _media = Completer<MayaCinemaMedia>();
   Future<MayaCinemaMedia> get media => _media.future;
@@ -78,7 +80,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
   Future<void> _start() async {
     unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     try {
+      status.value='Loading title details…';
       detail = await repository.libraryDetail(source);
+      status.value='Finding a video source…';
       if (_disposed) return;
       try {
         await _attempt(detail!);
@@ -123,6 +127,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
   Future<MayaCinemaMedia> _observe(MayaCatalogServer? server, MayaCatalogDetail data) async {
     await _closeNative();
+    status.value='Connecting to ${server?.name??'video source'}…';
     final found = Completer<MayaCinemaMedia>();
     bool checking = false;
     final page = MayaCatalogProviders.playbackPage(data.title.uri);

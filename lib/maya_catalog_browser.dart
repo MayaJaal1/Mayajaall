@@ -17,7 +17,7 @@ class MayaCatalogBrowser {
     if (!Platform.isAndroid || source == null) throw const MayaCatalogException('This library is unavailable on this device.');
     final document = await _bridge.invokeMethod<String>('readDocument', {
       'source':uri.toString(),'documentMode':true,'titlePage':MayaCatalogProviders.isTitle(uri),
-      'documentGroup':MayaCatalogProviders.isTitle(uri)?'detail:${uri.host}:${uri.path}':'catalog:${uri.host}',
+      'documentGroup':MayaCatalogProviders.isTitle(uri)?'detail:${uri.host}:${uri.path}:${['season','episode','s','e'].map((key)=>uri.queryParameters[key]??'').join(':')}':'catalog:${uri.host}',
       if(const {'nightflix.st','7reels.cc'}.contains(uri.host)) 'prepareScript':mayaCinemaPlayerScript(uri,null),
     }).timeout(const Duration(seconds:12));
     if (document==null || document.length<100) throw const MayaCatalogException('This library did not return readable titles.');

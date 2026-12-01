@@ -12,6 +12,8 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   Future<void> _hydrateLocalFeed() => _hydrateFeed ??= () async {
     if (!persist) return;
     final inputs = <String>[];
+    try{final raw=(await SharedPreferences.getInstance()).getString('maya_catalog_seen_v2');if(raw!=null){final data=jsonDecode(raw);if(data is Map)for(final entry in data.entries)if(entry.value is num)_firstSeen['${entry.key}']=(entry.value as num).toInt();}}catch(_){}
+    _seenLoaded=true;
     if (additionalSources) {
       try { inputs.add(await rootBundle.loadString('assets/catalog_seed.json')); } catch (_) {}
     }
@@ -22,7 +24,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
         if (rows is! List) continue;
         for (final row in rows.whereType<Map>()) {
           final title = MayaCatalogTitle.fromJson(row,origin);
-          if (title!=null) _localTitles[title.uri.toString()] = title;
+          if (title!=null){_localTitles[title.uri.toString()] = title;_firstSeen.putIfAbsent(title.uri.toString(),()=>0);}
         }
       } catch (_) {}
     }
@@ -39,13 +41,13 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   void _rememberFeed(List<MayaCatalogTitle> items,{bool latest=false}) {
     final previous=latest?Map<String,MayaCatalogTitle>.of(_localTitles):null;
     if(latest)_localTitles.clear();
-    for(final title in items) _localTitles[title.uri.toString()] = title;
+    for(final title in items){_localTitles[title.uri.toString()] = title;if(_seenLoaded)_firstSeen.putIfAbsent(title.uri.toString(),()=>now().millisecondsSinceEpoch);}
     if(previous!=null)for(final row in previous.entries)_localTitles.putIfAbsent(row.key,()=>row.value);
     while(_localTitles.length>4000) _localTitles.remove(_localTitles.keys.last);
     if(!persist)return;
     _saveFeed?.cancel();
     _saveFeed=Timer(const Duration(milliseconds:300),() async {
-      try { await (await SharedPreferences.getInstance()).setString('maya_catalog_index_v3',jsonEncode(_localTitles.values.map((t)=>t.toJson()).toList())); } catch (_) {}
+      try { final prefs=await SharedPreferences.getInstance();await prefs.setString('maya_catalog_index_v3',jsonEncode(_localTitles.values.map((t)=>t.toJson()).toList()));while(_firstSeen.length>6000)_firstSeen.remove(_firstSeen.keys.first);await prefs.setString('maya_catalog_seen_v2',jsonEncode(_firstSeen)); } catch (_) {}
     });
   }
   Stream<MayaCatalogPage> _watchFeed(MayaCatalogKind kind,String query,int page,bool force,String language) async* {
@@ -85,6 +87,9 @@ extension _MayaFastCatalog on MayaCatalogRepository {
           if(i<rows.length && seen.add(rows[i].uri.toString()))result.add(rows[i]);
         }
       }
+      for(final title in result)_firstSeen.putIfAbsent(title.uri.toString(),()=>now().millisecondsSinceEpoch);
+      final positions={for(var i=0;i<result.length;i++)result[i].uri.toString():i};
+      result.sort((a,b){final newer=(_firstSeen[b.uri.toString()]??0).compareTo(_firstSeen[a.uri.toString()]??0);return newer==0?positions[a.uri.toString()]!.compareTo(positions[b.uri.toString()]!):newer;});
       return result;
     }
     MayaCatalogPage current(List<MayaCatalogTitle> all) => MayaCatalogPage(

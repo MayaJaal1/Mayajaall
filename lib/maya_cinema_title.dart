@@ -11,7 +11,8 @@ class MayaCatalogDetailScreen extends StatefulWidget {
   State<MayaCatalogDetailScreen> createState() => _MayaCatalogDetailScreenState();
 }
 
-class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with MayaCinemaLocaleState<MayaCatalogDetailScreen> {
+class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with MayaCinemaLocaleState<MayaCatalogDetailScreen>, MayaResumeRoute<MayaCatalogDetailScreen> {
+  @override Map<String,dynamic> get resumePlace=>{'type':'title','source':widget.source.toString(),'title':_title.title,'poster':_title.poster,'tab':mayaResumeObserver.tab};
   MayaCatalogRepository get _repo => widget.repository ?? MayaCatalogRepository.shared;
   MayaCatalogDetail? _detail;
   bool _loading = true, _opening = false, _saved = false, _saving = false;
@@ -80,6 +81,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       final detail = await _repo.libraryDetail(uri, force: force);
       if (!mounted || generation != _generation) return;
       setState(() { _detail = detail;_resolvedRoot=Uri.parse(MayaWatchProgress.family(detail.title.uri)); _season = detail.selectedSeason; });
+      rememberPlace();
       await _readProgress();
       await _readSaved();
     } catch (e) {

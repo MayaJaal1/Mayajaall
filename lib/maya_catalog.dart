@@ -15,7 +15,8 @@ class MayaCatalogScreen extends StatefulWidget {
   State<MayaCatalogScreen> createState() => _MayaCatalogScreenState();
 }
 
-class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLocaleState<MayaCatalogScreen> {
+class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLocaleState<MayaCatalogScreen>, MayaResumeRoute<MayaCatalogScreen> {
+  @override Map<String,dynamic> get resumePlace=>{'type':'catalog','kind':_kind.name,'query':_query,'tab':mayaResumeObserver.tab};
   late final TextEditingController _search = TextEditingController(text: widget.initialQuery);
   late MayaCatalogKind _kind = widget.initialKind;
   late String _query = widget.initialQuery.trim();
@@ -73,12 +74,12 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
           onChanged: (value) {
             _debounce?.cancel();
             _debounce = Timer(const Duration(milliseconds: 180), () {
-              if (mounted) setState(() => _query = value.trim());
+              if (mounted){setState(() => _query = value.trim());rememberPlace();}
             });
           },
           onSubmitted: (value) {
             _debounce?.cancel();
-            setState(() => _query = value.trim());
+            setState(() => _query = value.trim());rememberPlace();
           },
           decoration: InputDecoration(
             counterText: '', hintText: cinemaText('search'),
@@ -462,79 +463,10 @@ class _MayaCatalogSearchPanelState extends State<MayaCatalogSearchPanel> with Ma
   );
 }
 
-class MayaCatalogShelf extends StatefulWidget {
-  const MayaCatalogShelf({super.key});
-  @override
-  State<MayaCatalogShelf> createState() => _MayaCatalogShelfState();
-}
-
-class _MayaCatalogShelfState extends State<MayaCatalogShelf> with WidgetsBindingObserver {
-  late Future<MayaCatalogPage> _page = MayaCatalogRepository.shared.page();
-  Timer? _timer;
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _timer = Timer.periodic(const Duration(minutes: 2), (_) {
-      if (mounted && (ModalRoute.of(context)?.isCurrent ?? false) &&
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) _reload();
-    });
-  }
-  void _reload() {
-    setState(() => _page = MayaCatalogRepository.shared.page(force: true));
-  }
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted &&
-        (ModalRoute.of(context)?.isCurrent ?? false)) _reload();
-  }
-  @override
-  void dispose() {
-    _timer?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-  @override
-  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    Padding(
-      padding: const EdgeInsets.fromLTRB(18, 10, 10, 8),
-      child: Row(children: [
-        Icon(Icons.auto_awesome_rounded, color: _cinemaAccent(context), size: 20),
-        const SizedBox(width: 8),
-        const Expanded(child: Text('New on MayaJaal',
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
-        TextButton(
-          onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => const MayaCatalogScreen(),
-          )),
-          child: const Text('View all'),
-        ),
-      ]),
-    ),
-    FutureBuilder<MayaCatalogPage>(
-      future: _page,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) return _CinemaMessage(
-          message: 'Movie library could not refresh.', onRetry: _reload,
-        );
-        final titles = snapshot.data?.items;
-        if (titles == null) return const SizedBox(height: 130,
-          child: Center(child: CircularProgressIndicator()));
-        if (titles.isEmpty) return const SizedBox.shrink();
-        return SizedBox(
-          height: 250,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            scrollDirection: Axis.horizontal,
-            itemCount: titles.length.clamp(0, 18).toInt(),
-            separatorBuilder: (_, __) => const SizedBox(width: 12),
-            itemBuilder: (_, i) => SizedBox(width: 130, child: _CinemaPoster(item: titles[i])),
-          ),
-        );
-      },
-    ),
-    const SizedBox(height: 14),
-  ]);
+class MayaCatalogShelf extends StatelessWidget {
+  final bool active;
+  const MayaCatalogShelf({super.key,this.active=true});
+  @override Widget build(BuildContext context)=>MayaCinemaHomeShelf(active:active,title:'New on MayaJaal',startIndex:8);
 }
 
 Map<String, dynamic> _cinemaRecord(MayaCatalogTitle item, {Uri? source, String? name}) {

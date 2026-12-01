@@ -3,6 +3,7 @@ name: Check playback changes without packaging
   push:
     branches:
     - fix/playback-v17
+    - fix/playback-v18
   workflow_dispatch: {}
 permissions:
   contents: read

@@ -97,6 +97,7 @@ class MayaCatalogProviders {
       uri.path.contains('/episodes/') || RegExp(r'-s\d{1,2}(?:-|/|$)').hasMatch(uri.path)
       ? MayaCatalogKind.series : MayaCatalogKind.movies;
   static Uri playbackPage(Uri source) {
+    if(source.host=='7reels.cc' && source.pathSegments.length==2)return source.replace(path:'${source.path}/watch');
     if (source.host == 'nightflix.st' && !source.path.startsWith('/watch/')) {
       return source.replace(path: '/watch${source.path}');
     }
@@ -180,6 +181,7 @@ class MayaCatalogProviders {
     for (final node in doc.querySelectorAll('video[src],video source[src],iframe[src]:not(#trailerIframeUnique),[data-embed]')) {
       addServer(publicMediaUri(node.attributes['src'] ?? node.attributes['data-embed'], uri));
     }
+    if(uri.host=='7reels.cc'&&servers.length==1&&servers.first.uri.host=='vidfast.vc'){final first=servers.first;servers[0]=MayaCatalogServer(1,first.name,first.uri,direct:first.direct);}
     final selectedEpisode = int.tryParse(uri.queryParameters['episode'] ?? uri.queryParameters['e'] ?? '');
     final requestedSeason = int.tryParse(uri.queryParameters['season'] ?? uri.queryParameters['s'] ?? '');
     for (final anchor in doc.querySelectorAll(r'.entry-content a[href],.entry.clearfix a[href],.custom-links a[href],.wp-content a[href],a.download-button[href],a[href$=".mp4"],a[href$=".mkv"]')) {
@@ -284,9 +286,23 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
   }
   Future<MayaCatalogDetail> _providerDetail(Uri uri, {bool renderPlayback = false}) async {
     final provider = MayaCatalogProviders.forUri(uri)!;
-    var source = await _get(uri, expectedOrigin: provider.origin);
-    if (provider.rendered && MayaCatalogRepository.renderDocument != null) {
-      source = await MayaCatalogRepository.renderDocument!(provider.host=='nightflix.st'?MayaCatalogProviders.playbackPage(uri):uri);
+    final renderer=MayaCatalogRepository.renderDocument;
+    final page=provider.host=='nightflix.st'?MayaCatalogProviders.playbackPage(uri):uri;
+    String source;
+    // These SPAs need their public rendered DOM; a failed preliminary HTTP
+    // request must not prevent the normal WebView session from loading them.
+    if(provider.rendered&&renderer!=null){
+      MayaCatalogRepository.diagnostics?.call(uri.host,'rendered metadata');
+      source=await renderer(page);
+    }else{
+      try{source=await _get(uri,expectedOrigin:provider.origin);}
+      catch(_){
+        // The confirmed Ghostflix access refusal is never retried by swapping
+        // clients. Other supported pages may perform ordinary JS rendering.
+        if(renderer==null||uri.host=='ghostflix.st')rethrow;
+        MayaCatalogRepository.diagnostics?.call(uri.host,'public DOM metadata fallback');
+        source=await renderer(page);
+      }
     }
     return MayaCatalogProviders.parseDetail(source, uri);
   }

@@ -61,6 +61,22 @@ void main() {
     await verifyPlaying(tester,session);
   },timeout:const Timeout(Duration(minutes:3)));
 
+  testWidgets('an advertised player opens normally at top level after an unsupported frame',(tester) async {
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Preparing advertised player'))));
+    const revision=String.fromEnvironment('MAYA_CINEMA_TEST_REV',defaultValue:'main');
+    final video='https://raw.githubusercontent.com/MayaJaal1/Mayajaall/$revision/integration_test/assets/dual_audio.mp4';
+    final source=Uri.parse('https://7reels.cc/movie/424242/watch');
+    const frame='https://vidfast.vc/movie/424242';
+    final previous=MayaCatalogRepository.renderDocument;MayaCatalogRepository.renderDocument=null;
+    addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((_) async=>http.Response('<h1>Advertised fixture</h1><iframe src="$frame"></iframe>',200)));
+    final session=MayaCinemaSession.prepare(source,force:true,repository:repo,debugMinimumDuration:.25,debugDocuments:{
+      source.toString():'<html><body><iframe src="$frame"></iframe></body></html>',
+      frame:'''<html><body><script>if(top!==self){document.write("<h1>Please Disable Sandbox</h1>");}else{document.write('<video autoplay muted preload="auto" src="$video"></video>');}</script></body></html>''',
+    });
+    addTearDown(session.dispose);await verifyPlaying(tester,session);
+  },timeout:const Timeout(Duration(minutes:3)));
+
   testWidgets('a real movie source reaches the MayaJaal native decoder with audio',(tester) async {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Preparing a real movie source'))));
     final session=MayaCinemaSession.prepare(Uri.parse('https://m1.multimovies.courses/movie/drishyam-the-conclusion'),force:true);

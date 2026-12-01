@@ -177,7 +177,7 @@ public final class MayaCinemaResolver {
                 @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){
                     Uri uri=request.getUrl();
                     if(!publicHttps(uri))return true;
-                    return request.isForMainFrame() && !origin(uri).equals(origin(source));
+                    return request.isForMainFrame() && !origin(uri).equals(origin(source)) && (providerPage==null || !origin(uri).equals(origin(providerPage)));
                 }
                 @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
                     // Observe only. The WebView performs the original request and renders it normally.
@@ -230,7 +230,7 @@ public final class MayaCinemaResolver {
                             Set<String> playerHosts=new HashSet<>(java.util.Arrays.asList("vidcore.io","vidfast.vc","vidy.st","player-4aq.pages.dev"));
                             if(publicHttps(frame) && origin(frame).equals(origin(sourceOrigin)) && playerHosts.contains(frame.getHost()) &&
                                 (origins.contains(origin(frame)) || observedOrigins.contains(origin(frame))))
-                                channel.invokeMethod("sourceFailed",null);
+                                {if(!openAdvertisedProvider(frame,mainFrame,data.optString("reason")))channel.invokeMethod("sourceFailed",null);}
                             return;
                         }
                         if("protected".equals(data.optString("type"))){channel.invokeMethod("error","protected");return;}
@@ -285,12 +285,37 @@ public final class MayaCinemaResolver {
                 }
             });
         }
+        Uri providerPage;
+        boolean openAdvertisedProvider(Uri frame,boolean mainFrame,String reason){
+            if(documentMode || mainFrame || providerPage!=null || !"unsupported_frame".equals(reason) || !publicHttps(frame))return false;
+            if(!java.util.Arrays.asList("vidfast.vc","vidy.st","vidcore.io").contains(frame.getHost()))return false;
+            List<String> rootPath=source.getPathSegments(),playerPath=frame.getPathSegments();
+            int offset;
+            if("7reels.cc".equals(source.getHost()))offset=0;
+            else if("nightflix.st".equals(source.getHost()))offset=!rootPath.isEmpty()&&"watch".equals(rootPath.get(0))?1:0;
+            else return false;
+            if(rootPath.size()<offset+2 || playerPath.size()<2 ||
+                !rootPath.get(offset).equals(playerPath.get(0)) || !rootPath.get(offset+1).matches("[0-9]+") ||
+                !rootPath.get(offset+1).equals(playerPath.get(1)))return false;
+            if("tv".equals(playerPath.get(0))){
+                String season=source.getQueryParameter("season"),episode=source.getQueryParameter("episode");
+                if(season==null)season=source.getQueryParameter("s");if(episode==null)episode=source.getQueryParameter("e");
+                if(season==null)season="1";if(episode==null)episode="1";
+                if(playerPath.size()!=4 || !season.equals(playerPath.get(2)) || !episode.equals(playerPath.get(3)))return false;
+            }else if(!"movie".equals(playerPath.get(0)) || playerPath.size()!=2)return false;
+            synchronized(requests){if(!requests.containsKey(frame.toString()))return false;}
+            // Normal navigation to the exact player already advertised and
+            // requested by the page. No sandbox/security settings are changed.
+            providerPage=frame;channel.invokeMethod("status","Opening the advertised video player…");
+            Map<String,String> headers=new HashMap<>();headers.put("Referer",source.toString());
+            web.loadUrl(frame.toString(),headers);return true;
+        }
         void readDocument(){
             if(disposed || stopped || documentReply==null)return;
             if(!prepare.isEmpty())web.evaluateJavascript(prepare,null);
-            String selector=titleDocument?"main h1,h1.entry-title,h1.font-display":"a[href*=\\\"/movie/\\\"] img,a[href*=\\\"/tv/\\\"] img,a[href*=\\\"/watch/\\\"] img";
+            String selector=titleDocument?"main h1,h1.entry-title,h1.font-display,h1.font-bebas,.data h1,.videodetails h1":"a[href*=\\\"/movie/\\\"] img,a[href*=\\\"/tv/\\\"] img,a[href*=\\\"/watch/\\\"] img";
             String js="(()=>{if(((location.hostname==='nightflix.st' && location.pathname.startsWith('/watch/tv/')) || (location.hostname==='7reels.cc' && location.pathname.startsWith('/tv/'))) && document.documentElement.getAttribute('data-maya-episode-ready')!=='1')return '';const ready=document.querySelector('"+selector+"');"+
-                "if(!ready)return '';const copy=document.documentElement.cloneNode(true);copy.querySelectorAll('script,style,noscript,nav,header,footer').forEach(e=>e.remove());return copy.outerHTML.slice(0,1800000);})()";
+                "if(!ready || document.querySelector('.cf-turnstile,.g-recaptcha,.h-captcha,input[name=cf-turnstile-response]') || /just a moment|attention required.*cloudflare/i.test(document.title) || /sorry,? you have been blocked/i.test(document.body?.innerText||''))return '';const copy=document.documentElement.cloneNode(true);copy.querySelectorAll('script,style,noscript,nav,header,footer').forEach(e=>e.remove());return copy.outerHTML.slice(0,1800000);})()";
             web.evaluateJavascript(js,value->{
                 if(disposed || documentReply==null)return;
                 try {

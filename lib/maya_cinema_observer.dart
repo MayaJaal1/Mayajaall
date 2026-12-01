@@ -96,7 +96,7 @@ const mayaCinemaObserverScript = r'''
       const text=(document.body?.innerText||'').trim();
       if(/^Please Disable Sandbox$/i.test(heading) ||
           text.length<512 && /^upstream connect error or disconnect\/reset before headers\./i.test(text)){
-        sent=true;emit({type:'sourceError',frame:location.href,reason:'unavailable'});return;
+        sent=true;emit({type:'sourceError',frame:location.href,reason:/^Please Disable Sandbox$/i.test(heading)?'unsupported_frame':'unavailable'});return;
       }
     }
     if(preferredAudio && !audioChosen){

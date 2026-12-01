@@ -1,6 +1,6 @@
 # Playback changes: verification and release gate
 
-Do not package or release an APK until the requested sources have real playback and audio verification. The checks-only workflow on `fix/playback-v17` does not run Gradle, generate an APK/AAB, or publish a release.
+The user subsequently authorized building v1.7.0 with an honest per-source report. Build run 46670122665 succeeded on the playback branch and generated signed APK/AAB artifacts; no public GitHub Release was published. The separate checks-only workflow still does not package an app.
 
 Implemented for review:
 - Countdown unlocks a manual Play button, independently of missing size metadata.
@@ -27,3 +27,14 @@ Observed in normal public browser interactions:
 | Instagram sample | Earlier independent source inspection found an H264/AAC variant. | Updated Android viewport/audio behavior is unverified on device. |
 
 Latest final code-check CI succeeded: 86 Flutter tests and 13 observer tests; analyzer passed (run 46668870193). These tests and analyzer results are not end-to-end source playback or audible-audio proof. No new APK is delivered.
+
+
+## v1.7.0 Android build audit
+
+Build commit: `74be112bdcabddbe55b569606cdbeeee9441f061`; run: `46670122665`.
+
+86 Flutter tests, 13 observer tests, and 5 Android integration tests completed. The fifth integration case is an availability report, not an assertion that every provider works. The gated native checks confirmed embedded English/Hindi audio switching, hidden nested-frame handoff, Drishyam movie playback with an audio track, and Nine to Six episodes 1 and 2 with audio tracks.
+
+The requested-source audit found: 7reels and Nightflix timed out; Cinegram and the CinemaLux samples could not load their source pages; 9xflix S20E02 had no playable file; the supplied LuxeDrive URL is unsupported by the app resolver. Ghostflix was recorded as previously blocked and was not retried from another network/client. The earlier browser successes are not Android playback successes. See `source-audit-v1.7.0.json` for the exact rows.
+
+APK: `MayaJaal-v1.7.0.apk`, 125009504 bytes; SHA-256 `6d88882ecf28b01d3b7d30049bb78927683f277be6aa5cd7fb6a8ccf9fdf995e`. Archive CRC and APK contents checked; signing certificate matches v1.6.0. These results do not establish universal playback or source availability.

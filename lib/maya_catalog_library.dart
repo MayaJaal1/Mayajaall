@@ -22,7 +22,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
             episodes.episodes.isNotEmpty && episodes.episodes.every((e)=>e.season==20))return episodes;
       }catch(_){}
     }
-    if(primary || (!needsEpisodes && !const {'cinegram.tv','7reels.cc'}.contains(source.host)))return original;
+    if(primary || (!needsEpisodes && source.host!='cinegram.tv'))return original;
     return await matchingDetail(original,source:source,requireEpisodes:needsEpisodes)??original;
   }
 

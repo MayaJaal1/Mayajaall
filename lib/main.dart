@@ -17,6 +17,7 @@ import 'maya_cinema_session.dart';
 import 'maya_cinema_episodes.dart';
 import 'maya_media_choices.dart';
 import 'maya_watch_progress.dart';
+import 'maya_app_resume.dart';
 export 'maya_media_choices.dart' show MayaPlaybackVariant;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
@@ -50,6 +51,8 @@ part 'maya_cinema_title.dart';
 part 'maya_cinema.dart';
 part 'maya_cinema_ui.dart';
 part 'maya_cinema_home.dart';
+part 'maya_cinema_preview.dart';
+part 'maya_app_place.dart';
 part 'maya_cinema_episode_ui.dart';
 part 'maya_channel_post.dart';
 
@@ -414,7 +417,7 @@ class _VideoLoopThumbnailState extends State<VideoLoopThumbnail>
         _stop();
         if (mounted) setState(() {});
       }
-    } else if (!_failed &&
+    } else if (_MayaCinemaLoopPreviewState._active==null && !_failed &&
         !_starting &&
         _controller == null &&
         widget.videoUrl.isNotEmpty &&
@@ -430,6 +433,7 @@ class _VideoLoopThumbnailState extends State<VideoLoopThumbnail>
           if (other.mounted) other.setState(() {});
         }
       }
+      _MayaCinemaLoopPreviewState.stopActive();
       _active.add(this);
       _starting = true;
       unawaited(_start());
@@ -592,7 +596,7 @@ class _VideoLoopThumbnailState extends State<VideoLoopThumbnail>
   }
 
   @override
-  Widget build(BuildContext context) => Stack(
+  Widget build(BuildContext context) => Listener(onPointerDown:(_){_MayaCinemaLoopPreviewState.stopActive();_checkVisibility();},child:Stack(
     fit: StackFit.expand,
     children: [
       _MayaPoster(
@@ -619,7 +623,7 @@ class _VideoLoopThumbnailState extends State<VideoLoopThumbnail>
           ),
         ),
     ],
-  );
+  ));
 }
 
 // ImageProvider is retained across player timer/progress rebuilds. In particular,
@@ -671,7 +675,7 @@ class MayaPosterCache {
   static final _pending = <String>{};
   static Future<void> _writes = Future<void>.value();
   static String _key(String source) =>
-      '${FirebaseAuth.instance.currentUser?.uid ?? 'guest'}:${MayaCommunityApi.videoKey('', source)}';
+      '${MayaJaalAccount.cachedUid ?? 'guest'}:${MayaCommunityApi.videoKey('', source)}';
   static String? peek(String source) =>
       source.isEmpty ? null : _memory[_key(source)];
   static Future<String?> read(String source) async {
@@ -775,7 +779,7 @@ class _MayaPoster extends StatefulWidget {
 class _MayaPosterState extends State<_MayaPoster> {
   ImageProvider? _image;
   String _activeThumb = '';
-  bool _broken = false, _recovering = false, _attempted = false;
+  bool _broken = false, _recovering = false, _attempted = false,_persisted=false;
   Timer? _posterTimer;
   @override
   void initState() {
@@ -823,7 +827,7 @@ class _MayaPosterState extends State<_MayaPoster> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.thumb != widget.thumb ||
         oldWidget.sourceUrl != widget.sourceUrl) {
-      _attempted = false;
+      _attempted = false;_persisted=false;
       _read();
       unawaited(_loadCached());
     }
@@ -879,6 +883,12 @@ class _MayaPosterState extends State<_MayaPoster> {
             width: double.infinity,
             height: double.infinity,
             gaplessPlayback: true,
+            frameBuilder:(_,child,frame,wasSync){
+              if(frame!=null&&!_persisted&&widget.sourceUrl.isNotEmpty&&(widget.thumb??'').startsWith('https://')){
+                _persisted=true;WidgetsBinding.instance.addPostFrameCallback((_){unawaited(MayaPosterCache.remember(widget.sourceUrl,widget.thumb!));});
+              }
+              return child;
+            },
             errorBuilder: (_, __, ___) {
               _broken = true;
               return buildAutoThumbnail(widget.title, isSmall: widget.isSmall);
@@ -1022,6 +1032,8 @@ Widget buildMediaThumbnail(
   BoxFit fit = BoxFit.cover,
   void Function(String base64Thumb)? onFrameCaptured,
 }) {
+  final cinemaSource=Uri.tryParse(sourceUrl);
+  if(loopPreview&&cinemaSource!=null&&MayaCatalogSource.isWatchUri(cinemaSource))return MayaCinemaLoopPreview(source:cinemaSource,title:title,poster:thumb??'',fit:fit);
   if (loopPreview && (videoUrl.isNotEmpty || _isSocialLink(sourceUrl))) {
     return VideoLoopThumbnail(
       videoUrl: videoUrl.isEmpty ? sourceUrl : videoUrl,
@@ -4499,6 +4511,7 @@ class _MyAppState extends State<MyApp> {
           builder: (context, currentTheme, _) {
             return MaterialApp(
               navigatorKey: navigatorKey,
+              navigatorObservers:[mayaResumeObserver],
               title: 'MayaJaal',
               debugShowCheckedModeBanner: false,
               themeMode: ThemeMode.dark,
@@ -5540,16 +5553,27 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
   int _currentIndex = 0;
 
   bool _readingShare = false;
+  bool _openedShare=false;
   bool _adsDrawerOpen = false;
 
   @override
   void initState() {
     super.initState();
+    mayaResumeObserver.enabled=false;
     unawaited(MayaAds.load());
     _shareChannel.setMethodCallHandler((call) async {
       if (call.method == 'shareAvailable') await _openSharedLink();
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) => _openSharedLink());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final place=await MayaAppResume.read(MayaJaalAccount.cachedUid??'guest');
+      if(!mounted)return;
+      final savedTab=place?['tab'];if(savedTab is int)setState(()=>_currentIndex=savedTab.clamp(0,5));
+      mayaResumeObserver.tab=_currentIndex;
+      await _openSharedLink();if(!mounted)return;
+      if(!_openedShare&&place!=null){final screen=mayaResumeScreen(place);if(screen!=null)Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>screen));}
+      mayaResumeObserver.enabled=true;
+      if(!_openedShare&&(place==null||place['type']=='tab'))mayaResumeObserver.selectTab(_currentIndex,ModalRoute.of(context));
+    });
   }
 
   Future<void> _openSharedLink() async {
@@ -5566,6 +5590,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
           final uri = _mediaLink(url);
           if (uri != null &&
               (_isSocialLink(url) || _fileExtension(uri) != null)) {
+            _openedShare=true;
             Navigator.of(context).push<void>(
               MaterialPageRoute(
                 builder: (_) => MayaSocialMediaScreen(source: uri),
@@ -5575,6 +5600,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
           }
           if (uri != null &&
               (_isMayaVideoLink(uri) || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri))) {
+            _openedShare=true;
             Navigator.of(context).push<void>(
               MaterialPageRoute(
                 builder: (_) => _mayaLinkScreen(uri.toString()),
@@ -5583,6 +5609,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             break;
           }
           if (uri != null && TeraBoxResolver.isTeraBoxLink(url)) {
+            _openedShare=true;
             Navigator.of(context).push<void>(
               MaterialPageRoute(
                 builder: (_) => StreamPreviewScreen(targetUrl: uri.toString()),
@@ -5658,6 +5685,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             SoundService.playClick();
             Haptic.selection();
             setState(() => _currentIndex = index);
+            mayaResumeObserver.selectTab(index,ModalRoute.of(context));
           },
           items: const [
             BottomNavigationBarItem(
@@ -6067,24 +6095,42 @@ class _HomeScreenState extends State<HomeScreen>
     with SingleTickerProviderStateMixin, MayaCinemaLocaleState<HomeScreen> {
   final TextEditingController _linkController = TextEditingController();
   final FocusNode _linkFocus = FocusNode();
-  late AnimationController _pulseController;
-  late Animation<double> _pulseAnimation;
+  final ScrollController _homeScroll=ScrollController();
+  Timer? _saveHomeTimer,_restoreHomeTimer;
+  bool _restoringHome=true;
+  late final String _homeOwner=MayaJaalAccount.cachedUid??'guest';
+  Future<void> _restoreHome() async {
+    final prefs=await SharedPreferences.getInstance();if(!mounted)return;
+    if(_linkController.text.isEmpty)_linkController.text=prefs.getString('maya_home_draft_v1_$_homeOwner')??'';
+    final target=prefs.getDouble('maya_home_scroll_v1_$_homeOwner')??0;
+    var ticks=0;_restoreHomeTimer=Timer.periodic(const Duration(milliseconds:100),(timer){
+      if(!mounted){timer.cancel();return;}if(!_homeScroll.hasClients)return;
+      if(_homeScroll.position.maxScrollExtent>=target||++ticks>=30){
+        _homeScroll.jumpTo(target.clamp(0.0,_homeScroll.position.maxScrollExtent));_restoringHome=false;timer.cancel();
+      }
+    });
+  }
+  void _queueHomeSave(){
+    if(_restoringHome)return;_saveHomeTimer?.cancel();_saveHomeTimer=Timer(const Duration(milliseconds:250),_saveHome);
+  }
+  Future<void> _saveHome() async {
+    final offset=_homeScroll.hasClients?_homeScroll.offset:null,draft=_linkController.text;
+    final prefs=await SharedPreferences.getInstance();
+    if(offset!=null&&!_restoringHome)await prefs.setDouble('maya_home_scroll_v1_$_homeOwner',offset);
+    await prefs.setString('maya_home_draft_v1_$_homeOwner',draft);
+  }
 
   @override
   void initState() {
     super.initState();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    )..repeat(reverse: true);
-    _pulseAnimation = Tween<double>(begin: 0.95, end: 1.05).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-    );
+    _homeScroll.addListener(_queueHomeSave);_linkController.addListener(_queueHomeSave);
+    unawaited(_restoreHome());
   }
 
   @override
   void dispose() {
-    _pulseController.dispose();
+    _restoreHomeTimer?.cancel();_saveHomeTimer?.cancel();unawaited(_saveHome());
+    _homeScroll.dispose();
     _linkController.dispose();
     _linkFocus.dispose();
     super.dispose();
@@ -6216,6 +6262,7 @@ class _HomeScreenState extends State<HomeScreen>
       backgroundColor: AppThemes.kBg,
       body: SafeArea(
         child: SingleChildScrollView(
+          key:PageStorageKey('maya_home_$_homeOwner'),controller:_homeScroll,
           child: Column(
             children: [
               Padding(
@@ -6359,92 +6406,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
-              Container(
-                width: double.infinity,
-                height: 210,
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    Positioned.fill(child: MayaCinemaOrbit(active: widget.adsActive)),
-                    Positioned(
-                      left: 18,
-                      child: Text(
-                        'MOVIES\nWEB SERIES\nLIVE TV\n& MORE',
-                        style: TextStyle(
-                          color: Colors.white.withOpacity(0.6),
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.2,
-                          height: 1.4,
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      right: 18,
-                      child: Text(
-                        'Your\nStreaming\nUniverse',
-                        style: TextStyle(
-                          color: AppThemes.kDimGreen.withOpacity(0.85),
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          fontStyle: FontStyle.italic,
-                          height: 1.2,
-                        ),
-                      ),
-                    ),
-                    AnimatedBuilder(
-                      animation: _pulseAnimation,
-                      builder:
-                          (c, _) => Transform.scale(
-                            scale: _pulseAnimation.value,
-                            child: Container(
-                              width: 110,
-                              height: 110,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: AppThemes.kGreen.withOpacity(0.4),
-                                  width: 1.2,
-                                ),
-                              ),
-                              child: Center(
-                                child: Container(
-                                  width: 80,
-                                  height: 80,
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(18),
-                                    border: Border.all(
-                                      color: AppThemes.kGreen,
-                                      width: 1.5,
-                                    ),
-                                  ),
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(16),
-                                    child: Image.asset(
-                                      'assets/icon/logo.png',
-                                      fit: BoxFit.cover,
-                                      errorBuilder:
-                                          (c, e, s) => Container(
-                                            color: Colors.black,
-                                            child: const Icon(
-                                              Icons.movie_filter,
-                                              size: 40,
-                                              color: AppThemes.kGreen,
-                                            ),
-                                          ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                    ),
-                  ],
-                ),
-              ),
-
-              MayaCinemaHomeShelf(active:widget.adsActive),
+              MayaCinemaHero(active:widget.adsActive),
 
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -6484,7 +6446,7 @@ class _HomeScreenState extends State<HomeScreen>
                               ),
                               SizedBox(width: 5),
                               Text(
-                                'MATRIX NEURAL STREAM NODE',
+                                'PASTE A VIDEO LINK',
                                 style: TextStyle(
                                   color: AppThemes.kGreen,
                                   fontSize: 9,
@@ -6605,6 +6567,8 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
+              MayaCinemaHomeShelf(active:widget.adsActive),
+
               // A separate sponsored slot below the stream URL input.
               MayaAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
               const SizedBox(height: 10),
@@ -6642,7 +6606,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
-              const MayaCatalogShelf(),
+              MayaCatalogShelf(active:widget.adsActive),
 
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -7995,7 +7959,8 @@ class StreamPreviewScreen extends StatefulWidget {
 }
 
 class _StreamPreviewScreenState extends State<StreamPreviewScreen>
-    with TickerProviderStateMixin, WidgetsBindingObserver {
+    with TickerProviderStateMixin, WidgetsBindingObserver, MayaResumeRoute<StreamPreviewScreen> {
+  @override Map<String,dynamic> get resumePlace=>{'type':'preview','source':widget.targetUrl,'title':_videoTitle,'poster':_thumbnailUrl,'audio':widget.preferredAudio,'tab':mayaResumeObserver.tab};
   String _streamUrl = '';
   String _videoTitle = 'MayaJaal Video';
   String _uploaderName = '@mayajaal';
@@ -8023,9 +7988,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool _isResolving = false;
   String _resolveError = '';
 
-  late AnimationController _snakeCtrl;
-  late AnimationController _pulseController;
-  late Animation<double> _pulseAnimation;
 
   @override
   void initState() {
@@ -8034,17 +7996,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     _videoTitle = widget.initialTitle.isEmpty ? _videoTitle : widget.initialTitle;
     _thumbnailUrl = widget.initialThumbnail;
 
-    _snakeCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 2),
-    )..repeat();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    )..repeat(reverse: true);
-    _pulseAnimation = Tween<double>(begin: 0.96, end: 1.04).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-    );
 
     if (!MayaJaalAccount.isLoggedIn) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -8218,8 +8169,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     if (!_loadingPlayback) _previewCinema?.dispose();
-    _snakeCtrl.dispose();
-    _pulseController.dispose();
     super.dispose();
   }
 
@@ -8463,137 +8412,13 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     );
   }
 
-  Widget _buildProfessionalCountdown() {
-    return Positioned.fill(
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 4, sigmaY: 4),
-          child: Container(
-            color: Colors.black.withOpacity(0.4),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                SizedBox(
-                  width: 90,
-                  height: 90,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      SizedBox(
-                        width: 90,
-                        height: 90,
-                        child: CircularProgressIndicator(
-                          value: 1.0 - (_countdown / 10.0),
-                          strokeWidth: 4,
-                          backgroundColor: Colors.white12,
-                          valueColor: const AlwaysStoppedAnimation<Color>(
-                            AppThemes.kNeonCyan,
-                          ),
-                        ),
-                      ),
-                      Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            '$_countdown',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 32,
-                              fontWeight: FontWeight.w900,
-                              shadows: [
-                                Shadow(
-                                  color: AppThemes.kNeonCyan,
-                                  blurRadius: 10,
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Text(
-                            'seconds',
-                            style: TextStyle(
-                              color: Colors.white54,
-                              fontSize: 9,
-                              letterSpacing: 2,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 24),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black87,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: AppThemes.kNeonCyan.withOpacity(0.5),
-                      width: 1,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: AppThemes.kNeonCyan.withOpacity(0.2),
-                        blurRadius: 15,
-                        spreadRadius: 2,
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                          color: AppThemes.kNeonCyan,
-                          strokeWidth: 2,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        _countdown > 3
-                            ? 'Preparing your video'
-                            : 'Ready in a moment',
-                        style: const TextStyle(
-                          color: AppThemes.kNeonCyan,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 1.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget _buildProfessionalCountdown()=>Positioned(top:10,right:10,child:Container(
+    padding:const EdgeInsets.symmetric(horizontal:10,vertical:7),
+    decoration:BoxDecoration(color:Colors.black87,borderRadius:BorderRadius.circular(20),border:Border.all(color:AppThemes.kRed.withOpacity(.65))),
+    child:Row(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.timer_outlined,size:15,color:Colors.white70),const SizedBox(width:5),Text('$_countdown s',style:const TextStyle(color:Colors.white,fontWeight:FontWeight.w700))]),
+  ));
 
-  Widget _buildRedSnakePlayButton() {
-    return Semantics(button:true,label:'Play video',child:Material(color:Colors.transparent,
-      child:InkWell(key:const ValueKey('preview_manual_play'),borderRadius:BorderRadius.circular(18),
-        onTap:_loadingPlayback?null:_launchNativePlayer,
-        child:Ink(height:60,padding:const EdgeInsets.symmetric(horizontal:20),
-          decoration:BoxDecoration(borderRadius:BorderRadius.circular(18),
-            gradient:const LinearGradient(colors:[Color(0xFF80F0B6),Color(0xFF38D992)]),
-            boxShadow:[BoxShadow(color:_mayaMint.withOpacity(.16),blurRadius:18,offset:const Offset(0,5))]),
-          child:Row(children:[
-            Container(width:34,height:34,decoration:const BoxDecoration(color:Color(0xFF082D1C),shape:BoxShape.circle),
-              child:_loadingPlayback?const Padding(padding:EdgeInsets.all(8),child:CircularProgressIndicator(strokeWidth:2,color:Colors.white)):const Icon(Icons.play_arrow_rounded,color:Colors.white,size:26)),
-            const SizedBox(width:13),const Expanded(child:Text('Play video',style:TextStyle(color:Color(0xFF062B1B),fontSize:16,fontWeight:FontWeight.w800))),
-            const Icon(Icons.arrow_forward_rounded,color:Color(0xFF082D1C),size:22),
-          ])),
-      )));
-  }
+  Widget _buildRedSnakePlayButton()=>MayaSnakePlayButton(key:const ValueKey('preview_manual_play'),onPressed:_launchNativePlayer,loading:_loadingPlayback);
 
   @override
   Widget build(BuildContext context) {
@@ -8745,31 +8570,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                           fit: StackFit.expand,
                           alignment: Alignment.center,
                           children: [
-                            if (_isResolving)
-                              const Center(
-                                child: ProfessionalLoader(
-                                  message: 'Loading video details…',
-                                ),
-                              )
-                            else if (_resolveError.isNotEmpty)
-                              Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(16),
-                                  child: Text(
-                                    _resolveError,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: AppThemes.kRed,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                              )
-                            else
-                              buildMediaThumbnail(
+                            _isCinema?MayaCinemaLoopPreview(source:Uri.parse(widget.targetUrl),title:_videoTitle,poster:_thumbnailUrl,autoStart:true):buildMediaThumbnail(
                                 _thumbnailUrl.isNotEmpty ? _thumbnailUrl : null,
                                 _videoTitle,
                                 _streamUrl,
+                                sourceUrl:widget.targetUrl,
                                 loopPreview: true,
                                 onFrameCaptured: (b64) {
                                   if (!mounted) return;
@@ -8778,6 +8583,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                   }
                                 },
                               ),
+                            if(_isResolving)const Positioned(bottom:12,left:12,right:12,child:Text('Loading video details…',style:TextStyle(color:Colors.white70,fontSize:11))),
+                            if(_resolveError.isNotEmpty)Positioned(bottom:12,left:12,right:12,child:Text(_resolveError,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:11))),
                             if (!_isReadyToPlay &&
                                 !_isResolving &&
                                 _resolveError.isEmpty)
@@ -9018,7 +8825,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                         Text(
                                           _videoSize.isNotEmpty
                                               ? _videoSize
-                                              : 'Not available',
+                                              : _isCinema?'Auto quality':'Size pending',
                                           style: const TextStyle(
                                             color: AppThemes.kNeonCyan,
                                             fontSize: 12,
@@ -13084,6 +12891,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final Map<String, String> playbackHeaders;
   final String playbackFormat;
   final bool startFullscreen;
+  final bool restorePaused;
   final MayaCinemaSession? preparedPlayback;
   final String? preferredAudio;
 
@@ -13102,6 +12910,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.playbackHeaders = const {},
     this.playbackFormat = '',
     this.startFullscreen = false,
+    this.restorePaused=false,
     this.preparedPlayback,
     this.preferredAudio,
   });
@@ -13112,7 +12921,8 @@ class NativeVideoPlayerScreen extends StatefulWidget {
 }
 
 class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
-    with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen> {
+    with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen>, MayaResumeRoute<NativeVideoPlayerScreen> {
+  @override Map<String,dynamic> get resumePlace=>{'type':'player','source':widget.sourcePageUrl,'title':widget.title,'poster':widget.thumbnailUrl,'uploader':widget.uploader,'videoId':widget.videoId,'audio':_chosenAudio??widget.preferredAudio,'tab':mayaResumeObserver.tab};
   BetterPlayerController? _betterPlayerController;
   VideoPlayerController? _directPlayer;
   int _playbackAttempt = 0;
@@ -13578,7 +13388,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final prefs=await SharedPreferences.getInstance();
       resume=Duration(milliseconds:prefs.getInt(_cinemaProgressKey)??0);
     }
-    if(mounted && _playbackAttempt==0)await _initVideo(startPosition:resume);
+    if(mounted && _playbackAttempt==0)await _initVideo(startPosition:resume,playWhenReady:!widget.restorePaused);
   }
 
   @override
