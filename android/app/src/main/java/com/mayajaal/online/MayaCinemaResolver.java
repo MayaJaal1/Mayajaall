@@ -198,7 +198,9 @@ public final class MayaCinemaResolver {
                     Uri page=Uri.parse(url);
                     if(publicHttps(page) && origin(page).equals(origin(source))){
                         preparationTick=0;
-                        if(documentMode)readDocument();else preparePlayer();
+                        // DOM reads already poll from start; embedded players and poster
+                        // requests can keep onPageFinished pending indefinitely.
+                        if(!documentMode)preparePlayer();
                         channel.invokeMethod("ready",null);
                     }
                 }
@@ -348,6 +350,7 @@ public final class MayaCinemaResolver {
             documentDeadline=System.currentTimeMillis()+(catalogScript.isEmpty()?10000:20000);
             synchronized(requests){requests.clear();}
             web.onResume();web.loadUrl(source.toString());
+            if(documentMode)web.postDelayed(this::readDocument,250);
             if(documentMode)web.postDelayed(()->{
                 if(documentReply!=null){MethodChannel.Result reply=documentReply;documentReply=null;reply.error("CATALOG_TIMEOUT","This library did not return readable titles.",null);dispose();}
             },catalogScript.isEmpty()?10500:20500);

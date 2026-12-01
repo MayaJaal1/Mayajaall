@@ -558,7 +558,10 @@ jobs:
         profile: pixel_2
         disable-animations: true
         emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
-        script: flutter test integration_test -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
+        script: |
+          flutter test integration_test/cinema_pipeline_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
+          flutter test integration_test/audio_tracks_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
+          flutter test integration_test/source_audit_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
     - name: Build release APK
       env:
         MAYAJAAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
