@@ -6,9 +6,10 @@ class MayaCatalogScreen extends StatefulWidget {
   final MayaCatalogKind initialKind;
   final String initialQuery;
   final MayaCatalogRepository? repository;
+  final bool focusSearch;
   const MayaCatalogScreen({
     super.key, this.initialKind = MayaCatalogKind.all,
-    this.initialQuery = '', this.repository,
+    this.initialQuery = '', this.repository,this.focusSearch=false,
   });
   @override
   State<MayaCatalogScreen> createState() => _MayaCatalogScreenState();
@@ -65,12 +66,13 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
         child: TextField(
+          autofocus: widget.focusSearch,
           controller: _search,
           textInputAction: TextInputAction.search,
           maxLength: 200,
           onChanged: (value) {
             _debounce?.cancel();
-            _debounce = Timer(const Duration(milliseconds: 400), () {
+            _debounce = Timer(const Duration(milliseconds: 180), () {
               if (mounted) setState(() => _query = value.trim());
             });
           },
@@ -149,6 +151,8 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
   bool _loading = true, _more = false, _stale = false;
   String _error = '';
   Timer? _refresh;
+  StreamSubscription<MayaCatalogPage>? _feed;
+  Completer<void>? _feedDone;
   DateTime _checked = DateTime.fromMillisecondsSinceEpoch(0);
   @override
   void initState() {
@@ -185,29 +189,30 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
   }
   Future<void> _load({bool force = false, bool quiet = false}) async {
     final generation = ++_generation;
+    if(_feedDone?.isCompleted==false)_feedDone!.complete();
+    await _feed?.cancel();
+    if (!mounted || generation!=_generation) return;
     setState(() {
-      if (!quiet) { _loading = true; _items.clear(); _next = null; }
-      _error = '';
-      _more = false;
+      if (!quiet) { _loading=true;_items.clear();_next=null; }
+      _error='';_more=false;
     });
-    try {
-      final result = await _repo.page(kind: widget.kind, query: widget.query, language: widget.language, force: force);
-      if (!mounted || generation != _generation) return;
+    final done=Completer<void>();
+    _feedDone=done;
+    _feed=_repo.watchPage(kind:widget.kind,query:widget.query,language:widget.language,force:force).listen((result) {
+      if (!mounted || generation!=_generation) return;
       setState(() {
-        _items..clear()..addAll(result.items);
-        _next = result.nextPage;
-        _total = result.total;
-        _stale = result.stale;
-        _checked = DateTime.now();
+        _items..clear()..addAll(result.items);_next=result.nextPage;_total=result.total;
+        _stale=result.stale;_checked=DateTime.now();_loading=false;
       });
-    } catch (e) {
-      if (mounted && generation == _generation) {
-        setState(() => _error = e is MayaCatalogException
-            ? e.message : 'Could not load the library. Check your connection and retry.');
-      }
-    } finally {
-      if (mounted && generation == _generation) setState(() => _loading = false);
-    }
+    },onError:(Object error) {
+      if(mounted && generation==_generation)setState(() {
+        _loading=false;_error=error is MayaCatalogException?error.message:'Could not load the library. Pull down to retry.';
+      });
+    },onDone:() {
+      if(mounted && generation==_generation)setState(()=>_loading=false);
+      if(!done.isCompleted)done.complete();
+    });
+    await done.future;
   }
   Future<void> _loadMore() async {
     final next = _next;
@@ -236,6 +241,8 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
   void dispose() {
     _generation++;
     _refresh?.cancel();
+    _feed?.cancel();
+    if(_feedDone?.isCompleted==false)_feedDone!.complete();
     _scroll.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -421,7 +428,7 @@ class _MayaCatalogSearchPanelState extends State<MayaCatalogSearchPanel> with Ma
     super.didUpdateWidget(oldWidget);
     if (oldWidget.query != widget.query) {
       _debounce?.cancel();
-      _debounce = Timer(const Duration(milliseconds: 400), () {
+      _debounce = Timer(const Duration(milliseconds: 180), () {
         if (mounted) setState(() => _query = widget.query);
       });
     }
@@ -621,9 +628,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     if (_opening) return;
     setState(() => _opening = true);
     final detail = _detail;
-    final target = episode?.uri ??
-        (widget.source.pathSegments.length == 6 ? widget.source :
-          detail?.episodes.isNotEmpty == true ? detail!.episodes.first.uri : widget.source);
+    final target = episode?.uri ?? MayaCinemaEpisodes.start(widget.source,detail);
     final name = episode == null ? _title.title :
         _title.title + ' · S' + episode.season.toString() +
         ' E' + episode.number.toString() + ' · ' + episode.title;
@@ -672,11 +677,6 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
               label: Text(_opening ? 'Opening…' : cinemaText('play')),
             )),
             const SizedBox(width: 10),
-            IconButton.filledTonal(
-              tooltip: cinemaText('download'),
-              onPressed: _loading ? null : () => mayaDownloadCinema(context, widget.source, title.title, title.poster),
-              icon: const Icon(Icons.download_rounded),
-            ),
             IconButton.filledTonal(
               tooltip: _saved ? 'Remove from saved' : 'Save title',
               onPressed: _saving ? null : _bookmark,
@@ -762,7 +762,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
                   child: Text('Episodes are not listed for this season yet.',
                     style: TextStyle(color: Colors.white54)),
                 ),
-                ...data.episodes.map((episode) => ListTile(
+                ...MayaCinemaEpisodes.ordered(data.episodes).map((episode) => ListTile(
                   enabled: !_opening && !_loading,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
                   leading: SizedBox(width: 92, height: 56, child: ClipRRect(

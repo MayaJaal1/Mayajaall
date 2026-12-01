@@ -4,6 +4,8 @@ import 'dart:convert';
 /// The source page stays loaded, preserving its normal iframe origin and session.
 String mayaCinemaPlayerScript(Uri source, int? serverIndex) => _playerScript
     .replaceAll('__MAYA_ORIGIN__', jsonEncode(source.origin))
+    .replaceAll('__MAYA_SEASON__', (int.tryParse(source.queryParameters['season']??'')??1).toString())
+    .replaceAll('__MAYA_EPISODE__', (int.tryParse(source.queryParameters['episode']??'')??1).toString())
     .replaceAll('__MAYA_SERVER__', serverIndex?.toString() ?? 'null');
 
 const _playerScript = r'''
@@ -11,6 +13,12 @@ const _playerScript = r'''
   if (location.origin !== __MAYA_ORIGIN__) return JSON.stringify({ready:false});
   const stage = document.getElementById('cinejoyPlayerArea');
   if (!stage) {
+    if(location.hostname==='cinegram.tv' && location.pathname.startsWith('/tv/')) {
+      const episode=document.querySelector('.episode[data-season="__MAYA_SEASON__"][data-episode="__MAYA_EPISODE__"]');
+      if(episode && window.__mayaEpisode!=='__MAYA_SEASON__:__MAYA_EPISODE__') {
+        window.__mayaEpisode='__MAYA_SEASON__:__MAYA_EPISODE__';window.__mayaSourcePlayRequested=true;episode.click();
+      }
+    }
     const wanted = __MAYA_SERVER__;
     if (location.hostname === 'nightflix.st' && Number.isInteger(wanted)) {
       const names = ['Vidcore AdFree','Vidsu AdFree','Vidme AdFree','Vidru AdFree'];

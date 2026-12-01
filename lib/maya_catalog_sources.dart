@@ -204,10 +204,24 @@ class MayaCatalogProviders {
       } catch (_) {}
     }
     episodes.sort((a, b) => b.number.compareTo(a.number));
+    if(uri.host=='cinegram.tv') {
+      for(final node in doc.querySelectorAll('.episode[data-season][data-episode]')) {
+        final season=int.tryParse(node.attributes['data-season']??'')??0;
+        final number=int.tryParse(node.attributes['data-episode']??'')??0;
+        if(season<1 || number<1)continue;
+        final image=node.querySelector('img');
+        final name=_clean(node.querySelector('.tv_episode_name center')?.text??node.attributes['title']??node.text)
+          .replaceFirst(RegExp(r'^S\d+E\d+\s*[-–:]?\s*',caseSensitive:false),'');
+        episodes.add(MayaCatalogEpisode(uri:uri.replace(queryParameters:{'season':'$season','episode':'$number'}),
+          season:season,number:number,title:name,
+          poster:_imageUri(image?.attributes['data-src']??image?.attributes['src'],uri),overview:_clean(node.querySelector('p')?.text)));
+      }
+    }
     if (uri.host == 'nightflix.st' && servers.isEmpty) {
       for (var i = 0; i < 4; i++) { servers.add(MayaCatalogServer(i, 'Source ${i + 1}', playbackPage(uri))); }
     }
     final seasons = episodes.map((e) => e.season).toSet().toList()..sort();
+    final selectedSeason=int.tryParse(uri.queryParameters['season']??'')??(seasons.isEmpty?1:seasons.first);
     final image = doc.querySelector('.poster img,.movie-poster img,.entry-content img,.entry.clearfix img');
     final poster = _imageUri(image?.attributes['data-src'] ?? image?.attributes['src'] ?? meta('og:image'), uri);
     return MayaCatalogDetail(title: MayaCatalogTitle(uri: uri, title: title, poster: poster, year: year,
@@ -216,7 +230,8 @@ class MayaCatalogProviders {
         doc.querySelector('meta[name="description"]')?.attributes['content']), backdrop: poster,
       language: languages.map((code) => MayaContentLanguage.names[code]).join(' · '),
       quality: _clean(doc.querySelector('.quality-value,.featu')?.text),
-      episodes: episodes, seasons: seasons, selectedSeason: seasons.isEmpty ? 1 : seasons.last,
+      episodes: episodes.where((e)=>e.season==selectedSeason || uri.host=='9xflix.review').toList(), seasons: seasons,
+      selectedSeason:uri.host=='9xflix.review' && seasons.isNotEmpty?seasons.last:selectedSeason,
       servers: servers, downloads: downloads,
       browserPlayback: uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
   }
@@ -238,9 +253,6 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     var source = await _get(uri, expectedOrigin: provider.origin);
     if (provider.rendered && MayaCatalogRepository.renderDocument != null) {
       source = await MayaCatalogRepository.renderDocument!(uri);
-    }
-    if (renderPlayback && uri.host == 'cinegram.tv' && html.parse(source).querySelector('.video-play-button') != null && MayaCatalogRepository.renderDocument != null) {
-      try { source = await MayaCatalogRepository.renderDocument!(uri); } catch (_) {}
     }
     return MayaCatalogProviders.parseDetail(source, uri);
   }

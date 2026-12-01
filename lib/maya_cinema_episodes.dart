@@ -1,0 +1,40 @@
+import 'maya_catalog_data.dart';
+
+/// Episode order comes from published episode records, including the next
+/// season. Never manufacture missing episode numbers or media addresses.
+class MayaCinemaEpisodes {
+  final MayaCatalogRepository repository;
+  MayaCinemaEpisodes({MayaCatalogRepository? repository}) : repository=repository??MayaCatalogRepository.shared;
+  static List<MayaCatalogEpisode> ordered(Iterable<MayaCatalogEpisode> rows) {
+    final unique=<String,MayaCatalogEpisode>{};
+    for(final row in rows)unique.putIfAbsent(row.uri.toString(),()=>row);
+    return unique.values.toList()..sort((a,b) {
+      final season=a.season.compareTo(b.season);
+      return season==0?a.number.compareTo(b.number):season;
+    });
+  }
+  static bool isEpisode(Uri source) => source.queryParameters.containsKey('episode') ||
+      source.pathSegments.length==6 && source.pathSegments[4]=='episode' || source.path.startsWith('/episodes/');
+  static String identity(Uri source) {
+    final query={for(final name in ['season','episode'])if(source.queryParameters.containsKey(name))name:source.queryParameters[name]!};
+    if(source.pathSegments.length==6)query.clear();
+    return '${source.origin}${source.path}?${query.entries.map((e)=>'${e.key}=${e.value}').join('&')}';
+  }
+  static Uri start(Uri source,MayaCatalogDetail? detail) => isEpisode(source) || detail==null || detail.episodes.isEmpty
+      ?source:ordered(detail.episodes).first.uri;
+  Future<MayaCatalogEpisode?> next(Uri source) async {
+    final detail=await repository.detail(source);
+    final rows=ordered(detail.episodes);
+    final index=rows.indexWhere((e)=>identity(e.uri)==identity(source));
+    if(index>=0 && index+1<rows.length)return rows[index+1];
+    if(index<0 && !isEpisode(source) && rows.isNotEmpty)return rows.first;
+    final current=index>=0?rows[index].season:detail.selectedSeason;
+    final later=detail.seasons.where((s)=>s>current).toList()..sort();
+    for(final season in later) {
+      final page=await repository.detail(MayaCatalogSource.seasonUri(source,season));
+      final episodes=ordered(page.episodes.where((e)=>e.season==season));
+      if(episodes.isNotEmpty)return episodes.first;
+    }
+    return null;
+  }
+}

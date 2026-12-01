@@ -49,7 +49,7 @@ class MayaCinemaMedia {
     return true;
   }
 
-  static MayaCinemaMedia? fromEvent(dynamic value) {
+  static MayaCinemaMedia? fromEvent(dynamic value, {double minimumDuration = 120}) {
     if (value is! Map || value['drm'] == true) return null;
     final raw = value['url']?.toString() ?? '';
     if (raw.length > 8192 || raw.contains(RegExp(r'[\r\n\x00]'))) return null;
@@ -69,7 +69,7 @@ class MayaCinemaMedia {
     final seconds = num.tryParse('${value['duration']}');
     if (seconds == null ||
         !seconds.isFinite ||
-        seconds < 120 ||
+        seconds < minimumDuration ||
         seconds > 86400)
       return null;
     final headers = <String, String>{};

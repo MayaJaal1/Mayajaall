@@ -30,7 +30,7 @@ void main() {
       requests.add(request.url);
       final series = request.url.queryParameters['type'] == 'tv';
       return cinemaResponse(cinemaListing([
-        cinemaCard(series ? 'show' : 'film', series ? 'Example Show' : 'Example Film',
+        cinemaCard(series ? 'show' : 'film', request.url.queryParameters['q'] ?? (series ? 'Example Show' : 'Example Film'),
           type: series ? 'series' : 'movie'),
       ]), 200);
     }));
@@ -43,7 +43,7 @@ void main() {
     expect(requests.last.queryParameters['type'], 'tv');
     await tester.enterText(find.byType(TextField), 'A&B movie');
     await tester.pump(const Duration(milliseconds: 450));
-    await waitForCatalog(tester, find.text('Example Show'));
+    await waitForCatalog(tester, find.text('A&B movie'));
     expect(requests.last.queryParameters['q'], 'A&B movie');
     expect(requests.last.queryParameters['sort'], 'latest');
     await tester.pumpWidget(const SizedBox.shrink());

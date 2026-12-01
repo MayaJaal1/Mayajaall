@@ -14,6 +14,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.view.View;
+import android.view.ViewGroup;
+import android.content.pm.ApplicationInfo;
 import androidx.webkit.ScriptHandler;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebViewCompat;
@@ -24,6 +26,7 @@ import io.flutter.plugin.common.StandardMessageCodec;
 import io.flutter.plugin.platform.PlatformView;
 import io.flutter.plugin.platform.PlatformViewFactory;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
@@ -31,6 +34,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import org.json.JSONTokener;
 import org.json.JSONObject;
 
 /** Observe public media during source preparation, then hand it to
@@ -40,9 +47,50 @@ public final class MayaCinemaResolver {
     private final Activity activity;
     private final BinaryMessenger messenger;
     private final ArrayList<Slot> slots = new ArrayList<>();
+    private final MethodChannel service;
+    private final ExecutorService io=Executors.newFixedThreadPool(3);
+    private int nextSession=1000000;
     private boolean closed;
     public MayaCinemaResolver(Activity activity, BinaryMessenger messenger) {
         this.activity=activity; this.messenger=messenger;
+        service=new MethodChannel(messenger,"mayajaal/cinema");
+        service.setMethodCallHandler((call,result)->{
+            Map<?,?> args=call.arguments instanceof Map ? (Map<?,?>)call.arguments : new HashMap<>();
+            if(call.method.equals("open") || call.method.equals("readDocument")) {
+                String group=string(args.get("documentGroup"));
+                if(call.method.equals("readDocument"))for(Slot existing:new ArrayList<>(slots))
+                    if(existing.documentMode && existing.documentGroup.equals(group))existing.dispose();
+                Slot slot=new Slot(activity,nextSession++,args);slots.add(slot);
+                FrameLayout.LayoutParams layout=new FrameLayout.LayoutParams(640,360);
+                slot.root.setTranslationX(-660);slot.root.setAlpha(0.001f);
+                slot.root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                slot.root.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                activity.addContentView(slot.root,layout);
+                if(call.method.equals("readDocument")){slot.documentReply=result;slot.start();}
+                else result.success(slot.id);
+            } else if(call.method.equals("close")) {
+                int id=((Number)args.get("id")).intValue();
+                for(Slot slot:new ArrayList<>(slots))if(slot.id==id)slot.dispose();
+                result.success(null);
+            } else if(call.method.equals("forget")) {
+                MayaCinemaTransport.forget(string(args.get("context")));result.success(null);
+            } else if(call.method.equals("probe") || call.method.equals("download")) {
+                io.execute(()->{
+                    try {
+                        Map<String,Object> reply;
+                        if(call.method.equals("probe")) reply=MayaCinemaTransport.probe(string(args.get("context")),string(args.get("url")));
+                        else {
+                            MethodChannel progress=new MethodChannel(messenger,"mayajaal/cinema_transfer/"+string(args.get("job")));
+                            reply=MayaCinemaTransport.download(activity,string(args.get("context")),string(args.get("url")),string(args.get("destination")),
+                                value->activity.runOnUiThread(()->progress.invokeMethod("progress",value)));
+                        }
+                        activity.runOnUiThread(()->result.success(reply));
+                    } catch(Exception error) {
+                        activity.runOnUiThread(()->result.error("MEDIA_SOURCE",error.getMessage(),null));
+                    }
+                });
+            } else result.notImplemented();
+        });
     }
     public PlatformViewFactory factory() {
         return new PlatformViewFactory(StandardMessageCodec.INSTANCE) {
@@ -54,7 +102,7 @@ public final class MayaCinemaResolver {
     }
     public void pause() { for(Slot slot:new ArrayList<>(slots))slot.pause(); }
     public void resume() { if(!closed)for(Slot slot:new ArrayList<>(slots))slot.resume(); }
-    public void destroy() { closed=true; for(Slot slot:new ArrayList<>(slots))slot.dispose(); slots.clear(); }
+    public void destroy() { closed=true; for(Slot slot:new ArrayList<>(slots))slot.dispose(); slots.clear();service.setMethodCallHandler(null);io.shutdownNow(); }
     private static String string(Object value) { return value==null?"":String.valueOf(value); }
     private static boolean publicHttps(Uri uri) {
         if(uri==null || !"https".equals(uri.getScheme()) || uri.getUserInfo()!=null ||
@@ -73,8 +121,18 @@ public final class MayaCinemaResolver {
         final WebView web;
         final MethodChannel channel;
         final Uri source;
+        final int id;
+        final String contextId=UUID.randomUUID().toString();
+        final boolean documentMode;
+        final boolean titleDocument;
+        final String documentGroup;
+        final double minimumDuration;
+        final Map<?,?> debugDocuments;
+        MethodChannel.Result documentReply;
+        long documentDeadline;
         final String prepare, observer;
         final Set<String> origins = new HashSet<>();
+        final Set<String> observedOrigins=Collections.synchronizedSet(new HashSet<>());
         final LinkedHashMap<String,Map<String,String>> requests=new LinkedHashMap<>();
         ScriptHandler script;
         JavaScriptReplyProxy mediaReply;
@@ -83,6 +141,11 @@ public final class MayaCinemaResolver {
         int preparationTick;
         Slot(Context context,int id,Map<?,?> args) {
             root=new FrameLayout(context);root.setBackgroundColor(Color.BLACK);
+            this.id=id;documentMode=Boolean.TRUE.equals(args.get("documentMode"));titleDocument=Boolean.TRUE.equals(args.get("titlePage"));
+            documentGroup=string(args.get("documentGroup"));
+            Object min=args.get("minimumDuration");minimumDuration=min instanceof Number?Math.max(.25,((Number)min).doubleValue()):120;
+            debugDocuments=(activity.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE)!=0 && args.get("debugDocuments") instanceof Map
+                ?(Map<?,?>)args.get("debugDocuments"):null;
             source=Uri.parse(string(args.get("source")));
             prepare=string(args.get("prepareScript"));observer=string(args.get("observerScript"));
             if(publicHttps(source))origins.add(origin(source));
@@ -98,8 +161,10 @@ public final class MayaCinemaResolver {
             channel=new MethodChannel(messenger,"mayajaal/cinema_source/"+id);
             WebSettings settings=web.getSettings();
             settings.setJavaScriptEnabled(true);
+            settings.setUserAgentString("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
             settings.setDomStorageEnabled(true);
-            settings.setMediaPlaybackRequiresUserGesture(false);
+            settings.setMediaPlaybackRequiresUserGesture(documentMode);
+            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(web,true);
             settings.setAllowFileAccess(false);
             settings.setAllowContentAccess(false);
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -116,11 +181,15 @@ public final class MayaCinemaResolver {
                 @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
                     // Observe only. The WebView performs the original request and renders it normally.
                     if(!stopped && !disposed && publicHttps(request.getUrl()) && "GET".equals(request.getMethod())){
+                        observedOrigins.add(origin(request.getUrl()));
                         synchronized(requests){
                             requests.put(request.getUrl().toString(),new HashMap<>(request.getRequestHeaders()));
-                            while(requests.size()>256)requests.remove(requests.keySet().iterator().next());
+                            while(requests.size()>2048)requests.remove(requests.keySet().iterator().next());
                         }
                     }
+                    if(debugDocuments!=null && debugDocuments.get(request.getUrl().toString()) instanceof String)
+                        return new WebResourceResponse("text/html","UTF-8",new java.io.ByteArrayInputStream(
+                            string(debugDocuments.get(request.getUrl().toString())).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
                     return null;
                 }
                 @Override public void onPageFinished(WebView view,String url){
@@ -128,7 +197,7 @@ public final class MayaCinemaResolver {
                     Uri page=Uri.parse(url);
                     if(publicHttps(page) && origin(page).equals(origin(source))){
                         preparationTick=0;
-                        preparePlayer();
+                        if(documentMode)readDocument();else preparePlayer();
                         channel.invokeMethod("ready",null);
                     }
                 }
@@ -142,9 +211,10 @@ public final class MayaCinemaResolver {
             });
             supported=WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
-            if(supported && !origins.isEmpty()){
-                WebViewCompat.addWebMessageListener(web,"MayaCinemaMedia",origins,(view,message,sourceOrigin,mainFrame,reply)->{
-                    if(disposed || stopped || sent || !publicHttps(sourceOrigin) || !origins.contains(origin(sourceOrigin)))return;
+            if(supported && !origins.isEmpty() && !documentMode){
+                Set<String> frameRules=Collections.singleton("*");
+                WebViewCompat.addWebMessageListener(web,"MayaCinemaMedia",frameRules,(view,message,sourceOrigin,mainFrame,reply)->{
+                    if(disposed || stopped || sent || !publicHttps(sourceOrigin))return;
                     String raw=message.getData();
                     if(raw==null || raw.length()>16384)return;
                     try{
@@ -154,32 +224,39 @@ public final class MayaCinemaResolver {
                         Uri uri=Uri.parse(data.optString("url")),frame=Uri.parse(data.optString("frame"));
                         double duration=data.optDouble("duration",0);
                         if(!publicHttps(uri) || !publicHttps(frame) || !origin(frame).equals(origin(sourceOrigin)) ||
-                            !Double.isFinite(duration) || duration<120 || duration>86400 ||
+                            !Double.isFinite(duration) || duration<minimumDuration || duration>86400 ||
                             data.optString("url").length()>8192)return;
                         Map<String,String> captured;
-                        synchronized(requests){captured=requests.get(uri.toString());}
+                        Map<String,Map<String,String>> observed;
+                        synchronized(requests){
+                            if(!origins.contains(origin(frame)) && !observedOrigins.contains(origin(frame)))return;
+                            captured=requests.get(uri.toString());observed=new HashMap<>(requests);
+                        }
                         if(captured==null){reply.postMessage(uri.toString());return;}
                         Map<String,String> headers=new HashMap<>();
                         headers.put("User-Agent",settings.getUserAgentString());
-                        headers.put("Referer",frame.buildUpon().clearQuery().fragment(null).build().toString());
+                        headers.put("Referer",frame.buildUpon().fragment(null).build().toString());
                         for(Map.Entry<String,String> entry:captured.entrySet()){
                             String name=entry.getKey().toLowerCase(Locale.ROOT),value=entry.getValue();
                             if(value==null || value.length()>2048 || value.contains("\r") || value.contains("\n"))continue;
                             if(name.equals("user-agent"))headers.put("User-Agent",value);
                             if(name.equals("referer") || name.equals("origin")){
                                 Uri ref=Uri.parse(value);
-                                if(publicHttps(ref) && origins.contains(origin(ref)))
+                                if(publicHttps(ref))
                                     headers.put(name.equals("referer")?"Referer":"Origin",name.equals("referer")
-                                        ?ref.buildUpon().clearQuery().fragment(null).build().toString():origin(ref));
+                                        ?ref.buildUpon().fragment(null).build().toString():origin(ref));
                             }
                         }
                         Map<String,Object> output=new HashMap<>();
+                        MayaCinemaTransport.remember(contextId,settings.getUserAgentString(),frame,observed,captured);
+                        headers.put(MayaCinemaTransport.HEADER,contextId);
+                        output.put("context",contextId);
                         output.put("url",uri.toString());output.put("headers",headers);
                         output.put("duration",duration);output.put("format",data.optString("format"));output.put("drm",false);
                         sent=true;mediaReply=reply;channel.invokeMethod("media",output);
                     }catch(Exception ignored){}
                 });
-                script=WebViewCompat.addDocumentStartJavaScript(web,observer,origins);
+                script=WebViewCompat.addDocumentStartJavaScript(web,observer,frameRules);
             }
             channel.setMethodCallHandler((call,result)->{
                 switch(call.method){
@@ -194,6 +271,24 @@ public final class MayaCinemaResolver {
                 }
             });
         }
+        void readDocument(){
+            if(disposed || stopped || documentReply==null)return;
+            String selector=titleDocument?"main h1,h1.entry-title":"a[href*=\\\"/movie/\\\"] img,a[href*=\\\"/tv/\\\"] img,a[href*=\\\"/watch/\\\"] img";
+            String js="(()=>{const ready=document.querySelector('"+selector+"');"+
+                "if(!ready)return '';const copy=document.documentElement.cloneNode(true);copy.querySelectorAll('script,style,noscript,nav,header,footer').forEach(e=>e.remove());return copy.outerHTML.slice(0,1800000);})()";
+            web.evaluateJavascript(js,value->{
+                if(disposed || documentReply==null)return;
+                try {
+                    Object decoded=new JSONTokener(value).nextValue();
+                    if(decoded instanceof String && ((String)decoded).length()>100){
+                        MethodChannel.Result reply=documentReply;documentReply=null;reply.success(decoded);dispose();return;
+                    }
+                }catch(Exception ignored){}
+                if(System.currentTimeMillis()>documentDeadline){
+                    MethodChannel.Result reply=documentReply;documentReply=null;reply.error("CATALOG_TIMEOUT","This library did not return readable titles.",null);dispose();
+                }else web.postDelayed(this::readDocument,250);
+            });
+        }
         void preparePlayer(){
             if(disposed || stopped || sent || preparationTick++>=30)return;
             web.evaluateJavascript(prepare,null);
@@ -201,16 +296,20 @@ public final class MayaCinemaResolver {
         }
         void start(){
             if(disposed || closed)return;
-            if(!supported){channel.invokeMethod("error","webview");return;}
+            if(!supported && !documentMode){channel.invokeMethod("error","webview");return;}
             Set<String> sources=new HashSet<>(java.util.Arrays.asList("m1.multimovies.courses","cinegram.tv","cinemalux.motorcycles","9xflix.review","nightflix.st","net11.cc","ghostflix.st"));
             if(!publicHttps(source) || !sources.contains(source.getHost()) ||
-                !source.getPath().matches("/(movie|movies|series|tv|tvshows|episodes|watch|show|shows|m)/.+") ||
+                !documentMode && !source.getPath().matches("/(movie|movies|series|tv|tvshows|episodes|watch|show|shows|m)/.+") ||
                 source.getPath().contains("..")){
                 channel.invokeMethod("error","source");return;
             }
             stopped=false;sent=false;mediaReply=null;
+            documentDeadline=System.currentTimeMillis()+10000;
             synchronized(requests){requests.clear();}
             web.onResume();web.loadUrl(source.toString());
+            if(documentMode)web.postDelayed(()->{
+                if(documentReply!=null){MethodChannel.Result reply=documentReply;documentReply=null;reply.error("CATALOG_TIMEOUT","This library did not return readable titles.",null);dispose();}
+            },10500);
         }
         void stop(){
             if(disposed)return;
@@ -225,8 +324,10 @@ public final class MayaCinemaResolver {
             stop();disposed=true;resumePending=false;slots.remove(this);
             channel.setMethodCallHandler(null);
             if(script!=null){script.remove();script=null;}
-            if(supported)WebViewCompat.removeWebMessageListener(web,"MayaCinemaMedia");
+            if(supported && !documentMode)WebViewCompat.removeWebMessageListener(web,"MayaCinemaMedia");
             root.removeAllViews();web.destroy();
+            if(root.getParent() instanceof ViewGroup)((ViewGroup)root.getParent()).removeView(root);
+            if(documentReply!=null){documentReply.error("CATALOG_CLOSED","Library request closed.",null);documentReply=null;}
         }
     }
 }

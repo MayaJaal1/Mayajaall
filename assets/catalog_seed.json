@@ -1,0 +1,371 @@
+[
+  {
+    "url": "https://m1.multimovies.courses/movie/cult-1796098403",
+    "title": "Cult",
+    "poster": "https://image.tmdb.org/t/p/w500/vlv3XN2elnUuI05YwiUoEa8xbOo.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/movie/the-jane-austen-book-club",
+    "title": "The Jane Austen Book Club",
+    "poster": "https://image.tmdb.org/t/p/w500/sVxIdkyR0ILotH4CbAMBUqizClf.jpg",
+    "year": "2007",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/series/melbourne-mates",
+    "title": "Melbourne Mates",
+    "poster": "https://image.tmdb.org/t/p/w500/nk6rU7Nn0UjEsioAV8zh2O5MGgY.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/movie/wwe-survivor-series-wargames-2026",
+    "title": "WWE Survivor Series: WarGames 2026",
+    "poster": "https://image.tmdb.org/t/p/w500/bd0RIvxejjzn3aaromB6MXNDmVP.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/movie/ishaara---a-campus-beats-movie",
+    "title": "Ishaara A Campus Beats Movie",
+    "poster": "https://image.tmdb.org/t/p/w500/oZa5fHJjFar1P4Va5oOLLUKYjEf.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/movie/yeh-prem-mol-liya",
+    "title": "Yeh Prem Mol Liya",
+    "poster": "https://image.tmdb.org/t/p/w500/kUxkvh6GMZL4AHNgNDty68yTnwQ.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/movie/gunmaaster-g9",
+    "title": "Gunmaaster G9",
+    "poster": "https://image.tmdb.org/t/p/w500/c1AqNNjlJEbUYo8jt6KSkip1tPp.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/movie/the-hunchback-soul-of-paris",
+    "title": "The Hunchback, Soul of Paris",
+    "poster": "https://image.tmdb.org/t/p/w500/3dHSDFEyUsjwRldplaRGygC5zkJ.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/movie/the-child",
+    "title": "The Child",
+    "poster": "https://image.tmdb.org/t/p/w500/y3oxSIOM8NJulwUITCMP1P3GnIs.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/series/bhedh-sach-ki-keemat",
+    "title": "Bhedh: Sach Ki Keemat",
+    "poster": "https://image.tmdb.org/t/p/w500/aTlGm7KR41bJFlTuQMpPvmBKUYd.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/series/my-journey-to-you",
+    "title": "My Journey to You",
+    "poster": "https://image.tmdb.org/t/p/w500/mkhWfnBNf6oVEmiLzccZTvafWA6.jpg",
+    "year": "2023",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://m1.multimovies.courses/movie/aadarsha-kutumbam-house-no-47---ak47",
+    "title": "Aadarsha Kutumbam House No: 47 - AK47",
+    "poster": "https://image.tmdb.org/t/p/w500/uOo2T5pZmW4APO6o95yLycvTonU.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/movie/202607-the-odyssey",
+    "title": "The Odyssey",
+    "poster": "https://image.tmdb.org/t/p/w342/5rhTDKUhPYvpdQIijFIs5VoWsON.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/tv/9481-south-park",
+    "title": "South Park",
+    "poster": "https://image.tmdb.org/t/p/w342/xJnbMTrJ2fl1AXAKx34U4BPvOhs.jpg",
+    "year": "1997",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/movie/202724-spider-man-brand-new-day",
+    "title": "Spider-Man: Brand New Day",
+    "poster": "https://image.tmdb.org/t/p/w342/iPOn6DinuVyLY17YM9mKuPofV08.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/tv/19556-yellowjackets",
+    "title": "Yellowjackets",
+    "poster": "https://image.tmdb.org/t/p/w342/o4Ql7oU2W3U8RyeDoSREDdKvTlq.jpg",
+    "year": "2021",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/movie/205093-resident-evil",
+    "title": "Resident Evil",
+    "poster": "https://image.tmdb.org/t/p/w342/i7UyjfPio0VFHB9rBUZSFyhOoM8.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/tv/19709-the-lord-of-the-rings-the-rings-of-power",
+    "title": "The Lord of the Rings: The Rings of Power",
+    "poster": "https://image.tmdb.org/t/p/w342/eTQLv1sjLhDBPwI2u0qaqV51HWU.jpg",
+    "year": "2022",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/movie/205873-street-fighter",
+    "title": "Street Fighter",
+    "poster": "https://image.tmdb.org/t/p/w342/dJPT2Uf12X6aFg8i5N67NTpIZ9t.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/tv/20027-tulsa-king",
+    "title": "Tulsa King",
+    "poster": "https://image.tmdb.org/t/p/w342/fwTv3RPRAIy0maOMns5eYRRwnDk.jpg",
+    "year": "2022",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/movie/205877-the-social-reckoning",
+    "title": "The Social Reckoning",
+    "poster": "https://image.tmdb.org/t/p/w342/7jK6NuxVg1XuEV7UdNa6KO03IgZ.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/tv/20170-percy-jackson-and-the-olympians",
+    "title": "Percy Jackson and the Olympians",
+    "poster": "https://image.tmdb.org/t/p/w342/c9loCTYWZpzYBTJBvE3DtRw4DBb.jpg",
+    "year": "2023",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/movie/205926-whalefall",
+    "title": "Whalefall",
+    "poster": "https://image.tmdb.org/t/p/w342/vjTYUTgh9nO88i6HZ4YPRhiFL05.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinegram.tv/tv/33668-one-piece2",
+    "title": "One Piece",
+    "poster": "https://image.tmdb.org/t/p/w342/e3NBGiAifW9Xt8xD5tpARskjccO.jpg",
+    "year": "1999",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/series/melbourne-mates-2026/",
+    "title": "Melbourne Mates 2026",
+    "poster": "https://image.tmdb.org/t/p/w185/nk6rU7Nn0UjEsioAV8zh2O5MGgY.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/series/dark-2017-complete-series-all-episodes-in-4k-sdr-hindi-english-german-in-full-hd-01/",
+    "title": "Dark 2017",
+    "poster": "https://image.tmdb.org/t/p/w185/1DLjjvSWMYo17B7wuz6YikB96hH.jpg",
+    "year": "2017",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/series/roktofolok-2026/",
+    "title": "Bloodlines AKA Roktofolok 2026",
+    "poster": "https://image.tmdb.org/t/p/w185/AwyPJm6ObUU1tlaAhDaUxPYzPqK.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/movies/the-narmada-story-2026/",
+    "title": "The Narmada Story 2026",
+    "poster": "https://image.tmdb.org/t/p/w185/hxuDlxqCcyaB4Z3mk3TPQI1WWtm.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/movies/drones-2026/",
+    "title": "Drones 2026",
+    "poster": "https://image.tmdb.org/t/p/w185/k14luImbnzAhFZzqFKgvVrnOF4D.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/movies/haiku-2026/",
+    "title": "Haiku 2026",
+    "poster": "https://image.tmdb.org/t/p/w185/thZGedKvZnnvuLpNWEA1nmalM7K.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/movies/main-atal-hoon-2024/",
+    "title": "Main Atal Hoon 2024",
+    "poster": "https://image.tmdb.org/t/p/w185/tBiTGjPXGXHpdyPRKSVfAYqxz6R.jpg",
+    "year": "2024",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/series/bigg-boss-s20-episode-65-added-full-download-now-01/",
+    "title": "Bigg Boss [ Season 20 Episode 86 Added ]",
+    "poster": "https://image.tmdb.org/t/p/w185/k5ope1puShzLycqcj3FIoGAPjva.jpg",
+    "year": "2006",
+    "rating": "",
+    "kind": "series",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/movies/o-m-operation-mole-2026-05/",
+    "title": "O.M: Operation Mole 2026",
+    "poster": "https://image.tmdb.org/t/p/w185/vFnFLqXjf7RQfkNxrrys43BZKxJ.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/movies/ramayana-2026-095/",
+    "title": "Ramayana 2026",
+    "poster": "https://image.tmdb.org/t/p/w185/f3yZZw7zIsWo6m9xJStfjDauIZX.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/movies/hanuman-ansh-2026-full-movie-webdl-print-added-4k-01/",
+    "title": "Hanuman Ansh 2026",
+    "poster": "https://image.tmdb.org/t/p/w185/iefsiPPBo80SlKuwbxBOmYbCcxm.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://cinemalux.motorcycles/movies/the-child-2026/",
+    "title": "The Child 2026",
+    "poster": "https://image.tmdb.org/t/p/w185/y3oxSIOM8NJulwUITCMP1P3GnIs.jpg",
+    "year": "2026",
+    "rating": "",
+    "kind": "movies",
+    "languages": []
+  },
+  {
+    "url": "https://9xflix.review/m/escape-room-2-tournament-of-champions-2021/",
+    "title": "Escape Room 2 Tournament of Champions 2021 Hindi English 720p BluRay",
+    "poster": "https://imgshare.info/images/2022/02/18/937bea17e079767f54ff527df131ca55.jpg",
+    "year": "2021",
+    "rating": "",
+    "kind": "movies",
+    "languages": [
+      "hi",
+      "en"
+    ]
+  },
+  {
+    "url": "https://9xflix.review/m/bad-cat-2016/",
+    "title": "Bad Cat 2016 Dual Audio Hindi Eng 720p 480p WEB-DL",
+    "poster": "https://imgshare.info/images/2021/10/16/56f15d9a7f696e5fc1fc06bd5f0c5c2e.jpg",
+    "year": "2016",
+    "rating": "",
+    "kind": "movies",
+    "languages": [
+      "hi"
+    ]
+  },
+  {
+    "url": "https://9xflix.review/m/badass-ravikumar-2025/",
+    "title": "Badass Ravikumar 2025 Hindi 1080p 720p 480p WEB-DL",
+    "poster": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhVTrOQOEjVLVUXTM4FvtZRg4qPkNnwtGv1tQX1pIN2TLF9RybeWVXnG9gnd1e7od82rTAyuY9Ijkk2tH4WDYEZqqCfvuqxwhOLOdpmZzvpJHYsF9ENiBeN_myPaBDAcyT4GVPPX3UxSM8hQI4FaV2-BHcfupiIAzeC5qpX2zBkiUKnI0gKTkjqX-5ink0j/s502/Badass%20Ravi%20Kumar%202025.jpg",
+    "year": "2025",
+    "rating": "",
+    "kind": "movies",
+    "languages": [
+      "hi"
+    ]
+  },
+  {
+    "url": "https://9xflix.review/m/sholay-1975/",
+    "title": "Sholay 1975 Hindi 1080p 720p 480p WEB-DL",
+    "poster": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgWovHAlAUs2Jwsur2Vek8RkXJCXakpVuqUpTMbOlUI9lZhK8RkTKGpxM2RerDPkmX9l_9UnhTimhUp5P4u1hrXNJY_fliW5qGz9-G-hIEpodINczBfPdPpW-EPrh09wFJMFVdlwtfjUQuUKCNO2tJfEiocmfahkVairqy3Foii91czMTWj1D1VaGraLHGa/s502/Sholay%201975.jpg",
+    "year": "1975",
+    "rating": "",
+    "kind": "movies",
+    "languages": [
+      "hi"
+    ]
+  }
+]

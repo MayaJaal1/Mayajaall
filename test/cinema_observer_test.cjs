@@ -13,7 +13,7 @@ function frame(overrides = {}, response = {}) {
   const context = {
     URL, JSON, Set, Number, String,
     location: {protocol: 'https:', href: 'https://player.example.com/embed/42'},
-    document: {hidden: false, querySelectorAll: () => [video],
+    document: {hidden: false, querySelector: () => null, querySelectorAll: () => [video],
       addEventListener: (name, callback) => events.set(name, callback)},
     MayaCinemaMedia: {postMessage: raw => messages.push(JSON.parse(raw))},
     fetch: async url => ({ok: true, url, headers: {get: () => 'application/vnd.apple.mpegurl'}, ...response}),
@@ -96,9 +96,16 @@ test('redirects retain the observed request URL if the final URL cannot be match
   assert.equal(f.messages[1].url, 'https://media.example.com/original');
 });
 
-test('background documents never prepare a new media handoff', () => {
+test('hidden preparation still resolves while Android owns its foreground lifecycle', () => {
   const f = frame();
   f.context.document.hidden = true;
   f.tick();
-  assert.equal(f.messages.length, 0);
+  assert.equal(f.messages.length, 1);
+});
+test('the video master is preferred over a later audio-only playlist', async () => {
+  const f=frame({currentSrc:'blob:https://player.example.com/video'});
+  await f.context.fetch('https://media.example.com/master.m3u8');
+  await f.context.fetch('https://media.example.com/audio/eng.m3u8');
+  f.tick();
+  assert.equal(f.messages[0].url,'https://media.example.com/master.m3u8');
 });

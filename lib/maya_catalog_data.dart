@@ -5,8 +5,10 @@ import 'package:html/parser.dart' as html;
 import 'package:html/dom.dart' as dom;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/services.dart';
 
 part 'maya_catalog_sources.dart';
+part 'maya_catalog_feed.dart';
 
 enum MayaCatalogKind { all, movies, series }
 
@@ -335,6 +337,11 @@ class MayaCatalogRepository {
   final Map<String, (DateTime, MayaCatalogPage)> _pages = {};
   final Map<String, Future<MayaCatalogPage>> _pending = {};
   final Map<String, (DateTime, MayaCatalogDetail)> _details = {};
+  final _feedEvents = StreamController<_MayaFeedEvent>.broadcast();
+  final _liveFeeds = <String,Future<void>>{};
+  final _localTitles = <String,MayaCatalogTitle>{};
+  Future<void>? _hydrateFeed;
+  Timer? _saveFeed;
   MayaCatalogRepository({
     http.Client? client, Uri? origin, this.persist = true, DateTime Function()? clock,
     bool? includeAdditionalSources,
@@ -342,6 +349,10 @@ class MayaCatalogRepository {
        origin = origin ?? MayaCatalogSource.base,
        additionalSources = includeAdditionalSources ?? (client == null && origin == null),
        now = clock ?? DateTime.now;
+
+  Stream<MayaCatalogPage> watchPage({MayaCatalogKind kind = MayaCatalogKind.all,
+    String query = '', int page = 1, bool force = false, String language = ''}) =>
+      this._watchFeed(kind,query.trim(),page,force,language);
 
   Future<String> _get(Uri uri, {Uri? expectedOrigin}) async {
     final allowedOrigin = expectedOrigin ?? origin;

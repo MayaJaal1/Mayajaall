@@ -1,0 +1,65 @@
+import 'dart:async';
+import 'package:better_player/better_player.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:mayajaal/maya_catalog_data.dart';
+import 'package:mayajaal/maya_cinema_session.dart';
+import 'package:mayajaal/maya_media_tracks.dart';
+
+Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async {
+  final media=await session.media.timeout(const Duration(seconds:110));
+  expect(media.headers[MayaCinemaSession.mediaHeader],isNotEmpty);
+  expect(media.headers.keys.map((s)=>s.toLowerCase()),isNot(contains('cookie')));
+  final prepared=await session.takeController();
+  expect(prepared,isNotNull,reason:'The countdown should have initialized the native player.');
+  final controller=prepared!;
+  addTearDown(()=>controller.dispose(forceDispose:true));
+  await tester.pumpWidget(MaterialApp(home:Scaffold(body:BetterPlayer(controller:controller))));
+  await controller.setVolume(1);
+  await controller.play();
+  for(var i=0;i<30;i++) {
+    await tester.pump(const Duration(milliseconds:250));
+    if((controller.videoPlayerController?.value.position??Duration.zero)>const Duration(milliseconds:500))break;
+  }
+  final video=controller.videoPlayerController!.value;
+  expect(video.hasError,isFalse);
+  expect(video.position,greaterThan(const Duration(milliseconds:500)));
+  expect(video.size?.width??0,greaterThan(0));
+  expect(video.volume,1);
+  final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId);
+  expect(tracks,isNotEmpty,reason:'The native player must expose an actual audio track.');
+  await controller.pause();
+  await tester.pumpWidget(const SizedBox.shrink());
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('hidden preview resolves a nested frame and hands off buffered video with audio',(tester) async {
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Ten-second preview'))));
+    const revision=String.fromEnvironment('MAYA_CINEMA_TEST_REV',defaultValue:'main');
+    final video='https://raw.githubusercontent.com/MayaJaal1/Mayajaall/$revision/integration_test/assets/dual_audio.mp4';
+    final source=Uri.parse('https://m1.multimovies.courses/movie/maya-integration-fixture');
+    const frame1='https://frame-one.maya-integration.invalid/start';
+    const frame2='https://frame-two.maya-integration.invalid/player';
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((_) async=>http.Response(
+      '<h1 class="cinejoy-detail-title">Maya audio fixture</h1><div id="playerServerGrid">'
+      '<button class="server-chip" data-server-index="0" data-url="$frame1"><span class="server-name">Public fixture</span></button></div>',200)));
+    final session=MayaCinemaSession.prepare(source,force:true,repository:repo,debugMinimumDuration:.25,debugDocuments:{
+      source.toString():'<html><body><iframe src="$frame1"></iframe></body></html>',
+      frame1:'<html><body><iframe src="$frame2"></iframe></body></html>',
+      frame2:'<html><body><video autoplay muted preload="auto" src="$video"></video></body></html>',
+    });
+    addTearDown(session.dispose);
+    await verifyPlaying(tester,session);
+  },timeout:const Timeout(Duration(minutes:3)));
+
+  testWidgets('a real movie source reaches the MayaJaal native decoder with audio',(tester) async {
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Preparing a real movie source'))));
+    final session=MayaCinemaSession.prepare(Uri.parse('https://m1.multimovies.courses/movie/drishyam-the-conclusion'),force:true);
+    addTearDown(session.dispose);
+    await verifyPlaying(tester,session);
+  },timeout:const Timeout(Duration(minutes:3)));
+}

@@ -11,6 +11,21 @@ configuration, count = re.subn(r'ext\.exoPlayerVersion\s*=\s*"[^\"]+"', 'ext.exo
 if count != 1:
     raise SystemExit('Pinned BetterPlayer ExoPlayer version anchor changed')
 gradle.write_text(configuration)
+data_utils = root / 'DataSourceUtils.kt'
+utils = data_utils.read_text()
+if 'MayaCinemaTransport' not in utils:
+    anchor = '        val dataSourceFactory: DataSource.Factory = DefaultHttpDataSource.Factory()'
+    if utils.count(anchor) != 1:
+        raise SystemExit('Pinned BetterPlayer HTTP factory anchor changed')
+    bridge = '''        val mediaContext = headers?.get("X-Maya-Media-Context")
+        if (!mediaContext.isNullOrEmpty()) {
+            val factory = Class.forName("com.mayajaal.online.MayaCinemaTransport")
+                .getMethod("dataSource", String::class.java, String::class.java, Map::class.java)
+                .invoke(null, mediaContext, userAgent, headers)
+            return factory as DataSource.Factory
+        }
+'''
+    data_utils.write_text(utils.replace(anchor, bridge + anchor, 1))
 source = player.read_text()
 source = source.replace('import com.google.android.exoplayer2.trackselection.TrackSelectionOverrides',
                         'import com.google.android.exoplayer2.trackselection.TrackSelectionOverride')

@@ -1,0 +1,201 @@
+import 'dart:async';
+import 'package:better_player/better_player.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'maya_catalog_data.dart';
+import 'maya_catalog_player_script.dart';
+import 'maya_cinema_links.dart';
+import 'maya_cinema_media.dart';
+import 'maya_cinema_observer.dart';
+
+/// One preparation job survives the countdown-to-player route change.
+/// Android retains the source session and the player is buffered before handoff.
+class MayaCinemaSession with WidgetsBindingObserver {
+  static const bridge = MethodChannel('mayajaal/cinema');
+  static const mediaHeader = 'X-Maya-Media-Context';
+  static final _sessions = <String, MayaCinemaSession>{};
+  static MayaCinemaSession prepare(Uri source, {bool force = false, MayaCatalogRepository? repository,
+      Map<String,String>? debugDocuments, double? debugMinimumDuration}) {
+    final key = source.toString();
+    final cached = _sessions[key];
+    if (!force && cached != null && !cached._disposed && !cached._failed && DateTime.now().difference(cached.created) < const Duration(minutes: 2)) return cached;
+    cached?.dispose();
+    while (_sessions.length >= 3) { _sessions.remove(_sessions.keys.first)?.dispose(); }
+    final session = MayaCinemaSession._(source, repository ?? MayaCatalogRepository.shared, debugDocuments, debugMinimumDuration);
+    _sessions[key] = session;
+    WidgetsBinding.instance.addObserver(session);
+    unawaited(session._start());
+    return session;
+  }
+  MayaCinemaSession._(this.source, this.repository, this._debugDocuments, this._debugMinimum);
+  final Uri source;
+  final MayaCatalogRepository repository;
+  final Map<String,String>? _debugDocuments;
+  final double? _debugMinimum;
+  final created = DateTime.now();
+  final status = ValueNotifier('Preparing your video…');
+  final _media = Completer<MayaCinemaMedia>();
+  Future<MayaCinemaMedia> get media => _media.future;
+  BetterPlayerController? _controller;
+  Future<void>? _buffered;
+  MayaCinemaMedia? resolved;
+  MayaCatalogDetail? detail;
+  bool _disposed = false, _claimed = false;
+  bool _failed = false;
+  int? _nativeId;
+  MethodChannel? _channel;
+  String _context = '';
+  // Consume errors even if a user leaves the countdown before opening playback.
+  void _fail(Object error, [StackTrace? stack]) {
+    _failed = true;
+    if (!_media.isCompleted) _media.completeError(error, stack);
+  }
+  Future<void> _start() async {
+    unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
+    try {
+      detail = await repository.detail(source);
+      if (_disposed) return;
+      final data = detail!;
+      final choices = [...data.servers]..sort((a,b) => (b.name.toLowerCase() == 'vidrift' ? 1 : 0).compareTo(a.name.toLowerCase() == 'vidrift' ? 1 : 0));
+      if (!data.browserPlayback || data.servers.any((s) => s.direct)) {
+        final file = await MayaCinemaLinkResolver.resolve([
+          ...choices.where((s) => s.direct).map((s) => s.uri), ...data.downloads.take(4).map((d) => d.uri),
+        ], source: source);
+        if (_disposed) return;
+        if (file != null) { await _resolved(file); return; }
+        if (!data.browserPlayback) throw const MayaCinemaSourceException('A playable file is not available for this title right now.');
+      }
+      Object? failure;
+      final attempts = choices.isEmpty ? <MayaCatalogServer?>[null] : choices.cast<MayaCatalogServer?>();
+      for (final choice in attempts) {
+        if (_disposed) return;
+        try {
+          final found = await _observe(choice, data);
+          if (_disposed) return;
+          await _resolved(found); return;
+        } catch (error) { failure = error; debugPrint('Cinema source ${source.host}: ${error.runtimeType}'); }
+      }
+      throw failure ?? const MayaCinemaSourceException('No playable stream was returned by this title.');
+    } catch (error, stack) { if (!_disposed) _fail(error, stack); }
+    finally { await _closeNative(); }
+  }
+  Future<MayaCinemaMedia> _observe(MayaCatalogServer? server, MayaCatalogDetail data) async {
+    await _closeNative();
+    final found = Completer<MayaCinemaMedia>();
+    bool checking = false;
+    final page = MayaCatalogProviders.playbackPage(source);
+    final minimum = kDebugMode && _debugMinimum != null ? _debugMinimum! : 120.0;
+    final id = await bridge.invokeMethod<int>('open', {
+      'source': page.toString(), 'prepareScript': mayaCinemaPlayerScript(page, server?.index),
+      'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;'),
+      'minimumDuration': minimum,
+      'serverOrigins': data.servers.map((s) => s.uri.origin).toSet().toList(),
+      if (kDebugMode && _debugDocuments != null) 'debugDocuments': _debugDocuments,
+    });
+    if (id == null || _disposed) {
+      if (id != null) await bridge.invokeMethod<void>('close', {'id': id});
+      throw const MayaCinemaSourceException('Video preparation was closed.');
+    }
+    _nativeId = id;
+    final channel = MethodChannel('mayajaal/cinema_source/$id');_channel = channel;
+    channel.setMethodCallHandler((call) async {
+      if (_disposed || found.isCompleted) return;
+      if (call.method == 'status') { status.value = '${call.arguments}'; return; }
+      if (call.method == 'error') {
+        found.completeError(MayaCinemaSourceException(call.arguments == 'protected'
+          ? 'This source requires protected playback.' : 'The video source could not connect.'));
+      } else if (call.method == 'media' && !checking) {
+        final candidate = MayaCinemaMedia.fromEvent(call.arguments, minimumDuration: minimum);
+        if (candidate == null) return;
+        checking = true;
+        try {
+          status.value = 'Checking video and audio…';
+          final context = '${(call.arguments as Map)['context'] ?? ''}';
+          MayaCinemaMedia checked;
+          if (context.isNotEmpty) {
+            final raw = await bridge.invokeMapMethod<String,dynamic>('probe', {'context':context,'url':candidate.url.toString()}).timeout(const Duration(seconds:12));
+            final address = Uri.tryParse('${raw?['url'] ?? ''}');
+            if (!MayaCinemaMedia.publicHttps(address)) throw const MayaCinemaSourceException('Invalid video response.');
+            _context = context;
+            checked = MayaCinemaMedia(url:address!,headers:Map<String,String>.from(raw?['headers'] ?? {}),
+              format:'${raw?['format'] ?? ''}',duration:candidate.duration);
+          } else { checked = await MayaCinemaProbe.verify(candidate); }
+          if (!found.isCompleted && !_disposed) found.complete(checked);
+        } catch (_) {
+          if (!found.isCompleted) await channel.invokeMethod<void>('rejectMedia', candidate.url.toString());
+        } finally { checking = false; }
+      }
+    });
+    await channel.invokeMethod<void>('start');
+    var activeTicks = 0;
+    final deadline = Timer.periodic(const Duration(milliseconds:250), (timer) {
+      if (found.isCompleted) { timer.cancel(); return; }
+      if (_disposed || (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed && ++activeTicks >= 72)) {
+        timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
+      }
+    });
+    return found.future.whenComplete(deadline.cancel);
+  }
+  Future<void> _resolved(MayaCinemaMedia value) async {
+    if (_disposed) return;
+    resolved = value;
+    status.value = 'Buffering your video…';
+    await _closeNative();
+    _buffered = _prebuffer(value);
+    try { await _buffered; }
+    catch (_) { _controller?.dispose(forceDispose:true);_controller=null;rethrow; }
+    if (!_disposed && !_media.isCompleted) _media.complete(value);
+  }
+  Future<void> _prebuffer(MayaCinemaMedia value) async {
+    final controller = BetterPlayerController(const BetterPlayerConfiguration(
+      autoPlay:false, autoDispose:false, handleLifecycle:false, allowedScreenSleep:false,
+      aspectRatio:null, fit:BoxFit.contain,
+      controlsConfiguration:BetterPlayerControlsConfiguration(showControls:false),
+    ));
+    _controller = controller;
+    final ready = Completer<void>();
+    controller.addEventsListener((event) {
+      if (ready.isCompleted) return;
+      if (event.betterPlayerEventType == BetterPlayerEventType.initialized) ready.complete();
+      if (event.betterPlayerEventType == BetterPlayerEventType.exception) ready.completeError(const MayaCinemaSourceException('The selected source could not be buffered.'));
+    });
+    unawaited(ready.future.catchError((Object _) {}));
+    await controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
+      headers:value.headers,videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null)).timeout(const Duration(seconds:20));
+    await ready.future.timeout(const Duration(seconds:20));
+    if (!_disposed) status.value = 'Ready to play';
+  }
+  Future<BetterPlayerController?> takeController() async {
+    await media;
+    try { await _buffered; } catch (_) { _controller?.dispose(forceDispose:true);_controller=null; }
+    if (_disposed || _claimed) return null;
+    _claimed = true;
+    final controller = _controller;_controller=null;
+    return controller;
+  }
+  Future<void> _closeNative() async {
+    final id = _nativeId;_nativeId=null;
+    _channel?.setMethodCallHandler(null);_channel=null;
+    if (id != null) { try { await bridge.invokeMethod<void>('close',{'id':id}); } catch (_) {} }
+  }
+  void dispose() {
+    if (_disposed) return;_disposed=true;
+    WidgetsBinding.instance.removeObserver(this);
+    _fail(const MayaCinemaSourceException('Video preparation closed.'));
+    _controller?.dispose(forceDispose:true);_controller=null;
+    unawaited(_closeNative());
+    if (_context.isNotEmpty) unawaited(bridge.invokeMethod<void>('forget',{'context':_context}).catchError((Object _) {}));
+    if (identical(_sessions[source.toString()],this)) _sessions.remove(source.toString());
+  }
+}
+
+class MayaCinemaTransfer {
+  static Future<Map<String,dynamic>> download(String context,Uri url,String destination,String job,ValueChanged<double> progress) async {
+    final events = MethodChannel('mayajaal/cinema_transfer/$job');
+    events.setMethodCallHandler((call) async { if(call.method=='progress' && call.arguments is num) progress((call.arguments as num).toDouble()); });
+    try { return await MayaCinemaSession.bridge.invokeMapMethod<String,dynamic>('download',{
+      'context':context,'url':url.toString(),'destination':destination,'job':job,
+    }) ?? {}; } finally { events.setMethodCallHandler(null); }
+  }
+}

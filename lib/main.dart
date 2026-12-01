@@ -13,6 +13,8 @@ import 'maya_cinema_links.dart';
 import 'maya_catalog_browser.dart';
 import 'maya_media_tracks.dart';
 import 'maya_cinema_observer.dart';
+import 'maya_cinema_session.dart';
+import 'maya_cinema_episodes.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:app_links/app_links.dart';
@@ -44,6 +46,7 @@ part 'maya_catalog.dart';
 part 'maya_cinema.dart';
 part 'maya_cinema_ui.dart';
 part 'maya_cinema_home.dart';
+part 'maya_cinema_episode_ui.dart';
 part 'maya_channel_post.dart';
 
 
@@ -54,7 +57,7 @@ const String webClientId =
     '96139047750-5ooi0pbvch98qu447somuurh6k6fmhcj.apps.googleusercontent.com';
 const String oneSignalAppId = '06b99c2b-b3b4-413b-b6cc-480a824f4e25';
 const String kBackendBaseUrl = 'https://www.mayajaal.online';
-const int kAppCurrentVersionCode = 7;
+const int kAppCurrentVersionCode = int.fromEnvironment('MAYA_APP_BUILD_NUMBER',defaultValue:11);
 
 const List<String> kAllowedEmailDomains = ['@gmail.com', '@googlemail.com'];
 
@@ -6434,6 +6437,8 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
+              MayaCinemaHomeShelf(active:widget.adsActive),
+
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
@@ -7992,6 +7997,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _token = '';
   bool _isTeraBox = false;
   bool _isCinema = false;
+  MayaCinemaSession? _previewCinema;
   bool _previewAdRequested = false;
   Future<String?>? _previewAd;
   bool _previewForeground = true;
@@ -8058,6 +8064,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         uri: Uri.parse(widget.targetUrl), title: _videoTitle))['id'].toString();
       _uploaderName = 'Cinema';
       _startCountdown();
+      _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl));
       unawaited(_loadCinemaPreview());
     } else if (_isTeraBox) {
       _rawId = 'terabox_stream_${DateTime.now().millisecondsSinceEpoch}';
@@ -8194,6 +8201,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         _previewAdRequested = true;
         _previewAd = MayaAds.preloadFirstVideo(context);
       }
+      if (_previewClock.ready && _isCinema) unawaited(_launchNativePlayer());
     });
   }
 
@@ -8201,6 +8209,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
+    if (!_loadingPlayback) _previewCinema?.dispose();
     _snakeCtrl.dispose();
     _pulseController.dispose();
     super.dispose();
@@ -8359,7 +8368,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             prepared: _previewAd!.timeout(const Duration(milliseconds: 500), onTimeout: () => null));
         }
         if (!mounted) return;
-        await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
+        await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
           videoUrl: '', title: _videoTitle, uploader: 'Cinema',
           sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,
         )));
@@ -13117,6 +13126,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final Duration sourceDuration;
   final Map<String, String> playbackHeaders;
   final String playbackFormat;
+  final bool startFullscreen;
 
   const NativeVideoPlayerScreen({
     super.key,
@@ -13132,6 +13142,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.sourceDuration = Duration.zero,
     this.playbackHeaders = const {},
     this.playbackFormat = '',
+    this.startFullscreen = false,
   });
 
   @override
@@ -13309,6 +13320,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   late Map<String, String> _playbackHeaders = Map.of(widget.playbackHeaders);
   late String _playbackFormat = widget.playbackFormat;
   Completer<MayaCinemaMedia?>? _cinemaPreparation;
+  MayaCinemaSession? _cinemaSession;
+  MayaCatalogEpisode? _nextEpisode;
+  MayaCinemaSession? _nextCinema;
+  bool _loadingNext = false, _switchingEpisode = false, _nextLookup = false;
   bool get _channelVideo =>
       widget.channelId.isNotEmpty && widget.channelPostId.isNotEmpty;
   String get _channelPostPath =>
@@ -13373,6 +13388,72 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool _relatedLoading = true;
   int _relatedGeneration = 0;
 
+  Future<void> _loadNextEpisode() async {
+    if(!_cinema || _loadingNext)return;
+    _loadingNext=true;
+    try {
+      final source=Uri.parse(widget.sourcePageUrl);
+      final detail=await MayaCatalogRepository.shared.detail(source);
+      if(!mounted)return;
+      final next=await MayaCinemaEpisodes().next(source);
+      if(mounted)setState(() {_nextEpisode=next;_nextLookup=detail.episodes.isNotEmpty || detail.seasons.isNotEmpty;});
+    }catch(_){} finally {_loadingNext=false;}
+  }
+  void _watchEpisodeEnd() {
+    if(!_cinema || _switchingEpisode || _hasError || _adBreakRunning || _resumeAdBusy || _downloadOpening ||
+        ModalRoute.of(context)?.isCurrent!=true)return;
+    final duration=_directPlayer?.value.duration ?? _betterPlayerController?.videoPlayerController?.value.duration ?? Duration.zero;
+    if(duration<=Duration.zero)return;
+    final left=duration-_position;
+    if(_nextEpisode!=null && _nextCinema==null && left<=const Duration(seconds:30) && left>Duration.zero) {
+      _nextCinema=MayaCinemaSession.prepare(_nextEpisode!.uri);
+    }
+    if(!_playing && _position>=duration-const Duration(milliseconds:250))unawaited(_playNextEpisode(automatic:true));
+  }
+  Future<void> _playNextEpisode({bool automatic=false}) async {
+    if(_switchingEpisode || !_cinema)return;
+    if(automatic && (_adBreakRunning || _resumeAdBusy || _downloadOpening || ModalRoute.of(context)?.isCurrent!=true))return;
+    if(_nextEpisode==null && !_loadingNext)await _loadNextEpisode();
+    final next=_nextEpisode;
+    if(next==null || !mounted)return;
+    await _playEpisode(next);
+  }
+  Future<void> _playEpisode(MayaCatalogEpisode episode) async {
+    if(_switchingEpisode || !mounted)return;
+    setState(()=>_switchingEpisode=true);
+    try {await _directPlayer?.pause();await _betterPlayerController?.pause();} catch (_) {}
+    if(_nextCinema?.source!=episode.uri) {_nextCinema?.dispose();_nextCinema=MayaCinemaSession.prepare(episode.uri);}
+    final detail=_cinemaSession?.detail;
+    final series=(detail?.title.title ?? widget.title).replaceFirst(RegExp(r' · S\d+.*$'),'');
+    final name='$series · S${episode.season} E${episode.number} · ${episode.title}';
+    final id=_cinemaRecord(MayaCatalogTitle(uri:episode.uri,title:name))['id'].toString();
+    if(!mounted)return;
+    await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder:(_)=>NativeVideoPlayerScreen(
+      videoUrl:'',title:name,uploader:'Cinema',sourcePageUrl:episode.uri.toString(),videoId:id,
+      thumbnailUrl:episode.poster.isEmpty?widget.thumbnailUrl:episode.poster,startFullscreen:_isFullscreen,
+    )));
+  }
+  Future<void> _showEpisodes() async {
+    if(!_cinema)return;
+    try {
+      final source=Uri.parse(widget.sourcePageUrl);
+      final detail=_cinemaSession?.detail ?? await MayaCatalogRepository.shared.detail(source);
+      if(!mounted)return;
+      await showModalBottomSheet<void>(context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,
+        builder:(sheet)=>_MayaEpisodeSheet(source:source,detail:detail,onSelected:(episode) {
+          Navigator.pop(sheet);unawaited(_playEpisode(episode));
+        }));
+    }catch(_){}
+  }
+  Widget _episodeBar() => Padding(padding:const EdgeInsets.fromLTRB(16,8,16,4),child:Row(children:[
+    TextButton.icon(onPressed:_showEpisodes,icon:const Icon(Icons.playlist_play_rounded),label:const Text('Episodes')),
+    const Spacer(),
+    if(_nextEpisode!=null) FilledButton.icon(
+      onPressed:_switchingEpisode?null:()=>_playNextEpisode(),icon:const Icon(Icons.skip_next_rounded),
+      label:Text('Next · S${_nextEpisode!.season} E${_nextEpisode!.number}'),
+    ),
+  ]));
+
   @override
   void initState() {
     super.initState();
@@ -13389,6 +13470,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               )
               .label;
     }
+    if (_cinema) unawaited(_loadNextEpisode());
+    if (widget.startFullscreen) WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)_toggleSmartFullscreen();});
     if (!_channelVideo) _loadUserPrefs();
     unawaited(_loadCommunity());
     WidgetsBinding.instance.addPostFrameCallback(
@@ -13404,6 +13487,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _positionTicker = Timer.periodic(const Duration(milliseconds: 350), (_) {
       if (mounted) _queueAdResume();
       if (mounted && _isInitialized) {
+        _watchEpisodeEnd();
         final tick = _adClock.elapsedMilliseconds;
         final elapsed = tick - _lastAdTick;
         final position = _position.inMilliseconds;
@@ -13726,7 +13810,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final position = _position;
     try {
       if (_cinema) {
-        // Resolve a fresh stream in this player; never navigate to a source page.
+        // Resolve a fresh stream within the same player.
+        _cinemaSession?.dispose();
+        _cinemaSession = MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl), force:true);
         _qualityUrl = null;
       }
       if (_social) {
@@ -13933,18 +14019,34 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _isInitialized = false;
       _directPlayerReady = false;
     });
+    BetterPlayerController? bufferedCinema;
     String realVideoUrl = (_qualityUrl ?? widget.videoUrl).trim();
     if (_cinema && realVideoUrl.isEmpty) {
       final pending = Completer<MayaCinemaMedia?>();
+      final session = _cinemaSession ??= MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl));
       setState(() => _cinemaPreparation = pending);
-      final media = await pending.future;
-      if (!mounted || attempt != _playbackAttempt || media == null) return;
-      realVideoUrl = media.url.toString();
-      _qualityUrl = realVideoUrl;
-      _playbackHeaders = Map.of(media.headers);
-      _playbackFormat = media.format;
-      _sourceDuration = media.duration;
-      setState(() => _cinemaPreparation = null);
+      try {
+        final media = await session.media;
+        if (!mounted || attempt != _playbackAttempt) return;
+        realVideoUrl = media.url.toString();
+        _qualityUrl = realVideoUrl;
+        _playbackHeaders = Map.of(media.headers);
+        _playbackFormat = media.format;
+        _sourceDuration = media.duration;
+        bufferedCinema = await session.takeController();
+        if (!mounted || attempt != _playbackAttempt) { bufferedCinema?.dispose(forceDispose:true); return; }
+        if (!pending.isCompleted) pending.complete(media);
+        setState(() => _cinemaPreparation = null);
+      } catch (error) {
+        final available=session.resolved;
+        if(available!=null){_qualityUrl=available.url.toString();_playbackHeaders=available.headers;_playbackFormat=available.format;}
+        if (!pending.isCompleted) pending.complete(null);
+        if (mounted && attempt == _playbackAttempt) setState(() {
+          _cinemaPreparation = null; _hasError = true;
+          _streamError = error is MayaCinemaSourceException ? error.message : 'This source could not provide a video. Please retry.';
+        });
+        return;
+      }
     }
     if (_social && _qualityUrl == null) {
       try {
@@ -14058,7 +14160,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       headers: headers,
     );
 
-    final controller = BetterPlayerController(config);
+    final controller = bufferedCinema ?? BetterPlayerController(config);
     _betterPlayerController = controller;
     final initialized = Completer<void>();
     bool starting = false;
@@ -14091,16 +14193,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       unawaited(_checkStreamFailure(attempt, stream, headers));
     }
 
-    controller.addEventsListener((event) {
-      if (!mounted || !identical(_betterPlayerController, controller)) return;
-      if (event.betterPlayerEventType == BetterPlayerEventType.exception) {
-        _decoderHint =
-            '${event.parameters?['exception'] ?? 'Decoder initialization failed'}';
-        showFailure();
-      } else if (event.betterPlayerEventType ==
-              BetterPlayerEventType.initialized &&
-          !initialized.isCompleted &&
-          !starting) {
+    void startInitialized() {
+      if (starting || initialized.isCompleted) return;
         starting = true;
         unawaited(() async {
           try {
@@ -14132,12 +14226,24 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             showFailure();
           }
         }());
+    }
+    controller.addEventsListener((event) {
+      if (!mounted || !identical(_betterPlayerController, controller)) return;
+      if (event.betterPlayerEventType == BetterPlayerEventType.finished) {
+        unawaited(_playNextEpisode(automatic:true));
+      } else if (event.betterPlayerEventType == BetterPlayerEventType.exception) {
+        _decoderHint = '${event.parameters?['exception'] ?? 'Decoder initialization failed'}';
+        showFailure();
+      } else if (event.betterPlayerEventType == BetterPlayerEventType.initialized) {
+        startInitialized();
       }
     });
     try {
-      await controller
-          .setupDataSource(dataSource)
-          .timeout(Duration(seconds: isHls ? 30 : 20));
+      if (bufferedCinema == null) {
+        await controller.setupDataSource(dataSource).timeout(Duration(seconds: isHls ? 30 : 20));
+      } else if (controller.videoPlayerController?.value.initialized == true) {
+        startInitialized();
+      }
       await initialized.future.timeout(Duration(seconds: isHls ? 30 : 20));
     } catch (_) {
       showFailure();
@@ -14151,6 +14257,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     Duration startPosition,
     bool playWhenReady,
   ) async {
+    if (headers.containsKey(MayaCinemaSession.mediaHeader)) {
+      if(mounted && attempt==_playbackAttempt)setState(() {
+        _hasError=true;
+        _streamError='This source could not play on this device. Retry another source or use Download.';
+      });
+      return;
+    }
     final direct = VideoPlayerController.networkUrl(
       stream,
       httpHeaders: headers,
@@ -14304,6 +14417,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                             'Quality',
                             _showQualityDialog,
                           ),
+                          if (_nextEpisode!=null) _control(Icons.skip_next_rounded,'Next episode',()=>_playNextEpisode()),
+                          if (_cinema && _nextLookup) _control(Icons.playlist_play_rounded,'Episodes',_showEpisodes),
                           _control(Icons.translate_rounded, cinemaText('audio'),
                             () => mayaShowPlaybackLanguages(context, _betterPlayerController)),
                           Expanded(
@@ -14492,11 +14607,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (preparation != null && !preparation.isCompleted) preparation.complete(null);
     _cinemaPreparation = null;
     _betterPlayerController?.dispose(forceDispose: true);
+    _cinemaSession?.dispose();
     final direct = _directPlayer;
     _directPlayer = null;
     if (direct != null) unawaited(direct.dispose());
-    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    if (!_switchingEpisode) {
+      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    if (!_switchingEpisode) _nextCinema?.dispose();
     super.dispose();
   }
 
@@ -15347,6 +15466,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 vertical: 16,
               ),
               children: [
+                if (_cinema && _nextLookup) _episodeBar(),
                 const MayaAdSlot(key: ValueKey('player_banner')),
                 Text(
                   widget.title,
@@ -16971,48 +17091,44 @@ class MayaDownloads {
     try {
       final folder = await directory(uid);
       partial = File('${folder.path}/$id.part');
-      final request = await client.getUrl(source);
-      for (final entry in headers.entries) {
-        if (entry.value.contains(RegExp(r'[\r\n\x00]'))) continue;
-        request.headers.set(entry.key, entry.value);
-      }
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
-      );
-      final mime = response.headers.contentType?.mimeType ?? '';
-      final extension =
-          _fileTypes[mime] ??
-          (mime == 'application/octet-stream' || mime == 'binary/octet-stream'
-              ? _fileExtension(source) ?? _fileExtension(Uri(path: name)) ??
-                (const {'mp4', 'mkv', 'webm'}.contains(verifiedFormat) ? '.$verifiedFormat' : null)
-              : null);
-      if (response.statusCode != HttpStatus.ok ||
-          extension == null ||
-          source.path.toLowerCase().endsWith('.m3u8')) {
-        throw const FormatException(
-          'This link does not return a supported file.',
-        );
-      }
-      final filename =
-          name.toLowerCase().endsWith(extension) ? name : '$name$extension';
-      sink = partial.openWrite();
+      var mime = '';
+      String? extension;
       var received = 0;
-      await for (final chunk in response.timeout(const Duration(seconds: 30))) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (response.contentLength > 0) {
-          job.update(
-            (received / response.contentLength).clamp(0.0, 1.0).toDouble(),
-          );
+      var expected = -1;
+      final mediaContext = headers[MayaCinemaSession.mediaHeader] ?? '';
+      if (mediaContext.isNotEmpty) {
+        final file = await MayaCinemaTransfer.download(mediaContext, source, partial.path, id, job.update);
+        mime = '${file['mime'] ?? ''}';
+        extension = _fileTypes[mime];
+        received = await partial.length();
+        expected = (file['size'] as num?)?.toInt() ?? -1;
+      } else {
+        final request = await client.getUrl(source);
+        for (final entry in headers.entries) {
+          if (entry.key == MayaCinemaSession.mediaHeader || entry.value.contains(RegExp(r'[\r\n\x00]'))) continue;
+          request.headers.set(entry.key, entry.value);
         }
+        final response = await request.close().timeout(const Duration(seconds:30));
+        mime = response.headers.contentType?.mimeType ?? '';
+        extension = _fileTypes[mime] ??
+          (mime == 'application/octet-stream' || mime == 'binary/octet-stream'
+            ? _fileExtension(source) ?? _fileExtension(Uri(path:name)) ??
+              (const {'mp4','mkv','webm'}.contains(verifiedFormat) ? '.$verifiedFormat' : null) : null);
+        if (response.statusCode != HttpStatus.ok || extension == null || source.path.toLowerCase().endsWith('.m3u8')) {
+          throw const FormatException('This link does not return a supported file.');
+        }
+        expected = response.contentLength;
+        sink = partial.openWrite();
+        await for (final chunk in response.timeout(const Duration(seconds:30))) {
+          sink.add(chunk); received += chunk.length;
+          if (expected > 0) job.update((received / expected).clamp(0.0,1.0).toDouble());
+        }
+        await sink.flush();await sink.close();sink=null;
       }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-      if (received == 0 ||
-          (response.contentLength >= 0 && received != response.contentLength)) {
+      if (received==0 || extension==null || expected>=0 && received!=expected) {
         throw const FormatException('Incomplete download.');
       }
+      final filename = name.toLowerCase().endsWith(extension) ? name : '$name$extension';
       final completed = await partial.rename('${folder.path}/${id}_$filename');
       // Publish only a fully received file. A failed public export must not
       // destroy the completed private download or its offline playback.
