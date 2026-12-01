@@ -8370,10 +8370,14 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             prepared: _previewAd!.timeout(const Duration(milliseconds: 500), onTimeout: () => null));
         }
         if (!mounted) return;
+        // Metadata is optional. Transfer the session independently of the
+        // displayed quality/runtime and leave stream validation to the player.
+        final session = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl));
+        _previewCinema = session;
         await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
           videoUrl: '', title: _videoTitle, uploader: 'Cinema',
           sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,
-          preparedPlayback: MayaCinemaSession.prepare(Uri.parse(widget.targetUrl)),
+          preparedPlayback: session,
         )));
       } finally {
         if (mounted) { setState(() => _loadingPlayback = false); _startCountdown(); }
@@ -8850,7 +8854,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
                   const MayaAdSlot(key: ValueKey('waiting_above_play')),
                   const SizedBox(height: 16),
-                  if (_isReadyToPlay && !_isResolving && _resolveError.isEmpty)
+                  if (_isReadyToPlay && (_isCinema || (!_isResolving && _resolveError.isEmpty)))
                     _buildRedSnakePlayButton()
                   else if (!_isResolving && _resolveError.isEmpty)
                     Container(
@@ -9038,7 +9042,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'FILE SIZE',
+                                          _isCinema ? 'QUALITY / DURATION' : 'FILE SIZE',
                                           style: TextStyle(
                                             color: Colors.white.withOpacity(
                                               0.4,
@@ -9051,7 +9055,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                         Text(
                                           _videoSize.isNotEmpty
                                               ? _videoSize
-                                              : 'N/A',
+                                              : 'Not available',
                                           style: const TextStyle(
                                             color: AppThemes.kNeonCyan,
                                             fontSize: 12,
@@ -15469,15 +15473,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         },
         child: Scaffold(
           backgroundColor: Colors.black,
-          body: SafeArea(
-            child: Column(
-              children: [
-                Expanded(child: _buildUnifiedPlayback()),
-                if (!_screenLocked)
-                  const MayaAdSlot(key: ValueKey('fullscreen_player_banner')),
-              ],
-            ),
-          ),
+          // Fullscreen is reserved for video and its controls only.
+          body: SafeArea(child: SizedBox.expand(child: _buildUnifiedPlayback())),
         ),
       );
     return Scaffold(
