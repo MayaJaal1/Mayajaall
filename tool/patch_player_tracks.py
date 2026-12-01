@@ -116,8 +116,11 @@ if "MethodChannel('mayajaal/cinema')" not in metadata:
 controller = Path(sys.argv[1]) / 'lib/src/core/better_player_controller.dart'
 configuration = controller.read_text()
 anchor = '              asmsSegments: asmsSubtitle.segments,\n'
-if anchor in configuration and anchor + '              headers: _getHeaders(),\n' not in configuration:
-    controller.write_text(configuration.replace(anchor, anchor + '              headers: _getHeaders(),\n', 1))
+header_line = '              headers: {for (final entry in _getHeaders().entries) if (entry.value != null) entry.key: entry.value!},\n'
+configuration = configuration.replace('              headers: _getHeaders(),\n', header_line)
+if anchor in configuration and anchor + header_line not in configuration:
+    configuration = configuration.replace(anchor, anchor + header_line, 1)
+controller.write_text(configuration)
 subtitles = Path(sys.argv[1]) / 'lib/src/subtitles/better_player_subtitles_factory.dart'
 source = subtitles.read_text()
 if 'BetterPlayerAsmsUtils.getDataFromUrl' not in source:
