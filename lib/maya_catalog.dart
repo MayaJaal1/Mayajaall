@@ -575,6 +575,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
           ? (int.tryParse(widget.source.pathSegments[3]) ?? 1) : 1);
   String _error = '';
   String _audioLanguage = '';
+  bool _audioChanged = false;
   final Map<String, int> _episodePositions = {};
   MayaCatalogEpisode? _resumeEpisode;
   bool _movieResume = false;
@@ -595,7 +596,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   Future<void> _readAudioLanguage() async {
     final prefs = await SharedPreferences.getInstance();
     final selected = MayaContentLanguage.code(prefs.getString('maya_preferred_audio') ?? '');
-    if (mounted) setState(() => _audioLanguage = selected);
+    if (mounted && !_audioChanged) setState(() => _audioLanguage = selected);
   }
   Future<void> _readProgress() async {
     final generation = _generation;
@@ -631,9 +632,16 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   }
   Future<void> _load({bool force = false, bool changingSeason = false}) async {
     final generation = ++_generation;
-    setState(() { _loading = true; _error = ''; });
+    setState(() {
+      _loading = true;
+      _error = '';
+      if (changingSeason) {
+        _resumeEpisode = null;
+        _episodePositions.clear();
+      }
+    });
     try {
-      final uri = changingSeason && widget.source.pathSegments.first == 'series'
+      final uri = changingSeason && _title.kind == MayaCatalogKind.series
           ? MayaCatalogSource.seasonUri(widget.source, _season) : widget.source;
       final detail = await _repo.detail(uri, force: force);
       if (!mounted || generation != _generation) return;
@@ -669,11 +677,13 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     }
   }
   Future<void> _play([MayaCatalogEpisode? episode]) async {
-    if (_opening) return;
+    if (_opening || _loading) return;
     setState(() => _opening = true);
     final detail = _detail;
     final selected = episode ?? _resumeEpisode;
-    final target = selected?.uri ?? MayaCinemaEpisodes.start(widget.source,detail);
+    final target = selected?.uri ?? MayaCinemaEpisodes.start(
+      _title.kind == MayaCatalogKind.series && _season != 1 && !MayaCinemaEpisodes.isEpisode(widget.source)
+          ? MayaCatalogSource.seasonUri(widget.source, _season) : widget.source, detail);
     final name = selected == null ? _title.title :
         _title.title + ' · S' + selected.season.toString() +
         ' E' + selected.number.toString() + ' · ' + selected.title;
@@ -800,7 +810,10 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
                           DropdownMenuItem(value: code, child: Text(MayaContentLanguage.names[code] ?? code)),
                       ],
                       onChanged: _opening ? null : (value) {
-                        if (value != null) setState(() => _audioLanguage = value);
+                        if (value != null) setState(() {
+                          _audioChanged = true;
+                          _audioLanguage = value;
+                        });
                       },
                     )),
                     const Text('Audio selection is applied when the chosen track is available.',
@@ -817,7 +830,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
                 child: Text(data.overview, style: const TextStyle(
                   color: Colors.white70, fontSize: 14, height: 1.6)),
               ),
-              if (title.kind == MayaCatalogKind.series) ...[
+              if (title.kind == MayaCatalogKind.series || data.episodes.isNotEmpty) ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
                   child: Row(children: [
