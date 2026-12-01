@@ -1,0 +1,92 @@
+{
+  "version": "1.8.0",
+  "commit": "1c9093ff66dc09e3ad03b4a9522085913d4feccb",
+  "build_run": 46702518594,
+  "flutter_tests": 100,
+  "javascript_tests": 16,
+  "source_samples": [
+    {
+      "name": "7reels Odyssey",
+      "source": "https://7reels.cc/movie/1368337/watch",
+      "status": "playing_with_audio_track",
+      "resolvedProvider": "7reels.cc",
+      "positionMs": 744,
+      "durationMs": 10355720,
+      "width": 852,
+      "height": 480,
+      "volume": 1,
+      "audioTracks": 1,
+      "selectedAudioTracks": 0
+    },
+    {
+      "name": "Nightflix Iron Man",
+      "source": "https://nightflix.st/watch/movie/1726",
+      "status": "playing_with_audio_track",
+      "resolvedProvider": "nightflix.st",
+      "positionMs": 1235,
+      "durationMs": 7560970,
+      "width": 1920,
+      "height": 1080,
+      "volume": 1,
+      "audioTracks": 1,
+      "selectedAudioTracks": 0
+    },
+    {
+      "name": "Cinegram Odyssey",
+      "source": "https://cinegram.tv/movie/202607-the-odyssey",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 10451,
+      "reason": "PlatformException"
+    },
+    {
+      "name": "CinemaLux Law Cafe",
+      "source": "https://cinemalux.motorcycles/series/the-law-cafe-2022/",
+      "status": "playing_with_audio_track",
+      "resolvedProvider": "m1.multimovies.courses",
+      "positionMs": 589,
+      "durationMs": 4041360,
+      "width": 1920,
+      "height": 1080,
+      "volume": 1,
+      "audioTracks": 1,
+      "selectedAudioTracks": 0
+    },
+    {
+      "name": "9xflix Bigg Boss S20E02",
+      "source": "https://9xflix.review/m/bigg-boss-2026-s20/?season=20&episode=2",
+      "status": "unavailable",
+      "lastStage": "Checking another source for this title…",
+      "elapsedMs": 3048,
+      "reason": "A playable file is not available for this title right now."
+    },
+    {
+      "name": "CinemaLux Bigg Boss S20E02",
+      "source": "https://cinemalux.motorcycles/series/bigg-boss-s20-episode-65-added-full-download-now-01/?season=20&episode=2",
+      "status": "unavailable",
+      "lastStage": "Checking another source for this title…",
+      "elapsedMs": 2226,
+      "reason": "A playable file is not available for this title right now."
+    },
+    {
+      "name": "LuxeDrive supplied file",
+      "source": "https://beta3.luxedrive.dad/file/ab45ab7db7169669",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 112,
+      "reason": "This is not a supported movie or episode link."
+    },
+    {
+      "name": "Ghostflix",
+      "source": "https://ghostflix.st/platforms/8/movie",
+      "status": "blocked_not_retried",
+      "reason": "The requested page explicitly denied access in the browser."
+    }
+  ],
+  "limits": [
+    "These are individual samples, not every title or language.",
+    "Audio tracks were detected; speaker output was not monitored.",
+    "Download paths were not end-to-end verified.",
+    "Net11 and the Instagram sample were not verified in this audit."
+  ]
+}
