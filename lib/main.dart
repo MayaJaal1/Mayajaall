@@ -4454,6 +4454,15 @@ class _MyAppState extends State<MyApp> {
 
     if (videoId.isEmpty) return '';
 
+    final referral = uri.queryParameters['ref'] ?? '';
+    final allowedReferral = (uri.host == 'www.mayajaal.online' ||
+        uri.host == 'mayajaal.online' ||
+        (uri.scheme == 'mayajaall' && uri.host == 'open')) &&
+        RegExp(r'^[a-f0-9]{36}$').hasMatch(referral);
+    if (allowedReferral && token.isNotEmpty) {
+      return Uri.https('www.mayajaal.online', '/v/$videoId',
+        {'t': token, 'ref': referral}).toString();
+    }
     return token.isNotEmpty
         ? 'https://www.mayajaal.online/v/$videoId?t=$token'
         : 'https://www.mayajaal.online/v/$videoId';
@@ -13704,6 +13713,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         'playedSeconds': _watchedSeconds,
         'deviceId': deviceId,
         'token': token,
+        if (uri.scheme == 'https' && uri.host == 'www.mayajaal.online' &&
+            RegExp(r'^[a-f0-9]{36}$').hasMatch(uri.queryParameters['ref'] ?? ''))
+          'catalogReferral': uri.queryParameters['ref'],
       });
       final headers = SecurityGuard.signedHeaders(
         method: 'POST', path: path, body: body,
