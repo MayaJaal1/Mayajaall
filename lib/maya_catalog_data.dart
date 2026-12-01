@@ -434,7 +434,14 @@ class MayaCatalogRepository {
       var result = additionalSources
           ? await this._federated(uri)
           : MayaCatalogParser.page(await _get(uri), uri);
-      if (language.isNotEmpty) result = await this._languagePage(result, language);
+      // Index every page, not just the progressive first-page feed. Keep
+      // the unfiltered metadata available to subsequent title searches.
+      await this._hydrateLocalFeed();
+      this._rememberFeed(result.items);
+      if (language.isNotEmpty) {
+        result = await this._languagePage(result, language);
+        this._rememberFeed(result.items);
+      }
       if (_pages.length >= 40) _pages.remove(_pages.keys.first);
       _pages[key] = (now(), result);
       if (language.isEmpty && !uri.queryParameters.containsKey('q') &&
