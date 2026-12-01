@@ -65,6 +65,37 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('automatic refresh preserves a catalog after loading additional pages', (tester) async {
+    final requests = <int>[];
+    final repo = MayaCatalogRepository(
+      origin: Uri.parse('https://catalog.example.test'),
+      persist: false,
+      client: MockClient((request) async {
+        final page = int.parse(request.url.queryParameters['page'] ?? '1');
+        requests.add(page);
+        return cinemaResponse(cinemaListing([
+          cinemaCard('film-$page', 'Example Film $page'),
+        ], next: page == 1), 200);
+      }),
+    );
+    await tester.pumpWidget(app(Scaffold(body: MayaCatalogGrid(repository: repo))));
+    await waitForCatalog(tester, find.text('Example Film 1'));
+    await tester.pump();
+    final more = find.text('Load more');
+    await tester.ensureVisible(more);
+    await tester.tap(more);
+    await waitForCatalog(tester, find.text('Example Film 2'));
+    final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
+    scroll.controller!.jumpTo(0);
+    await tester.pump();
+    final beforeRefresh = requests.length;
+    await tester.pump(const Duration(minutes: 2));
+    expect(requests.length, beforeRefresh);
+    expect(find.text('Example Film 1'), findsOneWidget);
+    expect(find.text('Example Film 2'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('source errors show a retry and recover without an endless spinner', (tester) async {
     var fail = true;
     final repo = MayaCatalogRepository(persist: false, client: MockClient((_) async =>
