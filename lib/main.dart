@@ -15,6 +15,8 @@ import 'maya_media_tracks.dart';
 import 'maya_cinema_observer.dart';
 import 'maya_cinema_session.dart';
 import 'maya_cinema_episodes.dart';
+import 'maya_media_choices.dart';
+export 'maya_media_choices.dart' show MayaPlaybackVariant;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:app_links/app_links.dart';
@@ -13073,19 +13075,6 @@ Duration _mayaSourceDuration(dynamic seconds, [String label = '']) {
       : Duration.zero;
 }
 
-class MayaPlaybackVariant {
-  final String label;
-  final Uri url;
-  final String codec;
-  final Duration duration;
-  const MayaPlaybackVariant(
-    this.label,
-    this.url, {
-    this.codec = '',
-    this.duration = Duration.zero,
-  });
-}
-
 Widget _mayaPlaybackEntry(String source) {
   final local = Uri.tryParse(source);
   if (MayaCatalogSource.isWatchUri(local)) {
@@ -13127,6 +13116,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final Map<String, String> playbackHeaders;
   final String playbackFormat;
   final bool startFullscreen;
+  final MayaCinemaSession? preparedPlayback;
 
   const NativeVideoPlayerScreen({
     super.key,
@@ -13143,6 +13133,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.playbackHeaders = const {},
     this.playbackFormat = '',
     this.startFullscreen = false,
+    this.preparedPlayback,
   });
 
   @override
@@ -13461,6 +13452,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     MayaAds.beginVideo();
     unawaited(MayaAds.load());
     _activeVariants = widget.variants;
+    _cinemaSession = widget.preparedPlayback;
     if (widget.variants.isNotEmpty) {
       _selectedQuality =
           widget.variants
@@ -14062,6 +14054,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _qualityUrl = realVideoUrl;
         _activeVariants = media.variants;
         _sourceDuration = media.sourceDuration;
+        if(_cinemaSession?.resolved?.url==media.stream && _cinemaSession?.isDisposed==false) {
+          try { bufferedCinema=await _cinemaSession!.takeController(); }
+          catch(_) { _cinemaSession?.dispose();_cinemaSession=null; }
+          if(!mounted || attempt!=_playbackAttempt){bufferedCinema?.dispose(forceDispose:true);return;}
+        }
       } catch (error) {
         if (mounted && attempt == _playbackAttempt)
           setState(() {
@@ -14158,6 +14155,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       realVideoUrl,
       videoFormat: isHls ? BetterPlayerVideoFormat.hls : null,
       headers: headers,
+      useAsmsAudioTracks: !headers.containsKey(MayaCinemaSession.mediaHeader),
     );
 
     final controller = bufferedCinema ?? BetterPlayerController(config);
@@ -15452,7 +15450,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       body: Column(
         children: [
           SizedBox(
-            height: MediaQuery.of(context).size.height * .32,
+            height: math.min(MediaQuery.of(context).size.height * (_aspect<.85 ? .62 : .40),
+              MediaQuery.of(context).size.width / (_aspect>0?_aspect:16/9)).clamp(180.0,MediaQuery.of(context).size.height*.65).toDouble(),
             width: double.infinity,
             child: _buildUnifiedPlayback(),
           ),
@@ -15467,6 +15466,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               ),
               children: [
                 if (_cinema && _nextLookup) _episodeBar(),
+                if (_social && (_qualityUrl??widget.videoUrl).isNotEmpty) _MayaFileFactsLabel(url:Uri.parse(_qualityUrl??widget.videoUrl)),
                 const MayaAdSlot(key: ValueKey('player_banner')),
                 Text(
                   widget.title,
@@ -17790,6 +17790,9 @@ class MayaResolvedMedia {
             url,
             codec: '${row['codec'] ?? ''}',
             duration: sourceDuration,
+            audioAvailable:MayaMediaChoices.audio(row),
+            width:(row['width'] as num?)?.toInt()??0,height:(row['height'] as num?)?.toInt()??0,
+            sizeBytes:(row['size_bytes'] as num?)?.toInt()??0,sizeIsEstimate:row['size_is_estimate']==true,
           ),
         );
       final download = _mediaLink('${row['download_url'] ?? ''}');
@@ -17812,6 +17815,7 @@ class MayaResolvedMedia {
     if (downloads.isEmpty && stream != null && !stream.path.endsWith('.m3u8')) {
       downloads.add(MayaMediaOption('Original', download: stream));
     }
+    final preferred=MayaMediaChoices.preferred(variants,stream);
     return MayaResolvedMedia(
       title: '${raw['title'] ?? source.host}',
       thumbnail: '${raw['thumbnail'] ?? ''}',
@@ -17819,7 +17823,7 @@ class MayaResolvedMedia {
       kind: '${raw['kind'] ?? 'video'}',
       duration: '${raw['duration_label'] ?? ''}',
       sourceDuration: sourceDuration,
-      stream: stream,
+      stream: preferred?.url ?? stream,
       variants: variants,
       downloads: downloads,
     );
@@ -17841,6 +17845,7 @@ class MayaSocialMediaScreen extends StatefulWidget {
 class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
   late Future<MayaResolvedMedia> _media = _load();
   bool _opening = false;
+  MayaCinemaSession? _warmPlayback;
   bool _preparing = false;
   int _downloadGeneration = 0;
   bool _downloadSheetShown = false;
@@ -17855,8 +17860,12 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
   }
 
   Future<MayaResolvedMedia> _load() async {
-    if (_isSocialLink(widget.source.toString()))
-      return MayaResolvedMedia.load(widget.source);
+    if (_isSocialLink(widget.source.toString())) {
+      final media=await MayaResolvedMedia.load(widget.source);
+      if(mounted && media.stream!=null)_warmPlayback=MayaCinemaSession.warm(widget.source,MayaCinemaMedia(
+        url:media.stream!,format:media.stream!.path.endsWith('.m3u8')?'hls':'mp4',duration:media.sourceDuration));
+      return media;
+    }
     final ext = _fileExtension(widget.source);
     final image = const ['.jpg', '.png', '.webp', '.gif'].contains(ext);
     final video = const ['.mp4', '.webm', '.mkv', '.mov'].contains(ext);
@@ -17914,6 +17923,10 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
           ),
         );
       } else if (media.stream != null) {
+        if(_warmPlayback==null || _warmPlayback!.isDisposed || _warmPlayback!.resolved?.url!=media.stream) {
+          _warmPlayback=MayaCinemaSession.warm(widget.source,MayaCinemaMedia(url:media.stream!,
+            format:media.stream!.path.endsWith('.m3u8')?'hls':'mp4',duration:media.sourceDuration));
+        }
         // Social playback goes directly to the player. No monetized countdown route.
         await Navigator.of(context).push(
           MaterialPageRoute(
@@ -17930,6 +17943,7 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
                   ).replaceFirst('external_', ''),
                   variants: media.variants,
                   sourceDuration: media.sourceDuration,
+                  preparedPlayback:_warmPlayback,
                 ),
           ),
         );
@@ -18106,6 +18120,7 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
   @override
   void dispose() {
     _downloadGeneration++;
+    if(!_opening)_warmPlayback?.dispose();
     super.dispose();
   }
 
@@ -18221,16 +18236,12 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
               ClipRRect(
                 borderRadius: BorderRadius.circular(20),
                 child: AspectRatio(
-                  aspectRatio: 16 / 9,
+                  aspectRatio: _platform=='Instagram' && widget.source.path.startsWith('/reel/')?9/16:16/9,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      buildMediaThumbnail(
-                        media.thumbnail,
-                        media.title,
-                        '',
-                        sourceUrl: widget.source.toString(),
-                      ),
+                      ColoredBox(color:Colors.black,child:Image.network(media.thumbnail,fit:BoxFit.contain,
+                        errorBuilder:(_,__,___)=>buildMediaThumbnail(media.thumbnail,media.title,'',sourceUrl:widget.source.toString()))),
                       const DecoratedBox(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
@@ -18282,6 +18293,7 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
                   color: Colors.white60,
                 ),
               ),
+              if(media.stream!=null)_MayaFileFactsLabel(url:media.stream!),
               const SizedBox(height: 24),
               Row(
                 children: [

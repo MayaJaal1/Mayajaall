@@ -14,6 +14,17 @@ import 'maya_cinema_observer.dart';
 class MayaCinemaSession with WidgetsBindingObserver {
   static const bridge = MethodChannel('mayajaal/cinema');
   static const mediaHeader = 'X-Maya-Media-Context';
+  static MayaCinemaSession warm(Uri source,MayaCinemaMedia media) {
+    final cached=_sessions[source.toString()];
+    if(cached!=null && !cached._disposed && !cached._failed && cached.resolved?.url==media.url)return cached;
+    cached?.dispose();
+    while (_sessions.length >= 3) { _sessions.remove(_sessions.keys.first)?.dispose(); }
+    final session=MayaCinemaSession._(source,MayaCatalogRepository.shared,null,null);
+    _sessions[source.toString()]=session;WidgetsBinding.instance.addObserver(session);
+    unawaited(session.media.then<void>((_) {},onError:(Object _,StackTrace __){}));
+    unawaited(session._resolved(media).catchError((Object error,StackTrace stack)=>session._fail(error,stack)));
+    return session;
+  }
   static final _sessions = <String, MayaCinemaSession>{};
   static MayaCinemaSession prepare(Uri source, {bool force = false, MayaCatalogRepository? repository,
       Map<String,String>? debugDocuments, double? debugMinimumDuration}) {
@@ -34,6 +45,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   final Map<String,String>? _debugDocuments;
   final double? _debugMinimum;
   final created = DateTime.now();
+  bool get isDisposed=>_disposed;
   final status = ValueNotifier('Preparing your video…');
   final _media = Completer<MayaCinemaMedia>();
   Future<MayaCinemaMedia> get media => _media.future;
@@ -74,7 +86,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
           final found = await _observe(choice, data);
           if (_disposed) return;
           await _resolved(found); return;
-        } catch (error) { failure = error; debugPrint('Cinema source ${source.host}: ${error.runtimeType}'); }
+        } catch (error) {
+          failure = error;
+          if(kDebugMode)debugPrint('Cinema source ${source.host}: ${error is MayaCinemaSourceException?error.message:error.runtimeType}');
+        }
       }
       throw failure ?? const MayaCinemaSourceException('No playable stream was returned by this title.');
     } catch (error, stack) { if (!_disposed) _fail(error, stack); }
@@ -88,7 +103,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final minimum = kDebugMode && _debugMinimum != null ? _debugMinimum! : 120.0;
     final id = await bridge.invokeMethod<int>('open', {
       'source': page.toString(), 'prepareScript': mayaCinemaPlayerScript(page, server?.index),
-      'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;'),
+      'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
+        .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;'),
       'minimumDuration': minimum,
       'serverOrigins': data.servers.map((s) => s.uri.origin).toSet().toList(),
       if (kDebugMode && _debugDocuments != null) 'debugDocuments': _debugDocuments,
@@ -102,6 +118,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     channel.setMethodCallHandler((call) async {
       if (_disposed || found.isCompleted) return;
       if (call.method == 'status') { status.value = '${call.arguments}'; return; }
+      if(call.method=='diagnostic'){if(kDebugMode)debugPrint('Cinema: ${call.arguments}');return;}
       if (call.method == 'error') {
         found.completeError(MayaCinemaSourceException(call.arguments == 'protected'
           ? 'This source requires protected playback.' : 'The video source could not connect.'));
@@ -122,7 +139,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
               format:'${raw?['format'] ?? ''}',duration:candidate.duration);
           } else { checked = await MayaCinemaProbe.verify(candidate); }
           if (!found.isCompleted && !_disposed) found.complete(checked);
-        } catch (_) {
+        } catch (error) {
+          if(kDebugMode)debugPrint('Cinema probe ${candidate.url.host}: ${error.runtimeType}');
           if (!found.isCompleted) await channel.invokeMethod<void>('rejectMedia', candidate.url.toString());
         } finally { checking = false; }
       }
@@ -131,7 +149,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
     var activeTicks = 0;
     final deadline = Timer.periodic(const Duration(milliseconds:250), (timer) {
       if (found.isCompleted) { timer.cancel(); return; }
-      if (_disposed || (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed && ++activeTicks >= 72)) {
+      final lifecycle=WidgetsBinding.instance.lifecycleState;
+      if (_disposed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= 72)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
       }
     });
@@ -162,7 +181,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     });
     unawaited(ready.future.catchError((Object _) {}));
     await controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
-      headers:value.headers,videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null)).timeout(const Duration(seconds:20));
+      headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null)).timeout(const Duration(seconds:20));
     await ready.future.timeout(const Duration(seconds:20));
     if (!_disposed) status.value = 'Ready to play';
   }

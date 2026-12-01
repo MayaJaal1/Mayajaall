@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'maya_catalog_data.dart';
+import 'maya_catalog_player_script.dart';
 
 /// Read the public rendered catalog for sources whose normal frontend is a SPA.
 /// Credentials, cookies and API keys stay inside the WebView and are not exported.
@@ -17,6 +18,7 @@ class MayaCatalogBrowser {
     final document = await _bridge.invokeMethod<String>('readDocument', {
       'source':uri.toString(),'documentMode':true,'titlePage':MayaCatalogProviders.isTitle(uri),
       'documentGroup':MayaCatalogProviders.isTitle(uri)?'detail:${uri.host}:${uri.path}':'catalog:${uri.host}',
+      if(uri.host=='nightflix.st') 'prepareScript':mayaCinemaPlayerScript(uri,null),
     }).timeout(const Duration(seconds:12));
     if (document==null || document.length<100) throw const MayaCatalogException('This library did not return readable titles.');
     return document;

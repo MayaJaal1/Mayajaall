@@ -13,6 +13,33 @@ const _playerScript = r'''
   if (location.origin !== __MAYA_ORIGIN__) return JSON.stringify({ready:false});
   const stage = document.getElementById('cinejoyPlayerArea');
   if (!stage) {
+    if(location.hostname==='nightflix.st' && location.pathname.startsWith('/watch/tv/')) {
+      const panel=document.querySelector('div.glass.flex-col');
+      if(panel) {
+        const toggle=Array.from(panel.querySelectorAll('button')).find(b=>/Episodes available/i.test(b.textContent||''));
+        let menu=panel.querySelector('div.absolute.top-full');
+        if(toggle && !menu) {toggle.click();menu=panel.querySelector('div.absolute.top-full');}
+        const current=Number((toggle?.querySelector('p')?.textContent||'').match(/Season\s+(\d+)/i)?.[1]||
+          (panel.textContent||'').match(/\bS(\d+)\s*E\d+\b/)?.[1]||0);
+        for(const button of Array.from(menu?.querySelectorAll('button')||[])) {
+          const label=button.querySelector('p')?.textContent||'';
+          const season=Number(label.match(/Season\s+(\d+)/i)?.[1]||(/Limited Series/i.test(label)?1:0));
+          if(season>0)button.setAttribute('data-maya-season-option',String(season));
+          if(season===__MAYA_SEASON__ && current!==season)button.click();
+        }
+        const episodes=Array.from(panel.querySelectorAll('div.group.cursor-pointer')).filter(e=>e.querySelector('h4'));
+        let chosen=false;
+        for(const card of episodes) {
+          const badge=Array.from(card.querySelectorAll('span')).find(s=>/^E\d+$/.test((s.textContent||'').trim()));
+          const number=Number((badge?.textContent||'').replace(/^E/,''));
+          if(number>0 && current>0) {card.setAttribute('data-maya-season',String(current));card.setAttribute('data-maya-episode',String(number));}
+          if(current===__MAYA_SEASON__ && number===__MAYA_EPISODE__) {
+            chosen=true;if(!/NOW PLAYING/.test(card.textContent||''))card.click();
+          }
+        }
+        document.documentElement.setAttribute('data-maya-episode-ready',chosen && panel.querySelector('[data-maya-season-option]')?'1':'0');
+      }
+    }
     if(location.hostname==='cinegram.tv' && location.pathname.startsWith('/tv/')) {
       const episode=document.querySelector('.episode[data-season="__MAYA_SEASON__"][data-episode="__MAYA_EPISODE__"]');
       if(episode && window.__mayaEpisode!=='__MAYA_SEASON__:__MAYA_EPISODE__') {

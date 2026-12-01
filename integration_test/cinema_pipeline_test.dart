@@ -10,6 +10,10 @@ import 'package:mayajaal/maya_cinema_session.dart';
 import 'package:mayajaal/maya_media_tracks.dart';
 
 Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async {
+  debugPrint('Cinema test lifecycle: ${WidgetsBinding.instance.lifecycleState}');
+  void report()=>debugPrint('Cinema preparation: ${session.status.value}');
+  session.status.addListener(report);
+  addTearDown(()=>session.status.removeListener(report));
   final media=await session.media.timeout(const Duration(seconds:110));
   expect(media.headers[MayaCinemaSession.mediaHeader],isNotEmpty);
   expect(media.headers.keys.map((s)=>s.toLowerCase()),isNot(contains('cookie')));

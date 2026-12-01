@@ -7,6 +7,7 @@ const mayaCinemaObserverScript = r'''
   const candidates = [];
   const rejected = new Set();
   const minimumDuration = 120;
+  const diagnostics = false;
   let sent = false, protectedMedia = false;
   const emit = data => {
     try { MayaCinemaMedia.postMessage(JSON.stringify(data)); } catch (_) {}
@@ -120,5 +121,7 @@ const mayaCinemaObserverScript = r'''
   document.addEventListener('timeupdate',tick,true);
   document.addEventListener('playing',tick,true);
   setInterval(tick,750);
+  if(diagnostics)setInterval(()=>emit({type:'diagnostic',host:location.hostname,candidates:candidates.length,
+    videos:Array.from(document.querySelectorAll('video')).map(v=>({ready:v.readyState,duration:Number.isFinite(v.duration)?v.duration:0,paused:v.paused,error:v.error?.code||0}))}),5000);
 })();
 ''';

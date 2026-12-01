@@ -217,10 +217,28 @@ class MayaCatalogProviders {
           poster:_imageUri(image?.attributes['data-src']??image?.attributes['src'],uri),overview:_clean(node.querySelector('p')?.text)));
       }
     }
-    if (uri.host == 'nightflix.st' && servers.isEmpty) {
+    if(uri.host=='nightflix.st') {
+      for(final node in doc.querySelectorAll('[data-maya-season][data-maya-episode]')) {
+        final season=int.tryParse(node.attributes['data-maya-season']??'')??0;
+        final number=int.tryParse(node.attributes['data-maya-episode']??'')??0;
+        if(season<1 || number<1)continue;
+        episodes.add(MayaCatalogEpisode(uri:uri.replace(queryParameters:{'season':'$season','episode':'$number'}),
+          season:season,number:number,title:_clean(node.querySelector('h4')?.text),
+          poster:_imageUri(node.querySelector('img')?.attributes['src'],uri),overview:_clean(node.querySelector('p.line-clamp-2')?.text)));
+      }
+    }
+    if (uri.host == 'nightflix.st') {
+      servers.clear();
       for (var i = 0; i < 4; i++) { servers.add(MayaCatalogServer(i, 'Source ${i + 1}', playbackPage(uri))); }
     }
     final seasons = episodes.map((e) => e.season).toSet().toList()..sort();
+    if(uri.host=='nightflix.st') {
+      for(final node in doc.querySelectorAll('[data-maya-season-option]')) {
+        final season=int.tryParse(node.attributes['data-maya-season-option']??'')??0;
+        if(season>0 && !seasons.contains(season))seasons.add(season);
+      }
+      seasons.sort();
+    }
     final selectedSeason=int.tryParse(uri.queryParameters['season']??'')??(seasons.isEmpty?1:seasons.first);
     final image = doc.querySelector('.poster img,.movie-poster img,.entry-content img,.entry.clearfix img');
     final poster = _imageUri(image?.attributes['data-src'] ?? image?.attributes['src'] ?? meta('og:image'), uri);
@@ -252,7 +270,7 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     final provider = MayaCatalogProviders.forUri(uri)!;
     var source = await _get(uri, expectedOrigin: provider.origin);
     if (provider.rendered && MayaCatalogRepository.renderDocument != null) {
-      source = await MayaCatalogRepository.renderDocument!(uri);
+      source = await MayaCatalogRepository.renderDocument!(provider.host=='nightflix.st'?MayaCatalogProviders.playbackPage(uri):uri);
     }
     return MayaCatalogProviders.parseDetail(source, uri);
   }

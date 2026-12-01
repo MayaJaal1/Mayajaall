@@ -1,5 +1,19 @@
 part of 'main.dart';
 
+class _MayaFileFactsLabel extends StatelessWidget {
+  final Uri url;
+  const _MayaFileFactsLabel({required this.url});
+  @override Widget build(BuildContext context)=>FutureBuilder<MayaMediaFileFacts>(
+    future:MayaMediaFileFacts.load(url),builder:(context,snapshot) {
+      final info=snapshot.data;
+      if(info==null || info.bytes<=0)return const SizedBox.shrink();
+      return Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Row(children:[
+        const Icon(Icons.description_outlined,size:16,color:Colors.white60),const SizedBox(width:7),
+        Text(info.label,style:const TextStyle(fontSize:13,color:Colors.white70)),
+      ]));
+    });
+}
+
 final ValueNotifier<String> mayaCinemaContentLanguage = ValueNotifier('');
 mixin MayaCinemaLocaleState<T extends StatefulWidget> on State<T> {
   void _localeChanged() { if (mounted) setState(() {}); }

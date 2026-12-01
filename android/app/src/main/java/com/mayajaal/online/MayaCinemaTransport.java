@@ -137,6 +137,25 @@ public final class MayaCinemaTransport {
             return result;
         }
     }
+    static String text(String id,String address) throws Exception {
+        if(!publicHttps(Uri.parse(address)))throw new java.io.IOException("Unsupported media metadata address");
+        Context c=context(id);
+        okhttp3.Call call=c.client.newCall(new Request.Builder().url(address).build());
+        call.timeout().timeout(10,TimeUnit.SECONDS);
+        try(Response response=call.execute()) {
+            if(!response.isSuccessful() || response.body()==null)throw new java.io.IOException("Media metadata HTTP "+response.code());
+            java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+            try(InputStream input=response.body().byteStream()) {
+                byte[] block=new byte[8192];int n;
+                while((n=input.read(block))!=-1) {if(bytes.size()+n>1024*1024)throw new java.io.IOException("Media metadata is too large");bytes.write(block,0,n);}
+            }
+            String body=new String(bytes.toByteArray(),StandardCharsets.UTF_8);
+            String beginning=body.replace("\ufeff","").trim();
+            if(beginning.startsWith("#EXTM3U") || beginning.startsWith("WEBVTT") || beginning.startsWith("<?xml") ||
+                beginning.matches("(?s)^\\d+\\s+\\d{2}:\\d{2}:.*"))return body;
+            throw new java.io.IOException("The source did not return a playlist or subtitles.");
+        }
+    }
     static Map<String,Object> download(Activity activity,String id,String address,String destination,
             java.util.function.DoubleConsumer progress) throws Exception {
         if(!publicHttps(Uri.parse(address)))throw new java.io.IOException("Unsupported file address");

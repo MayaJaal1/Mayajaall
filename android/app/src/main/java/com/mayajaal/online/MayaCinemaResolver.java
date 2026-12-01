@@ -74,11 +74,12 @@ public final class MayaCinemaResolver {
                 result.success(null);
             } else if(call.method.equals("forget")) {
                 MayaCinemaTransport.forget(string(args.get("context")));result.success(null);
-            } else if(call.method.equals("probe") || call.method.equals("download")) {
+            } else if(call.method.equals("probe") || call.method.equals("download") || call.method.equals("text")) {
                 io.execute(()->{
                     try {
-                        Map<String,Object> reply;
+                        Object reply;
                         if(call.method.equals("probe")) reply=MayaCinemaTransport.probe(string(args.get("context")),string(args.get("url")));
+                        else if(call.method.equals("text")) reply=MayaCinemaTransport.text(string(args.get("context")),string(args.get("url")));
                         else {
                             MethodChannel progress=new MethodChannel(messenger,"mayajaal/cinema_transfer/"+string(args.get("job")));
                             reply=MayaCinemaTransport.download(activity,string(args.get("context")),string(args.get("url")),string(args.get("destination")),
@@ -219,6 +220,11 @@ public final class MayaCinemaResolver {
                     if(raw==null || raw.length()>16384)return;
                     try{
                         JSONObject data=new JSONObject(raw);
+                        if("diagnostic".equals(data.optString("type"))){
+                            if((activity.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE)!=0)
+                                channel.invokeMethod("diagnostic",data.toString());
+                            return;
+                        }
                         if("protected".equals(data.optString("type"))){channel.invokeMethod("error","protected");return;}
                         if(!"media".equals(data.optString("type")) || data.optBoolean("drm",true))return;
                         Uri uri=Uri.parse(data.optString("url")),frame=Uri.parse(data.optString("frame"));
@@ -273,8 +279,9 @@ public final class MayaCinemaResolver {
         }
         void readDocument(){
             if(disposed || stopped || documentReply==null)return;
+            if(!prepare.isEmpty())web.evaluateJavascript(prepare,null);
             String selector=titleDocument?"main h1,h1.entry-title":"a[href*=\\\"/movie/\\\"] img,a[href*=\\\"/tv/\\\"] img,a[href*=\\\"/watch/\\\"] img";
-            String js="(()=>{const ready=document.querySelector('"+selector+"');"+
+            String js="(()=>{if(location.hostname==='nightflix.st' && location.pathname.startsWith('/watch/tv/') && document.documentElement.getAttribute('data-maya-episode-ready')!=='1')return '';const ready=document.querySelector('"+selector+"');"+
                 "if(!ready)return '';const copy=document.documentElement.cloneNode(true);copy.querySelectorAll('script,style,noscript,nav,header,footer').forEach(e=>e.remove());return copy.outerHTML.slice(0,1800000);})()";
             web.evaluateJavascript(js,value->{
                 if(disposed || documentReply==null)return;

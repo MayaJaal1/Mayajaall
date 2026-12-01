@@ -96,3 +96,45 @@ if '"mayaGetAudioTracks" ->' not in source:
 '''
     plugin.write_text(source.replace(anchor, dispatch + anchor, 1))
 print('Native audio track enumeration and selection enabled.')
+
+# HLS metadata/subtitles must use the same native session as video. The internal
+# context marker must never be passed to Dart's ordinary outbound HTTP client.
+asms = Path(sys.argv[1]) / 'lib/src/asms/better_player_asms_utils.dart'
+metadata = asms.read_text()
+if "MethodChannel('mayajaal/cinema')" not in metadata:
+    metadata = "import 'package:flutter/services.dart';\n" + metadata
+    anchor = '    try {\n      final request = await _httpClient.getUrl(Uri.parse(url));'
+    replacement = '''    try {
+      final context = headers?['X-Maya-Media-Context'];
+      if (context != null && context.isNotEmpty) {
+        return await const MethodChannel('mayajaal/cinema').invokeMethod<String>('text', {'context': context, 'url': url});
+      }
+      final request = await _httpClient.getUrl(Uri.parse(url));'''
+    if metadata.count(anchor) != 1: raise SystemExit('Pinned BetterPlayer playlist reader anchor changed')
+    metadata = metadata.replace(anchor, replacement, 1)
+    asms.write_text(metadata)
+controller = Path(sys.argv[1]) / 'lib/src/core/better_player_controller.dart'
+configuration = controller.read_text()
+anchor = '              asmsSegments: asmsSubtitle.segments,\n'
+if anchor in configuration and anchor + '              headers: _getHeaders(),\n' not in configuration:
+    controller.write_text(configuration.replace(anchor, anchor + '              headers: _getHeaders(),\n', 1))
+subtitles = Path(sys.argv[1]) / 'lib/src/subtitles/better_player_subtitles_factory.dart'
+source = subtitles.read_text()
+if 'BetterPlayerAsmsUtils.getDataFromUrl' not in source:
+    source = "import 'package:better_player/src/asms/better_player_asms_utils.dart';\n" + source
+    start = source.index('  static Future<List<BetterPlayerSubtitle>> _parseSubtitlesFromNetwork(')
+    opening = source.index('{', start)
+    depth, end = 1, opening + 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    method = '''  static Future<List<BetterPlayerSubtitle>> _parseSubtitlesFromNetwork(BetterPlayerSubtitlesSource source) async {
+    final subtitles = <BetterPlayerSubtitle>[];
+    for (final url in source.urls ?? <String>[]) {
+      if (url == null) continue;
+      final text = await BetterPlayerAsmsUtils.getDataFromUrl(url, source.headers);
+      if (text != null) subtitles.addAll(_parseString(text));
+    }
+    return subtitles;
+  }'''
+    subtitles.write_text(source[:start] + method + source[end:])
