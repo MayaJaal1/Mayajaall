@@ -899,18 +899,87 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
 
 // Official publisher uploads retain YouTube's own player, controls and ads.
 // Other streaming services are opened on their own sites, not extracted.
-class _MayaOfficialHindiScreen extends StatelessWidget {
+class _MayaOfficialHindiScreen extends StatefulWidget {
   const _MayaOfficialHindiScreen();
-  static const _videos = <(String, String, String)>[
-    ('Dhamaal (2007)', 'Shemaroo Movies · Full Hindi movie', 'W7TtAld5wPs'),
-    ('Hera Pheri (2000)', 'Goldmines Bollywood · Full Hindi movie', 'TIQ5hrfermg'),
-    ('Aspirants · S1 E1', 'The Viral Fever · Hindi series episode', '0Kl1ucZuSZ8'),
+  @override
+  State<_MayaOfficialHindiScreen> createState() => _MayaOfficialHindiScreenState();
+}
+
+class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
+  static const _channels = <(String, String, bool)>[
+    ('Shemaroo Movies', 'UCBOmfqgTZi7yDp4-3Lr_3lA', false),
+    ('Ultra Movie Parlour', 'UCYauDsl-rswjQGpA0_-Z9Pw', false),
+    ('Goldmines', 'UCyoXW-Dse7fURq30EWl_CUA', false),
+    ('The Viral Fever', 'UCNJcSUSzUeFm8W9P7UUlSeQ', true),
   ];
+  List<(String, String, String, DateTime)> _videos = [];
+  Timer? _refresh;
+  bool _loading = false;
+  int _unavailable = 0;
+  @override void initState() {
+    super.initState();
+    unawaited(_load());
+    _refresh = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) unawaited(_load());
+    });
+  }
+  @override void dispose() { _refresh?.cancel(); super.dispose(); }
+
+  String _field(String entry, String name) =>
+      RegExp('<$name(?:\\s[^>]*)?>([\\s\\S]*?)</$name>').firstMatch(entry)?.group(1)?.trim() ?? '';
+  String _decode(String text) => text.replaceAll('&lt;', '<').replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&amp;', '&');
+
+  Future<void> _load() async {
+    if (!mounted || _loading) return;
+    setState(() => _loading = true);
+    final client = http.Client();
+    final found = <(String, String, String, DateTime)>[];
+    var failed = 0;
+    try {
+      await Future.wait(_channels.map((channel) async {
+        try {
+          final uri = Uri.https('www.youtube.com', '/feeds/videos.xml', {'channel_id':channel.$2});
+          final response = await client.get(uri).timeout(const Duration(seconds: 12));
+          if (response.statusCode != 200 || response.bodyBytes.length > 2 * 1024 * 1024) { failed++; return; }
+          final xml = utf8.decode(response.bodyBytes, allowMalformed: true);
+          if (!xml.contains('<feed')) { failed++; return; }
+          for (final match in RegExp(r'<entry(?:\s[^>]*)?>[\s\S]*?</entry>').allMatches(xml)) {
+            final entry = match.group(0)!;
+            final id = _field(entry, 'yt:videoId');
+            final owner = _field(entry, 'yt:channelId');
+            final title = _decode(_field(entry, 'title'));
+            final date = DateTime.tryParse(_field(entry, 'published'));
+            if (owner != channel.$2 || !RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(id) ||
+                date == null || title.isEmpty) continue;
+            if (RegExp(r'\b(trailer|teaser|promo|shorts|clip|song)\b', caseSensitive:false).hasMatch(title)) continue;
+            final relevant = channel.$3
+              ? RegExp(r'\b(episode\s*\d+|ep\s*\d+)\b', caseSensitive:false).hasMatch(title)
+              : RegExp(r'\b(full\s+(?:hindi\s+)?(?:movie|film)|hindi\s+dubbed\s+movie)\b', caseSensitive:false).hasMatch(title);
+            if (relevant) found.add((title, channel.$1 + ' · YouTube', id, date));
+          }
+        } catch (_) { failed++; }
+      }));
+      final ids = <String>{};
+      if (mounted) setState(() {
+        if (failed < _channels.length) {
+          final previous = failed == 0 ? <(String, String, String, DateTime)>[] : _videos;
+          _videos = [...found, ...previous].where((v) => ids.add(v.$3)).toList()
+            ..sort((a,b) => b.$4.compareTo(a.$4));
+        }
+        _unavailable = failed;
+      });
+    } finally {
+      client.close();
+      if (mounted) setState(() => _loading = false);
+    }
+  }
   static const _sources = <(String, String, String)>[
     ('Rajshri', 'Hindi films and playlists', 'https://www.youtube.com/channel/UCEKWXRsfUHkan-D_ljU8Asw'),
     ('Shemaroo Movies', 'Hindi films', 'https://www.youtube.com/channel/UCBOmfqgTZi7yDp4-3Lr_3lA'),
     ('Ultra Movie Parlour', 'Hindi films', 'https://www.youtube.com/channel/UCYauDsl-rswjQGpA0_-Z9Pw'),
-    ('Goldmines Movies', 'Hindi and Hindi-dubbed films', 'https://www.youtube.com/channel/UCs570zdFq_NNA5OcV8chnHw'),
+    ('Goldmines Movies', 'Hindi and Hindi-dubbed films', 'https://www.youtube.com/channel/UCyoXW-Dse7fURq30EWl_CUA'),
     ('The Viral Fever', 'Hindi web series', 'https://www.youtube.com/channel/UCNJcSUSzUeFm8W9P7UUlSeQ'),
     ('Indian Movie Hour', 'Independent index of official YouTube film uploads', 'https://indianmoviehour.com/browse/hindi/'),
     ('AniLove India', 'Independent series discovery index', 'https://aniloveindia.com/title/aspirants/'),
@@ -922,7 +991,13 @@ class _MayaOfficialHindiScreen extends StatelessWidget {
     backgroundColor: AppThemes.kBg,
     appBar: AppBar(title: const Text('Official Hindi cinema')),
     body: ListView(padding: const EdgeInsets.all(16), children: [
-      const Text('Watch official uploads', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      Row(children: [
+        const Expanded(child: Text('Latest official uploads', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
+        IconButton(tooltip: 'Refresh uploads', onPressed: _loading ? null : () => unawaited(_load()), icon: const Icon(Icons.refresh)),
+      ]),
+      if (_loading) const LinearProgressIndicator(),
+      if (_unavailable > 0) Text('$_unavailable publisher feeds unavailable. Try refresh.', style: const TextStyle(color: Colors.amber)),
+      if (!_loading && _videos.isEmpty) const Text('No matching recent uploads. Browse the publisher catalogs below.'),
       const SizedBox(height: 8),
       const Text('Playback uses the original publisher’s player. Availability may vary by region.', style: TextStyle(color: Colors.white70)),
       const SizedBox(height: 12),
