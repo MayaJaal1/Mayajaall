@@ -526,6 +526,14 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
     ('Ani-One Asia', 'UC0wNSTMWIL3qaorLx0jie6A', true),
     ('Korean Film Archive', 'UCvH6u_Qzn5RQdz9W198umDw', false),
     ('Mosfilm', 'UCm5U4zqpahzyNXBv5ZT51Jw', false),
+    ('Rajshri', 'UCEKWXRsfUHkan-D_ljU8Asw', false),
+    ('Pen Movies', 'UC3ar28GS6o1p0m_wabfk2zw', false),
+    ('Aditya Movies', 'UCX_uPA_dGf7wXjuMEaSKLJA', false),
+    ('Wamindia Movies', 'UCt7_pnSRPKU3bu2GqmgH8gQ', false),
+    ('RKD Studios', 'UCjBwQ6M9QyCgO5Pp-TQRFUA', false),
+    ('Dice Media', 'UCC89oVFqenaffhBoyqxd6qw', true),
+    ('RVCJ Media', 'UCGyEq-EoY4Gn4RfknRQxWYw', true),
+    ('Arré', 'UC2O-N1R4x56XhndL4qqfKcw', true),
   ];
   List<(String, String, String, DateTime)> _videos = [];
   Timer? _refresh;
@@ -569,9 +577,12 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
             if (owner != channel.$2 || !RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(id) ||
                 date == null || title.isEmpty) continue;
             if (RegExp(r'\b(trailers?|teasers?|promos?|promotional|shorts?|clips?|songs?|previews?|highlights?|recaps?|reactions?|interviews?|behind.the.scenes|making.of|mini.animation|sneak.peek|pv\d*|op|ed|opening|ending|announcement|coming.soon|countdown|part\s*\d+|explained|review)\b', caseSensitive:false).hasMatch(title)) continue;
+            // RSS carries title metadata, not runtime or embedding rights.
+            // Reject obvious partial films, sketches and scene compilations.
+            if (RegExp(r'\b(scenes?|compilation|sketch|in\s+parts?|movie\s+parts?|best\s+moments|reaction|bloopers?|deleted\s+scene)\b',caseSensitive:false).hasMatch(title)) continue;
             final relevant = channel.$3
-              ? RegExp(r'\b(full\s+episode\s*\d*|episode\s*\d+|ep\.?\s*\d+|e\d{2,3})\b', caseSensitive:false).hasMatch(title)
-              : RegExp(r'\b(full\s+(?:(?:hindi|english|korean|russian|tamil|telugu|malayalam|bengali|marathi|dubbed)\s+)?(?:movie|film)|hindi\s+dubbed\s+movie)\b|полный\s+фильм|장편\s*영화', caseSensitive:false).hasMatch(title);
+              ? RegExp(r'\b(full\s+episodes?|episode\s*\d+|ep\.?\s*\d+|s\d{1,2}\s*e\d{1,3}|e\d{2,3}|complete\s+(?:binge|season|series)|all\s+episodes)\b', caseSensitive:false).hasMatch(title)
+              : RegExp(r'\b(full\s+(?:(?:hindi|english|korean|russian|tamil|telugu|malayalam|bengali|marathi|dubbed)\s+){0,2}(?:movie|film)|(?:movie|film)\s+(?:dubbed\s+in\s+)?(?:hindi\s+)?(?:\d{4}\s+)?full|hindi\s+dubbed\s+full\s+movie)\b|полный\s+фильм|장편\s*영화|पूरी\s+फिल्म|फुल\s+मूवी', caseSensitive:false).hasMatch(title);
             if (relevant) found.add((title, channel.$1 + ' · YouTube', id, date));
           }
         } catch (_) { failed++; }
@@ -592,6 +603,13 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
   }
   static const _sources = <(String, String, String)>[
     ('Rajshri', 'Hindi films and playlists', 'https://www.youtube.com/channel/UCEKWXRsfUHkan-D_ljU8Asw'),
+    ('Pen Movies', 'Hindi and Hindi-dubbed movies', 'https://www.youtube.com/channel/UC3ar28GS6o1p0m_wabfk2zw'),
+    ('Aditya Movies', 'Hindi and Hindi-dubbed movies', 'https://www.youtube.com/channel/UCX_uPA_dGf7wXjuMEaSKLJA'),
+    ('Wamindia Movies', 'Hindi and Hindi-dubbed movies', 'https://www.youtube.com/channel/UCt7_pnSRPKU3bu2GqmgH8gQ'),
+    ('RKD Studios', 'Hindi and Hindi-dubbed movies', 'https://www.youtube.com/channel/UCjBwQ6M9QyCgO5Pp-TQRFUA'),
+    ('Dice Media', 'Hindi web series · official episodes', 'https://www.youtube.com/channel/UCC89oVFqenaffhBoyqxd6qw'),
+    ('RVCJ Media', 'Hindi web series · official episodes', 'https://www.youtube.com/channel/UCGyEq-EoY4Gn4RfknRQxWYw'),
+    ('Arré', 'Hindi web series · official episodes', 'https://www.youtube.com/channel/UC2O-N1R4x56XhndL4qqfKcw'),
     ('Korean Film Archive', 'Official Korean classic films', 'https://www.youtube.com/channel/UCvH6u_Qzn5RQdz9W198umDw'),
     ('Mosfilm', 'Official Russian films and subtitled editions', 'https://www.youtube.com/channel/UCm5U4zqpahzyNXBv5ZT51Jw'),
     ('Shemaroo Movies', 'Hindi films', 'https://www.youtube.com/channel/UCBOmfqgTZi7yDp4-3Lr_3lA'),
