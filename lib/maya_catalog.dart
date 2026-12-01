@@ -214,7 +214,14 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
       });
     },onDone:() {
       if(!done.isCompleted)done.complete();
-      if(mounted && generation==_generation)setState(()=>_loading=false);
+      if(mounted && generation==_generation) {
+        setState(()=>_loading=false);
+        // A scroll near the end may have happened while the first feed was
+        // still running. Recheck after the final page has been laid out.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && generation==_generation && _items.isNotEmpty) _nearEnd();
+        });
+      }
     });
     await done.future;
   }
@@ -232,7 +239,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
       setState(() {
         _items.addAll(result.items.where((e) => existing.add(e.uri.toString())));
         _loadedMore = true;
-        _next = result.nextPage;
+        _next = result.nextPage != null && result.nextPage! > next ? result.nextPage : null;
       });
     } catch (_) {
       if (mounted && generation == _generation) {
@@ -290,12 +297,12 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
               if (_items.isEmpty) { _load(force: true); } else { _loadMore(); }
             },
           )),
-          if (_items.isEmpty && _error.isEmpty) const SliverFillRemaining(
-            hasScrollBody: false,
+          if (_items.isEmpty && _error.isEmpty && !_loading) SliverToBoxAdapter(
             child: Center(child: Padding(
-              padding: EdgeInsets.all(28),
-              child: Text('No matching titles. Try another name.',
-                textAlign: TextAlign.center, style: TextStyle(color: Colors.white60)),
+              padding: const EdgeInsets.all(28),
+              child: Text(_next == null ? 'No matching titles. Try another name.'
+                : 'No matching titles on this page. Load more to continue.',
+                textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60)),
             )),
           ),
           SliverPadding(
