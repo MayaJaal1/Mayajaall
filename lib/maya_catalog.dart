@@ -524,6 +524,8 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
     ('Muse Asia', 'UCGbshtvS9t-8CW11W7TooQg', true),
     ('Ani-One India', 'UC67pLBZ_z4Gd46t6mW7uHjA', true),
     ('Ani-One Asia', 'UC0wNSTMWIL3qaorLx0jie6A', true),
+    ('Korean Film Archive', 'UCvH6u_Qzn5RQdz9W198umDw', false),
+    ('Mosfilm', 'UCm5U4zqpahzyNXBv5ZT51Jw', false),
   ];
   List<(String, String, String, DateTime)> _videos = [];
   Timer? _refresh;
@@ -569,7 +571,7 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
             if (RegExp(r'\b(trailers?|teasers?|promos?|promotional|shorts?|clips?|songs?|previews?|highlights?|recaps?|reactions?|interviews?|behind.the.scenes|making.of|mini.animation|sneak.peek|pv\d*|op|ed|opening|ending|announcement|coming.soon|countdown|part\s*\d+|explained|review)\b', caseSensitive:false).hasMatch(title)) continue;
             final relevant = channel.$3
               ? RegExp(r'\b(full\s+episode\s*\d*|episode\s*\d+|ep\.?\s*\d+|e\d{2,3})\b', caseSensitive:false).hasMatch(title)
-              : RegExp(r'\b(full\s+(?:hindi\s+)?(?:movie|film)|hindi\s+dubbed\s+movie)\b', caseSensitive:false).hasMatch(title);
+              : RegExp(r'\b(full\s+(?:(?:hindi|english|korean|russian|tamil|telugu|malayalam|bengali|marathi|dubbed)\s+)?(?:movie|film)|hindi\s+dubbed\s+movie)\b|полный\s+фильм|장편\s*영화', caseSensitive:false).hasMatch(title);
             if (relevant) found.add((title, channel.$1 + ' · YouTube', id, date));
           }
         } catch (_) { failed++; }
@@ -590,6 +592,8 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
   }
   static const _sources = <(String, String, String)>[
     ('Rajshri', 'Hindi films and playlists', 'https://www.youtube.com/channel/UCEKWXRsfUHkan-D_ljU8Asw'),
+    ('Korean Film Archive', 'Official Korean classic films', 'https://www.youtube.com/channel/UCvH6u_Qzn5RQdz9W198umDw'),
+    ('Mosfilm', 'Official Russian films and subtitled editions', 'https://www.youtube.com/channel/UCm5U4zqpahzyNXBv5ZT51Jw'),
     ('Shemaroo Movies', 'Hindi films', 'https://www.youtube.com/channel/UCBOmfqgTZi7yDp4-3Lr_3lA'),
     ('Ultra Movie Parlour', 'Hindi films', 'https://www.youtube.com/channel/UCYauDsl-rswjQGpA0_-Z9Pw'),
     ('Goldmines Movies', 'Hindi and Hindi-dubbed films', 'https://www.youtube.com/channel/UCyoXW-Dse7fURq30EWl_CUA'),
