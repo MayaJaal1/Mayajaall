@@ -26,6 +26,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     return session;
   }
   static final _sessions = <String, MayaCinemaSession>{};
+  static final _workingServers=<String,String>{};
   static MayaCinemaSession prepare(Uri source, {bool force = false, MayaCatalogRepository? repository,
       Map<String,String>? debugDocuments, double? debugMinimumDuration}) {
     final key = source.toString();
@@ -69,7 +70,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
       detail = await repository.detail(source);
       if (_disposed) return;
       final data = detail!;
-      final choices = [...data.servers]..sort((a,b) => (b.name.toLowerCase() == 'vidrift' ? 1 : 0).compareTo(a.name.toLowerCase() == 'vidrift' ? 1 : 0));
+      final choices = [...data.servers];
+      final preferred=_workingServers[source.host];
+      if(preferred!=null)choices.sort((a,b)=>(b.name==preferred?1:0).compareTo(a.name==preferred?1:0));
       if (!data.browserPlayback || data.servers.any((s) => s.direct)) {
         final file = await MayaCinemaLinkResolver.resolve([
           ...choices.where((s) => s.direct).map((s) => s.uri), ...data.downloads.take(4).map((d) => d.uri),
@@ -85,7 +88,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
         try {
           final found = await _observe(choice, data);
           if (_disposed) return;
-          await _resolved(found); return;
+          await _resolved(found);
+          if(choice!=null)_workingServers[source.host]=choice.name;
+          return;
         } catch (error) {
           failure = error;
           if(kDebugMode)debugPrint('Cinema source ${source.host}: ${error is MayaCinemaSourceException?error.message:error.runtimeType}');

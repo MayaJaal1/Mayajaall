@@ -66,9 +66,7 @@ const _playerScript = r'''
   if (play && getComputedStyle(stage).display === 'none') play.click();
   const chips = Array.from(document.querySelectorAll('#playerServerGrid .server-chip[data-server-index]'));
   const wanted = __MAYA_SERVER__;
-  const preferred = chips.find(e => Number(e.dataset.serverIndex) === wanted) ||
-    chips.find(e => (e.querySelector('.server-name')?.textContent || '').trim().toLowerCase() === 'vidrift') ||
-    chips[0];
+  const preferred = chips.find(e => Number(e.dataset.serverIndex) === wanted) || chips[0];
   if (preferred && !preferred.classList.contains('active')) preferred.click();
   let style = document.getElementById('maya-cinema-style');
   if (!style) {

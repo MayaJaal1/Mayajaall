@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_cinema_session.dart';
+import 'package:mayajaal/maya_cinema_episodes.dart';
 import 'package:mayajaal/maya_media_tracks.dart';
 
 Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async {
@@ -66,4 +67,16 @@ void main() {
     addTearDown(session.dispose);
     await verifyPlaying(tester,session);
   },timeout:const Timeout(Duration(minutes:3)));
+  testWidgets('Nine to Six plays its published first and next episodes with native audio',(tester) async {
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Preparing web series'))));
+    final first=Uri.parse('https://m1.multimovies.courses/series/nine-to-six/season/1/episode/1');
+    final next=await MayaCinemaEpisodes().next(first);
+    expect(next,isNotNull);expect(next!.season,1);expect(next.number,2);
+    final firstSession=MayaCinemaSession.prepare(first,force:true);
+    addTearDown(firstSession.dispose);
+    await verifyPlaying(tester,firstSession);
+    final nextSession=MayaCinemaSession.prepare(next.uri,force:true);
+    addTearDown(nextSession.dispose);
+    await verifyPlaying(tester,nextSession);
+  },timeout:const Timeout(Duration(minutes:5)));
 }
