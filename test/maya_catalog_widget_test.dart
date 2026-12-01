@@ -80,11 +80,19 @@ void main() {
     );
     await tester.pumpWidget(app(Scaffold(body: MayaCatalogGrid(repository: repo))));
     await waitForCatalog(tester, find.text('Example Film 1'));
-    await tester.pump();
-    final more = find.text('Load more');
+    final more = find.widgetWithText(TextButton, 'Load more');
+    for (var frame = 0; frame < 40; frame++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump(const Duration(milliseconds: 50));
+      if (more.evaluate().isNotEmpty &&
+          tester.widget<TextButton>(more).onPressed != null) break;
+    }
+    expect(tester.widget<TextButton>(more).onPressed, isNotNull);
     await tester.ensureVisible(more);
+    await tester.pump();
     await tester.tap(more);
     await waitForCatalog(tester, find.text('Example Film 2'));
+    expect(requests, contains(2));
     final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
     scroll.controller!.jumpTo(0);
     await tester.pump();
