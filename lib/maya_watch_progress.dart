@@ -24,7 +24,7 @@ class MayaWatchPoint {
 class MayaWatchProgress {
   static Future<void> _writes=Future<void>.value();
   static String identity(Uri source){
-    final parameters={for(final key in ['season','episode'])if(source.queryParameters.containsKey(key))key:source.queryParameters[key]!};
+    final parameters={for(final key in source.host=='7reels.cc'?['s','e']:['season','episode'])if(source.queryParameters.containsKey(key))key:source.queryParameters[key]!};
     return source.replace(query:parameters.isEmpty?'':null,queryParameters:parameters.isEmpty?null:parameters,fragment:'').removeFragment().toString().replaceFirst(RegExp(r'/$'),'');
   }
   static String family(Uri source){

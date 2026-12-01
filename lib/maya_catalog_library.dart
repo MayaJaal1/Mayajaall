@@ -9,7 +9,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
     final original=await detail(source,force:force);
     final primary=MayaCatalogSource.sameOrigin(source,origin);
     final needsEpisodes=original.title.kind==MayaCatalogKind.series && original.episodes.isEmpty;
-    if(primary || (!needsEpisodes && source.host!='cinegram.tv'))return original;
+    if(primary || (!needsEpisodes && !const {'cinegram.tv','7reels.cc'}.contains(source.host)))return original;
     try{
       final query=original.title.title.replaceAll(RegExp(r'\b(?:19|20)\d{2}\b'),'').trim();
       final address=MayaCatalogSource.catalogUri(kind:original.title.kind,query:query,origin:origin);
@@ -18,8 +18,8 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         var alternative=await detail(candidate.uri);
         if(original.title.year.isNotEmpty && alternative.title.year.isNotEmpty && original.title.year!=alternative.title.year)continue;
         if(original.externalId.isNotEmpty && original.externalId!=alternative.externalId)continue;
-        final season=int.tryParse(source.queryParameters['season']??'');
-        final episode=int.tryParse(source.queryParameters['episode']??'');
+        final season=int.tryParse(source.queryParameters['season']??source.queryParameters['s']??'');
+        final episode=int.tryParse(source.queryParameters['episode']??source.queryParameters['e']??'');
         if(season!=null)alternative=await detail(MayaCatalogSource.seasonUri(candidate.uri,season));
         if(episode!=null){
           final row=_first(alternative.episodes.where((e)=>e.number==episode && (season==null||e.season==season)));

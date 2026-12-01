@@ -69,7 +69,7 @@ class MayaCatalogSource {
   static Uri seasonUri(Uri source, int season) => source.replace(
     path: source.pathSegments.length==6 && source.pathSegments[2]=='season' && source.pathSegments[4]=='episode'
       ? '/' + source.pathSegments.take(2).join('/') : source.path,
-    queryParameters: {'season': season.toString()},
+    queryParameters: {source.host=='7reels.cc'?'s':'season': season.toString()},
     fragment: '',
   ).removeFragment();
 }

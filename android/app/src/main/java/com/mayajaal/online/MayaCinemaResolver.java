@@ -280,8 +280,8 @@ public final class MayaCinemaResolver {
         void readDocument(){
             if(disposed || stopped || documentReply==null)return;
             if(!prepare.isEmpty())web.evaluateJavascript(prepare,null);
-            String selector=titleDocument?"main h1,h1.entry-title":"a[href*=\\\"/movie/\\\"] img,a[href*=\\\"/tv/\\\"] img,a[href*=\\\"/watch/\\\"] img";
-            String js="(()=>{if(location.hostname==='nightflix.st' && location.pathname.startsWith('/watch/tv/') && document.documentElement.getAttribute('data-maya-episode-ready')!=='1')return '';const ready=document.querySelector('"+selector+"');"+
+            String selector=titleDocument?"main h1,h1.entry-title,h1.font-display":"a[href*=\\\"/movie/\\\"] img,a[href*=\\\"/tv/\\\"] img,a[href*=\\\"/watch/\\\"] img";
+            String js="(()=>{if(((location.hostname==='nightflix.st' && location.pathname.startsWith('/watch/tv/')) || (location.hostname==='7reels.cc' && location.pathname.startsWith('/tv/'))) && document.documentElement.getAttribute('data-maya-episode-ready')!=='1')return '';const ready=document.querySelector('"+selector+"');"+
                 "if(!ready)return '';const copy=document.documentElement.cloneNode(true);copy.querySelectorAll('script,style,noscript,nav,header,footer').forEach(e=>e.remove());return copy.outerHTML.slice(0,1800000);})()";
             web.evaluateJavascript(js,value->{
                 if(disposed || documentReply==null)return;
@@ -304,7 +304,7 @@ public final class MayaCinemaResolver {
         void start(){
             if(disposed || closed)return;
             if(!supported && !documentMode){channel.invokeMethod("error","webview");return;}
-            Set<String> sources=new HashSet<>(java.util.Arrays.asList("m1.multimovies.courses","cinegram.tv","cinemalux.motorcycles","9xflix.review","nightflix.st","net11.cc","ghostflix.st"));
+            Set<String> sources=new HashSet<>(java.util.Arrays.asList("m1.multimovies.courses","cinegram.tv","cinemalux.motorcycles","9xflix.review","nightflix.st","net11.cc","ghostflix.st","7reels.cc"));
             if(!publicHttps(source) || !sources.contains(source.getHost()) ||
                 !documentMode && !source.getPath().matches("/(movie|movies|series|tv|tvshows|episodes|watch|show|shows|m)/.+") ||
                 source.getPath().contains("..")){
