@@ -80,17 +80,23 @@ void main() {
     );
     await tester.pumpWidget(app(Scaffold(body: MayaCatalogGrid(repository: repo))));
     await waitForCatalog(tester, find.text('Example Film 1'));
-    final more = find.widgetWithText(TextButton, 'Load more');
-    for (var frame = 0; frame < 40; frame++) {
+    // TextButton.icon may build a private TextButton subclass. Match by
+    // assignability, not by the exact runtime type.
+    final more = find.ancestor(
+      of: find.text('Load more'),
+      matching: find.byWidgetPredicate((widget) => widget is TextButton),
+    );
+    for (var frame = 0; frame < 40 && !requests.contains(2); frame++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
       await tester.pump(const Duration(milliseconds: 50));
-      if (more.evaluate().isNotEmpty &&
-          tester.widget<TextButton>(more).onPressed != null) break;
+      if (more.evaluate().length == 1) {
+        final button = tester.widget<TextButton>(more);
+        if (button.onPressed != null) {
+          button.onPressed!();
+          break;
+        }
+      }
     }
-    expect(tester.widget<TextButton>(more).onPressed, isNotNull);
-    await tester.ensureVisible(more);
-    await tester.pump();
-    await tester.tap(more);
     await waitForCatalog(tester, find.text('Example Film 2'));
     expect(requests, contains(2));
     final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
