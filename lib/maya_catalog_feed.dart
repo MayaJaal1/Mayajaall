@@ -41,7 +41,18 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     if(latest)_localTitles.clear();
     for(final title in items) _localTitles[title.uri.toString()] = title;
     if(previous!=null)for(final row in previous.entries)_localTitles.putIfAbsent(row.key,()=>row.value);
-    while(_localTitles.length>4000) _localTitles.remove(_localTitles.keys.last);
+    // Retain newly indexed pages even when the local metadata cache is full.
+    // The cache is not an authoritative count of the remote catalog.
+    const maxCachedTitles = 20000;
+    if (_localTitles.length > maxCachedTitles) {
+      final incoming = items.map((t) => t.uri.toString()).toSet();
+      final older = _localTitles.keys.where((key) => !incoming.contains(key)).toList().reversed;
+      for (final key in older) {
+        if (_localTitles.length <= maxCachedTitles) break;
+        _localTitles.remove(key);
+      }
+      while (_localTitles.length > maxCachedTitles) _localTitles.remove(_localTitles.keys.last);
+    }
     if(!persist)return;
     _saveFeed?.cancel();
     _saveFeed=Timer(const Duration(milliseconds:300),() async {
@@ -87,10 +98,17 @@ extension _MayaFastCatalog on MayaCatalogRepository {
       }
       return result;
     }
-    MayaCatalogPage current(List<MayaCatalogTitle> all) => MayaCatalogPage(
-      items:all.where((t)=>_matches(t,kind,query,language)).toList(),page:page,
-      nextPage:received.values.any((p)=>p.nextPage!=null)?page+1:null,
-    );
+    MayaCatalogPage current(List<MayaCatalogTitle> all) {
+      final matches=all.where((t)=>_matches(t,kind,query,language)).toList();
+      final remoteCount=matches.length;
+      if (page==1 && query.isNotEmpty) {
+        final ids=matches.map((t)=>t.uri.toString()).toSet();
+        matches.addAll(_localSearch(kind,query,language).where((t)=>ids.add(t.uri.toString())));
+      }
+      return MayaCatalogPage(items:matches,page:page,
+        nextPage:received.values.any((p)=>p.nextPage!=null)?page+1:null,
+        stale:matches.length>remoteCount);
+    }
     await Future.wait(List.generate(sources.length,(i) async {
       try {
         received[i]=await sources[i]().timeout(const Duration(seconds:11));
@@ -107,7 +125,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
       _feedEvents.add(_MayaFeedEvent(key,error:const MayaCatalogException('The library could not connect. Saved results are still available.')));
     }else {
       final finalPage=current(merge());
-      if(finalPage.items.isNotEmpty || _localSearch(kind,query,language).isEmpty) {
+      if(finalPage.items.isNotEmpty || finalPage.nextPage!=null || _localSearch(kind,query,language).isEmpty) {
         _pages[key]=(now(),finalPage);_feedEvents.add(_MayaFeedEvent(key,page:finalPage));
       }
     }
@@ -116,8 +134,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
       try {
         final enriched=await _languagePage(all,language).timeout(const Duration(seconds:10));
         _rememberFeed(enriched.items);
-        final filtered=MayaCatalogPage(items:enriched.items.where((t)=>_matches(t,kind,query,language)).toList(),
-          page:enriched.page,nextPage:enriched.nextPage,total:enriched.total);
+        final filtered=current(enriched.items);
         _pages[key]=(now(),filtered);_feedEvents.add(_MayaFeedEvent(key,page:filtered));
       }catch(_){}
     }
