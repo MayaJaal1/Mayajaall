@@ -16,7 +16,7 @@ function fixture({blocked=false,foreign=false}={}){
 test('card ingestion uses actual clicked route and preserves poster',()=>{
   const f=fixture();let output='';for(let i=0;i<8&&!output;i++)output=f.run();
   const rows=f.context.__mayaPublicCards.output.children;
-  assert.equal(rows.length,1);assert.equal(rows[0].children[2].textContent,'2026');assert.equal(rows[0].href,'https://7reels.cc/movie/123/watch');
+  assert.equal(rows.length,1);assert.match(rows[0].children.map(c=>c.textContent||'').join(''),/\b2026\b/);assert.equal(rows[0].children[2].textContent,'2026');assert.equal(rows[0].href,'https://7reels.cc/movie/123/watch');
   assert.equal(rows[0].children[0].src,'https://7reels.cc/poster.jpg');assert.equal(f.context.location.href,'https://7reels.cc/');
 });
 test('challenge pages do not click movie cards',()=>{const f=fixture({blocked:true});assert.equal(f.run(),'');assert.equal(f.context.__mayaPublicCards,undefined);});

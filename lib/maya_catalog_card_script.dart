@@ -13,7 +13,7 @@ const mayaCatalogCardScript = r'''(()=>{
         if(url.origin===root.origin && /^\/(movie|tv)\/\d+(?:\/watch)?\/?$/.test(url.pathname)){
           const a=document.createElement('a');a.href=url.href;a.setAttribute('aria-label',root.waiting.name);
           const img=document.createElement('img');img.src=root.waiting.poster;img.alt=root.waiting.name;a.append(img);
-          const heading=document.createElement('h3');heading.textContent=root.waiting.name;a.append(heading);
+          const heading=document.createElement('h3');heading.textContent=root.waiting.name+' ';a.append(heading);
           const year=document.createElement('span');year.textContent=root.waiting.year;a.append(year);root.output.append(a);
         }
         root.waiting=null;root.returning=true;history.back();return '';
