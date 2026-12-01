@@ -911,6 +911,10 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
     ('Ultra Movie Parlour', 'UCYauDsl-rswjQGpA0_-Z9Pw', false),
     ('Goldmines', 'UCyoXW-Dse7fURq30EWl_CUA', false),
     ('The Viral Fever', 'UCNJcSUSzUeFm8W9P7UUlSeQ', true),
+    ('Muse India', 'UCYYhAzgWuxPauRXdPpLAX3Q', true),
+    ('Muse Asia', 'UCGbshtvS9t-8CW11W7TooQg', true),
+    ('Ani-One India', 'UC67pLBZ_z4Gd46t6mW7uHjA', true),
+    ('Ani-One Asia', 'UC0wNSTMWIL3qaorLx0jie6A', true),
   ];
   List<(String, String, String, DateTime)> _videos = [];
   Timer? _refresh;
@@ -953,9 +957,9 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
             final date = DateTime.tryParse(_field(entry, 'published'));
             if (owner != channel.$2 || !RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(id) ||
                 date == null || title.isEmpty) continue;
-            if (RegExp(r'\b(trailer|teaser|promo|shorts|clip|song)\b', caseSensitive:false).hasMatch(title)) continue;
+            if (RegExp(r'\b(trailers?|teasers?|promos?|promotional|shorts?|clips?|songs?|previews?|highlights?|recaps?|reactions?|interviews?|behind.the.scenes|making.of|mini.animation|sneak.peek|pv\d*|op|ed|opening|ending|announcement|coming.soon|countdown|part\s*\d+|explained|review)\b', caseSensitive:false).hasMatch(title)) continue;
             final relevant = channel.$3
-              ? RegExp(r'\b(episode\s*\d+|ep\s*\d+)\b', caseSensitive:false).hasMatch(title)
+              ? RegExp(r'\b(full\s+episode\s*\d*|episode\s*\d+|ep\.?\s*\d+|e\d{2,3})\b', caseSensitive:false).hasMatch(title)
               : RegExp(r'\b(full\s+(?:hindi\s+)?(?:movie|film)|hindi\s+dubbed\s+movie)\b', caseSensitive:false).hasMatch(title);
             if (relevant) found.add((title, channel.$1 + ' · YouTube', id, date));
           }
@@ -981,25 +985,34 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
     ('Ultra Movie Parlour', 'Hindi films', 'https://www.youtube.com/channel/UCYauDsl-rswjQGpA0_-Z9Pw'),
     ('Goldmines Movies', 'Hindi and Hindi-dubbed films', 'https://www.youtube.com/channel/UCyoXW-Dse7fURq30EWl_CUA'),
     ('The Viral Fever', 'Hindi web series', 'https://www.youtube.com/channel/UCNJcSUSzUeFm8W9P7UUlSeQ'),
-    ('Indian Movie Hour', 'Independent index of official YouTube film uploads', 'https://indianmoviehour.com/browse/hindi/'),
-    ('AniLove India', 'Independent series discovery index', 'https://aniloveindia.com/title/aspirants/'),
-    ('Prime Video', 'Free and paid films and series', 'https://www.primevideo.com/'),
-    ('ZEE5', 'Free and premium titles', 'https://www.zee5.com/'),
-    ('SonyLIV', 'Free and premium titles', 'https://www.sonyliv.com/'),
+    ('Indian Movie Hour', 'Full Hindi films · publisher playback', 'https://indianmoviehour.com/browse/hindi/'),
+    ('Indian Movie Hour Marathi', 'Full Marathi films · publisher playback', 'https://indianmoviehour.com/browse/marathi/'),
+    ('AniLove India', 'Anime, movies and series · full films and listed episodes', 'https://aniloveindia.com/catalogue/'),
+    ('Anime World', 'Hindi dub, English audio and subtitled editions', 'https://aniloveindia.com/discover/anime-world/'),
+    ('Hindi anime movies', 'Full Hindi-dubbed animated films', 'https://aniloveindia.com/discover/hindi-anime-movies/'),
   ];
   @override Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
-    appBar: AppBar(title: const Text('Official Hindi cinema')),
+    appBar: AppBar(title: const Text('Official Movies, Series & Anime')),
     body: ListView(padding: const EdgeInsets.all(16), children: [
+      const SizedBox(height: 18),
+      const Text('Browse publisher catalogs', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      const Text('Full-film and episode websites open in the in-app browser. Catalogs and playback remain controlled by their publishers.', style: TextStyle(color: Colors.white70)),
+      for (final source in _sources)
+        ListTile(leading: const Icon(Icons.language), title: Text(source.$1), subtitle: Text(source.$2),
+          trailing: const Icon(Icons.open_in_new),
+          onTap: () => _mayaOpenOfficialCatalog(context, Uri.parse(source.$3))),
+      const SizedBox(height: 20),
       Row(children: [
-        const Expanded(child: Text('Latest official uploads', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
+        const Expanded(child: Text('Latest matching official uploads', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
         IconButton(tooltip: 'Refresh uploads', onPressed: _loading ? null : () => unawaited(_load()), icon: const Icon(Icons.refresh)),
       ]),
       if (_loading) const LinearProgressIndicator(),
       if (_unavailable > 0) Text('$_unavailable publisher feeds unavailable. Try refresh.', style: const TextStyle(color: Colors.amber)),
       if (!_loading && _videos.isEmpty) const Text('No matching recent uploads. Browse the publisher catalogs below.'),
       const SizedBox(height: 8),
-      const Text('Playback uses the original publisher’s player. Availability may vary by region.', style: TextStyle(color: Colors.white70)),
+      const Text('Upload titles are filtered for movies and episodes; runtime and region availability are not verified. For curated full films and episodes, browse the full-film websites below.', style: TextStyle(color: Colors.white70)),
       const SizedBox(height: 12),
       for (final video in _videos)
         Card(child: ListTile(
@@ -1010,16 +1023,20 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
           trailing: const Icon(Icons.play_circle_outline),
           onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => _MayaOfficialYouTubeScreen(title: video.$1, id: video.$3))),
         )),
-      const SizedBox(height: 18),
-      const Text('Browse publisher catalogs', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-      const SizedBox(height: 8),
-      const Text('These links open the original website or channel. Some titles may require a subscription.', style: TextStyle(color: Colors.white70)),
-      for (final source in _sources)
-        ListTile(leading: const Icon(Icons.language), title: Text(source.$1), subtitle: Text(source.$2),
-          trailing: const Icon(Icons.open_in_new),
-          onTap: () => _mayaOpenOfficialLink(context, Uri.parse(source.$3))),
+
     ]),
   );
+}
+
+Future<void> _mayaOpenOfficialCatalog(BuildContext context, Uri uri) async {
+  if (const {'indianmoviehour.com', 'aniloveindia.com'}.contains(uri.host)) {
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.inAppBrowserView)) return;
+    } catch (_) {}
+    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('The in-app catalog browser could not open.')));
+    return;
+  }
+  if (context.mounted) await _mayaOpenOfficialLink(context, uri);
 }
 
 Future<void> _mayaOpenOfficialLink(BuildContext context, Uri uri) async {
