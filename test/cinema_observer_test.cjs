@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../lib/maya_cinema_observer.dart'), 'utf8').split("r'''")[1].split("'''")[0];
 
-function frame(overrides = {}, response = {}) {
+function frame(overrides = {}, response = {}, preferredAudio = '') {
   const events = new Map(), messages = [];
   const video = {currentSrc: 'https://media.example.com/master.m3u8', duration: 5400,
     currentTime: 0, paused: true, readyState: 1, mediaKeys: null,
@@ -20,7 +20,7 @@ function frame(overrides = {}, response = {}) {
     setInterval: callback => { events.set('interval', callback); },
   };
   context.window = context;
-  vm.runInNewContext(source, context);
+  vm.runInNewContext(source.replace("const preferredAudio = '';",'const preferredAudio = '+JSON.stringify(preferredAudio)+';'), context);
   return {context, video, messages, tick: () => events.get('loadedmetadata')(), events};
 }
 
@@ -108,4 +108,28 @@ test('the video master is preferred over a later audio-only playlist', async () 
   await f.context.fetch('https://media.example.com/audio/eng.m3u8');
   f.tick();
   assert.equal(f.messages[0].url,'https://media.example.com/master.m3u8');
+});
+
+
+test('an already selected audio track retains its observed master without another source switch', async () => {
+  const f=frame({currentSrc:'blob:https://player.example.com/video'}, {}, 'hi');
+  await f.context.fetch('https://media.example.com/master.m3u8');
+  let clicks=0;
+  const choice={textContent:'Hindi',selected:true,click:()=>clicks++};
+  f.context.document.querySelectorAll=selector=>selector==='video'?[f.video]:[choice];
+  f.tick();f.tick();
+  assert.equal(clicks,0);assert.equal(f.messages[0].url,'https://media.example.com/master.m3u8');
+});
+
+test('changing audio discards the old master before handing off the new stream', async () => {
+  const f=frame({currentSrc:'blob:https://player.example.com/video'}, {}, 'hi');
+  await f.context.fetch('https://media.example.com/english.m3u8');
+  let clicks=0, now=1000;
+  const choice={textContent:'Hindi',tagName:'BUTTON',click:()=>clicks++};
+  f.context.Date={now:()=>now};
+  f.context.document.querySelectorAll=selector=>selector==='video'?[f.video]:[choice];
+  f.tick();assert.equal(clicks,1);assert.equal(f.messages.length,0);
+  now=1600;f.tick();assert.equal(f.messages.length,0);
+  await f.context.fetch('https://media.example.com/hindi.m3u8');
+  f.tick();assert.equal(f.messages[0].url,'https://media.example.com/hindi.m3u8');
 });

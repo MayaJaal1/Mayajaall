@@ -14435,8 +14435,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               padding: const EdgeInsets.all(12),
               child: Text(_streamError, textAlign: TextAlign.center),
             ),
-            if (_cinema) Text(Uri.tryParse(widget.sourcePageUrl)?.host ?? '',
-              style: const TextStyle(fontSize: 11, color: Colors.white54)),
             TextButton(onPressed: _retryVideo, child: const Text('Retry')),
           ],
         ),

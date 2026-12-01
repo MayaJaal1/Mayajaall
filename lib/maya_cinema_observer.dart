@@ -93,7 +93,11 @@ const mayaCinemaObserverScript = r'''
       const choices=Array.from(document.querySelectorAll('#audioOptions button,#audioOptions .panel-item,select[aria-label*="Audio"] option,select[aria-label*="audio"] option'));
       const choice=choices.find(e=>names.some(name=>(e.textContent||'').toLowerCase().includes(name)));
       if(choice){
-        audioChosen=true;audioChangedAt=Date.now();candidates.length=0;
+        audioChosen=true;
+        const selected=choice.selected===true || choice.getAttribute?.('aria-selected')==='true' ||
+          choice.getAttribute?.('aria-checked')==='true' || choice.classList?.contains('active') || choice.classList?.contains('selected');
+        if(selected)return;
+        audioChangedAt=Date.now();candidates.length=0;
         if(choice.tagName==='OPTION'){
           choice.parentElement.value=choice.value;choice.parentElement.dispatchEvent(new Event('change',{bubbles:true}));
         }else choice.click();

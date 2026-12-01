@@ -553,4 +553,3 @@ Map<String, dynamic> _cinemaRecord(MayaCatalogTitle item, {Uri? source, String? 
 
 String _mayaCinemaProgressKey(Uri source) =>
     'maya_cinema_position_v1_${MayaJaalAccount.cachedUid ?? 'guest'}_${MayaCinemaEpisodes.identity(source)}';
-
