@@ -791,6 +791,18 @@ class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
   // Specific full-length files checked against the publisher's credits and
   // reusable license. No arbitrary Archive.org upload is treated as licensed.
   static List<_MayaOpenFilm> _reviewedFilms()=>[
+    _MayaOpenFilm('Big Buck Bunny (2008) · 4K','© Blender Foundation · www.bigbuckbunny.org','CC BY 3.0',
+      'https://creativecommons.org/licenses/by/3.0/','https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_4K.webm','',
+      Uri.parse('https://upload.wikimedia.org/wikipedia/commons/c/c0/Big_Buck_Bunny_4K.webm'),2250),
+    _MayaOpenFilm('Morevna · Episode 3 · English','Morevna Project · Konstantin Dmitriev · original credits retained','CC BY-SA 4.0',
+      'https://creativecommons.org/licenses/by-sa/4.0/','https://commons.wikimedia.org/wiki/File:Morevna_Episode_3.0.2_(English).webm','',
+      Uri.parse('https://upload.wikimedia.org/wikipedia/commons/a/a7/Morevna_Episode_3.0.2_(English).webm'),1080),
+    _MayaOpenFilm('Pepper & Carrot · Episode 6 · English','Animation: Morevna Project · Music: Grégoire Lourme · Illustrations: David Revoy','CC BY-SA 4.0',
+      'https://creativecommons.org/licenses/by-sa/4.0/','https://commons.wikimedia.org/wiki/File:Morevna_Project_-_Pepper%26Carrot_(animated_comic)_-_Episode_6_-_The_Potion_Contest.webm','',
+      Uri.parse('https://upload.wikimedia.org/wikipedia/commons/7/79/Morevna_Project_-_Pepper%26Carrot_(animated_comic)_-_Episode_6_-_The_Potion_Contest.webm'),1080),
+    _MayaOpenFilm('Pepper & Carrot · Episode 6 · Russian','Animation: Morevna Project · Music: Grégoire Lourme · Illustrations: David Revoy','CC BY-SA 4.0',
+      'https://creativecommons.org/licenses/by-sa/4.0/','https://commons.wikimedia.org/wiki/File:Morevna_Project_-_Pepper%26Carrot_(animated_comic)_-_Episode_6_-_The_Potion_Contest_(Russian_variant).webm','',
+      Uri.parse('https://upload.wikimedia.org/wikipedia/commons/8/8d/Morevna_Project_-_Pepper%26Carrot_(animated_comic)_-_Episode_6_-_The_Potion_Contest_(Russian_variant).webm'),1080),
     _MayaOpenFilm('Tears of Steel (2012)','© Blender Foundation · mango.blender.org','CC BY 3.0',
       'https://creativecommons.org/licenses/by/3.0/',
       'https://commons.wikimedia.org/wiki/File:Tears_of_Steel_1080p.webm','',
@@ -896,7 +908,7 @@ class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:const Text('Open-license world cinema'),actions:[IconButton(icon:const Icon(Icons.refresh),onPressed:_busy?null:()=>unawaited(_load(refresh:true)))]),
     body:ListView(padding:const EdgeInsets.all(12),children:[
-      const Text('Full films only · explicit reusable license required. Original audio and quality depend on the source.'),
+      const Text('Full films and selected complete episodes · explicit reusable license required. Original audio and quality depend on the source.'),
       const SizedBox(height:12),
       Wrap(spacing:8,children:List.generate(_categories.length,(i)=>ChoiceChip(label:Text(i==0?'Reviewed films':i==1?'Open animation':'World feature films'),selected:_category==i,onSelected:_busy?null:(_){_category=i;unawaited(_load(refresh:true));}))),
       if(_busy)const LinearProgressIndicator(),
@@ -940,7 +952,10 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer>{
         Column(children:[VideoProgressIndicator(_controller,allowScrubbing:true),
           IconButton(icon:Icon(value.isPlaying?Icons.pause:Icons.play_arrow),onPressed:()=>value.isPlaying?_controller.pause():_controller.play())])),
       Text(widget.film.credit+' · '+widget.film.license,textAlign:TextAlign.center),
-      TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.page)),child:const Text('Source & license')),
+      Wrap(children:[
+        TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.page)),child:const Text('Source & credits')),
+        TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.licenseUrl)),child:const Text('License')),
+      ]),
     ])),
   );
 }
