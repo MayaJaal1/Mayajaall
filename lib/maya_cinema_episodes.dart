@@ -13,6 +13,12 @@ class MayaCinemaEpisodes {
       return season==0?a.number.compareTo(b.number):season;
     });
   }
+  /// Completed or invalid positions restart from the beginning.
+  static Duration resumePosition(Duration position, Duration duration) {
+    if (position < const Duration(seconds: 3) || duration <= Duration.zero ||
+        position >= duration - const Duration(seconds: 3)) return Duration.zero;
+    return position;
+  }
   static bool isEpisode(Uri source) => source.queryParameters.containsKey('episode') ||
       source.pathSegments.length==6 && source.pathSegments[4]=='episode' || source.path.startsWith('/episodes/');
   static String identity(Uri source) {
