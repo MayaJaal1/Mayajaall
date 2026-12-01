@@ -101,7 +101,7 @@ void main() {
     expect(crypto.sha256.convert(await file.readAsBytes()).toString(),crypto.sha256.convert(expected.buffer.asUint8List(expected.offsetInBytes,expected.lengthInBytes)).toString());
     final invalid=File('${temp.path}/maya-invalid-download.part');
     addTearDown(() async{if(await invalid.exists())await invalid.delete();});
-    await expectLater(waitWithLiveFrames(tester,MayaCinemaTransfer.download(context,Uri.parse('https://raw.githubusercontent.com/MayaJaal1/Mayajaall/$revision/pubspec.yaml'),invalid.path,'fixture-invalid',(_){}),timeout:const Duration(seconds:30)),throwsA(isA<PlatformException>()));
+    await expectLater(waitWithLiveFrames(tester,MayaCinemaTransfer.download(context,Uri.parse('https://raw.githubusercontent.com/MayaJaal1/Mayajaall/$revision/pubspec.yaml'),invalid.path,'fixture-invalid',(_){}),timeout:const Duration(seconds:30)),throwsA(isA<PlatformException>().having((e)=>e.code,'code','MEDIA_SOURCE').having((e)=>e.message,'message',contains('not a complete video file'))));
     expect(await invalid.exists(),isFalse);
   },timeout:const Timeout(Duration(minutes:3)));
 

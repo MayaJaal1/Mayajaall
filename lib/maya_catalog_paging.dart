@@ -10,8 +10,16 @@ class _MayaCatalogCursor {
 /// published Next route. The source's page numbers are never guessed.
 class MayaRenderedCatalog {
   final _pages=<String,Map<int,_MayaCatalogCursor?>>{};
+  final _pending=<String,Future<MayaCatalogPage>>{};
   Future<MayaCatalogPage> read({required Uri first,required int page,
       required MayaCatalogKind kind,required Future<String> Function(Uri,int) read}) async {
+    final key='$first|$page';
+    final request=_pending.putIfAbsent(key,()=>_read(first:first,page:page,read:read).whenComplete((){_pending.remove(key);}));
+    final result=await request;
+    return MayaCatalogPage(items:result.items.where((t)=>kind==MayaCatalogKind.all||t.kind==kind).toList(),page:page,nextPage:result.nextPage);
+  }
+  Future<MayaCatalogPage> _read({required Uri first,required int page,
+      required Future<String> Function(Uri,int) read}) async {
     if(page<1)throw const MayaCatalogException('Invalid catalog page.');
     final key=first.toString();
     if(page==1){if(_pages.length>=30)_pages.remove(_pages.keys.first);_pages[key]={1:_MayaCatalogCursor(first,0)};}
@@ -49,6 +57,6 @@ class MayaRenderedCatalog {
       throw const MayaCatalogException('The source repeated a catalog page.');
     }
     cursors[page+1]=next;
-    return MayaCatalogPage(items:all.items.where((t)=>kind==MayaCatalogKind.all||t.kind==kind).toList(),page:page,nextPage:next==null?null:page+1);
+    return MayaCatalogPage(items:all.items,page:page,nextPage:next==null?null:page+1);
   }
 }

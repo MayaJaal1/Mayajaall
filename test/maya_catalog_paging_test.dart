@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:http/testing.dart';
@@ -70,18 +71,21 @@ void main(){
     expect(more.items.length,2);expect(more.items.every((e)=>e.uri.path.endsWith('/101')),isTrue);expect(more.nextPage,isNull);
     expect(http7,0);expect(calls,['/movies:0','/series:0','/movies:1','/series:1']);
   });
-  test('a slow DOM batch can arrive after eleven seconds while cached titles stay visible',(){
+  test('a slow DOM batch can arrive after eleven seconds while cached titles stay visible',() async {
     final old=MayaCatalogRepository.renderCatalog,doc=MayaCatalogRepository.renderDocument;
     addTearDown((){MayaCatalogRepository.renderCatalog=old;MayaCatalogRepository.renderDocument=doc;});
+    MayaCatalogRepository.renderDocument=(_)async=>throw const MayaCatalogException('Fixture unavailable');
+    MayaCatalogRepository.renderCatalog=(uri,offset)async=>batch(count:1,total:1,series:uri.path=='/series');
+    final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,client:MockClient((request) async=>
+      request.url.host==MayaCatalogSource.base.host?cinemaResponse(cinemaListing([cinemaCard('instant','Instant cached title')]),200):cinemaResponse('Unavailable',403)));
+    await repo.watchPage().last;
     fakeAsync((clock){
-      MayaCatalogRepository.renderDocument=(_)async=>throw const MayaCatalogException('Fixture unavailable');
-      MayaCatalogRepository.renderCatalog=(uri,offset)=>Future<String>.delayed(const Duration(seconds:12),()=>batch(count:1,total:1,series:uri.path=='/series'));
-      final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,client:MockClient((request) async=>
-        request.url.host==MayaCatalogSource.base.host?cinemaResponse(cinemaListing([cinemaCard('instant','Instant cached title')]),200):cinemaResponse('Unavailable',403)));
-      final snapshots=<MayaCatalogPage>[];repo.watchPage().listen(snapshots.add);
-      clock.flushMicrotasks();expect(snapshots.isNotEmpty,isTrue);expect(snapshots.first.items.single.title,'Instant cached title');
-      clock.elapse(const Duration(seconds:11));clock.flushMicrotasks();expect(snapshots.last.items.any((e)=>e.uri.host=='7reels.cc'),isFalse);
-      clock.elapse(const Duration(seconds:2));clock.flushMicrotasks();expect(snapshots.last.items.where((e)=>e.uri.host=='7reels.cc').length,2);
+      MayaCatalogRepository.renderCatalog=(uri,offset)=>Future<String>.delayed(const Duration(seconds:12),()=>batch(count:1,total:1,series:uri.path=='/series',prefix:'Delayed result'));
+      final snapshots=<MayaCatalogPage>[];repo.watchPage(force:true).listen(snapshots.add);
+      clock.flushMicrotasks();clock.elapse(Duration.zero);clock.flushMicrotasks();
+      expect(snapshots.isNotEmpty,isTrue);expect(snapshots.first.items.any((e)=>e.title=='Instant cached title'),isTrue);
+      clock.elapse(const Duration(seconds:11));clock.flushMicrotasks();expect(snapshots.last.items.any((e)=>e.title.startsWith('Delayed result')),isFalse);
+      clock.elapse(const Duration(seconds:2));clock.flushMicrotasks();expect(snapshots.last.items.where((e)=>e.title.startsWith('Delayed result')).length,2);
     });
   });
   test('rendered catalogs skip preliminary HTTP and a denied source is not retried in DOM',() async {
@@ -95,6 +99,20 @@ void main(){
     };
     final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,client:MockClient((request) async{if(request.url.host=='nightflix.st')nightHttp++;return cinemaResponse('Unavailable',403);}));
     expect((await repo.watchPage().last).items.single.title,'Iron Man');expect(nightHttp,0);expect(documents, isNot(contains('ghostflix.st')));
+  });
+
+  test('concurrent shelves share one catalog read without corrupting the next cursor',() async {
+    final paging=MayaRenderedCatalog(),pending=Completer<String>();var reads=0;
+    Future<String> read(Uri _,int offset){reads++;return pending.future;}
+    final a=paging.read(first:first,page:1,kind:MayaCatalogKind.all,read:read);
+    final b=paging.read(first:first,page:1,kind:MayaCatalogKind.movies,read:read);
+    pending.complete(batch(count:1,total:2,nextOffset:1));
+    expect((await a.timeout(const Duration(seconds:1))).nextPage,2);expect((await b).items.length,1);expect(reads,1);
+    expect((await paging.read(first:first,page:2,kind:MayaCatalogKind.movies,read:(_,offset)async=>batch(offset:offset,count:1,total:2))).nextPage,isNull);
+  });
+  test('a real empty catalog terminates without a fabricated next page',() async {
+    final result=await MayaRenderedCatalog().read(first:first,page:1,kind:MayaCatalogKind.movies,read:(_,__)async=>batch(count:0,total:0));
+    expect(result.items,isEmpty);expect(result.nextPage,isNull);
   });
 
 }
