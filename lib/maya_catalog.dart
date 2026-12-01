@@ -993,7 +993,13 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
   ];
   @override Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
-    appBar: AppBar(title: const Text('Official Movies, Series & Anime')),
+    appBar: AppBar(title: const Text('Official Movies, Series & Anime'), actions: [
+      IconButton(
+        tooltip: 'Convert copied MayaJaal catalog link',
+        icon: const Icon(Icons.link),
+        onPressed: () => _mayaConvertCopiedCatalogLink(context),
+      ),
+    ]),
     body: ListView(padding: const EdgeInsets.all(16), children: [
       const SizedBox(height: 18),
       const Text('Browse publisher catalogs', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
@@ -1041,7 +1047,22 @@ Future<void> _mayaOpenOfficialCatalog(BuildContext context, Uri uri) async {
 }
 
 
-Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title) async {
+Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
+  final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
+  if (!context.mounted) return;
+  final uri = Uri.tryParse(clipboard?.text?.trim() ?? '');
+  if (uri == null || uri.scheme != 'https' ||
+      !const {'www.mayajaal.online', 'mayajaal.online'}.contains(uri.host) ||
+      uri.hasQuery || uri.hasFragment ||
+      !RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(uri.path)) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Copy a MayaJaal catalog referral link first.')));
+    return;
+  }
+  await _mayaCatalogShareSheet(context, uri, 'MayaJaal Cinema', allowOriginal: false);
+}
+
+Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title, {bool allowOriginal = true}) async {
   final action = await showModalBottomSheet<String>(
     context: context,
     builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1050,7 +1071,7 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
         onTap: () => Navigator.pop(sheet, 'copy')),
       ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal referral link'),
         onTap: () => Navigator.pop(sheet, 'share')),
-      ListTile(leading: const Icon(Icons.link), title: const Text('Share original link (no earnings)'),
+      if (allowOriginal) ListTile(leading: const Icon(Icons.link), title: const Text('Share original link (no earnings)'),
         onTap: () => Navigator.pop(sheet, 'original')),
     ])),
   );
