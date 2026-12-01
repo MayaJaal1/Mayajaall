@@ -1,0 +1,61 @@
+{
+  "build_run": 46670122665,
+  "commit": "74be112bdcabddbe55b569606cdbeeee9441f061",
+  "version": "1.7.0",
+  "core_native_checks": {
+    "dual_audio_selection": "passed",
+    "hidden_nested_frame_handoff": "passed",
+    "drishyam_movie_with_audio": "passed",
+    "nine_to_six_episodes_1_and_2_with_audio": "passed"
+  },
+  "requested_sources": [
+    {
+      "name": "7reels Odyssey",
+      "source": "https://7reels.cc/movie/1368337/watch",
+      "status": "unavailable",
+      "reason": "Source preparation exceeded the audit limit."
+    },
+    {
+      "name": "Nightflix Iron Man",
+      "source": "https://nightflix.st/watch/movie/1726",
+      "status": "unavailable",
+      "reason": "Source preparation exceeded the audit limit."
+    },
+    {
+      "name": "Cinegram Odyssey",
+      "source": "https://cinegram.tv/movie/202607-the-odyssey",
+      "status": "unavailable",
+      "reason": "The movie library could not be reached. Please retry shortly."
+    },
+    {
+      "name": "CinemaLux Law Cafe",
+      "source": "https://cinemalux.motorcycles/series/the-law-cafe-2022/",
+      "status": "unavailable",
+      "reason": "The movie library could not be reached. Please retry shortly."
+    },
+    {
+      "name": "9xflix Bigg Boss S20E02",
+      "source": "https://9xflix.review/m/bigg-boss-2026-s20/?season=20&episode=2",
+      "status": "unavailable",
+      "reason": "A playable file is not available for this title right now."
+    },
+    {
+      "name": "CinemaLux Bigg Boss S20E02",
+      "source": "https://cinemalux.motorcycles/series/bigg-boss-s20-episode-65-added-full-download-now-01/?season=20&episode=2",
+      "status": "unavailable",
+      "reason": "The movie library could not be reached. Please retry shortly."
+    },
+    {
+      "name": "LuxeDrive supplied file",
+      "source": "https://beta3.luxedrive.dad/file/ab45ab7db7169669",
+      "status": "unavailable",
+      "reason": "This is not a supported movie or episode link."
+    },
+    {
+      "name": "Ghostflix",
+      "source": "https://ghostflix.st/platforms/8/movie",
+      "status": "blocked_not_retried",
+      "reason": "The requested page explicitly denied access in the browser."
+    }
+  ]
+}

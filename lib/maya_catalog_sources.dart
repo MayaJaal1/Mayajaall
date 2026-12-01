@@ -50,6 +50,7 @@ class MayaCatalogProvider {
       path: query.isNotEmpty ? '/' : kind == MayaCatalogKind.movies ? '/genre/movies/${page>1?'page/$page/':''}' :
         kind == MayaCatalogKind.series ? '/genre/series/${page>1?'page/$page/':''}' : page>1?'/page/$page/':home,
       queryParameters: query.isNotEmpty ? {'s': query} : null);
+    if (host == '7reels.cc') return origin.replace(path: query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/series' : home, queryParameters: query.isNotEmpty ? {'q': query} : null);
     if (host == 'nightflix.st') return origin.replace(
       path: query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/tv' : home,
       queryParameters: query.isNotEmpty ? {'q': query} : null);
@@ -63,6 +64,7 @@ class MayaCatalogProviders {
     MayaCatalogProvider('cinemalux.motorcycles', '/'),
     MayaCatalogProvider('9xflix.review', '/m/'),
     MayaCatalogProvider('nightflix.st', '/', rendered: true),
+    MayaCatalogProvider('7reels.cc', '/', rendered: true),
     MayaCatalogProvider('net11.cc', '/home'),
     MayaCatalogProvider('ghostflix.st', '/'),
   ];
@@ -76,6 +78,8 @@ class MayaCatalogProviders {
     final p = uri.pathSegments.where((s) => s.isNotEmpty).toList();
     if (p.any((s) => s == '.' || s == '..') || p.length < 2) return false;
     switch (uri.host) {
+      case '7reels.cc':
+        return (p.length==2 || p.length==3 && p[2]=='watch') && const {'movie','tv'}.contains(p[0]) && (int.tryParse(p[1])??0)>0;
       case '9xflix.review':
         return p.length == 2 && p[0] == 'm' && !p[1].contains('.') &&
           !const {'page', 'web-series', 'hindi-movies', 'dual-audio', 'adult-movies', 'hindi-dubbed', 'privacy-policy', 'dmca', 'contact-us', 'how-to-download-from-9xflix', 'epic-collections'}.contains(p[1]);
@@ -94,6 +98,7 @@ class MayaCatalogProviders {
       uri.path.contains('/episodes/') || RegExp(r'-s\d{1,2}(?:-|/|$)').hasMatch(uri.path)
       ? MayaCatalogKind.series : MayaCatalogKind.movies;
   static Uri playbackPage(Uri source) {
+    if(source.host=='7reels.cc' && source.pathSegments.length==2)return source.replace(path:'${source.path}/watch');
     if (source.host == 'nightflix.st' && !source.path.startsWith('/watch/')) {
       return source.replace(path: '/watch${source.path}');
     }
@@ -159,7 +164,7 @@ class MayaCatalogProviders {
     final text = _clean(content?.text);
     final languageLabels = doc.querySelectorAll('.custom-links p,.language,.audio,.cinejoy-badge-audio,a[href*="/search-language/"]').map((e) => _clean(e.text)).join(' ');
     final explicit = RegExp(r'Languages?\s*:\s*([^\n<]{1,110})', caseSensitive: false).firstMatch(source)?.group(1) ?? '';
-    final languages = MayaContentLanguage.detect('$languageLabels $explicit');
+    final languages = MayaContentLanguage.detect('$languageLabels $explicit ${uri.host=='9xflix.review'?title:''}');
     final year = RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(title + ' ' + text)?.group(0) ?? '';
     final servers = <MayaCatalogServer>[];
     final downloads = <MayaCatalogDownload>[];
@@ -177,8 +182,9 @@ class MayaCatalogProviders {
     for (final node in doc.querySelectorAll('video[src],video source[src],iframe[src]:not(#trailerIframeUnique),[data-embed]')) {
       addServer(publicMediaUri(node.attributes['src'] ?? node.attributes['data-embed'], uri));
     }
-    final selectedEpisode = int.tryParse(uri.queryParameters['episode'] ?? '');
-    final requestedSeason = int.tryParse(uri.queryParameters['season'] ?? '');
+    if(uri.host=='7reels.cc'&&servers.length==1&&servers.first.uri.host=='vidfast.vc'){final first=servers.first;servers[0]=MayaCatalogServer(1,first.name,first.uri,direct:first.direct);}
+    final selectedEpisode = int.tryParse(uri.queryParameters['episode'] ?? uri.queryParameters['e'] ?? '');
+    final requestedSeason = int.tryParse(uri.queryParameters['season'] ?? uri.queryParameters['s'] ?? '');
     for (final anchor in doc.querySelectorAll(r'.entry-content a[href],.entry.clearfix a[href],.custom-links a[href],.wp-content a[href],a.download-button[href],a[href$=".mp4"],a[href$=".mkv"]')) {
       final label = _clean(anchor.text);
       final target = publicMediaUri(anchor.attributes['href'], uri);
@@ -220,6 +226,14 @@ class MayaCatalogProviders {
           poster:_imageUri(image?.attributes['data-src']??image?.attributes['src'],uri),overview:_clean(node.querySelector('p')?.text)));
       }
     }
+    if(uri.host=='7reels.cc'){
+      for(final node in doc.querySelectorAll('[data-maya-season][data-maya-episode]')){
+        final season=int.tryParse(node.attributes['data-maya-season']??'')??0,number=int.tryParse(node.attributes['data-maya-episode']??'')??0;
+        if(season<1||number<1)continue;
+        final image=node.querySelector('img');
+        episodes.add(MayaCatalogEpisode(uri:uri.replace(queryParameters:{'s':'$season','e':'$number'}),season:season,number:number,title:_clean(image?.attributes['alt']),poster:_imageUri(image?.attributes['src'],uri)));
+      }
+    }
     if(uri.host=='nightflix.st') {
       for(final node in doc.querySelectorAll('[data-maya-season][data-maya-episode]')) {
         final season=int.tryParse(node.attributes['data-maya-season']??'')??0;
@@ -235,15 +249,15 @@ class MayaCatalogProviders {
       for (var i = 0; i < 4; i++) { servers.add(MayaCatalogServer(i, 'Source ${i + 1}', playbackPage(uri))); }
     }
     final seasons = episodes.map((e) => e.season).toSet().toList()..sort();
-    if(uri.host=='nightflix.st') {
+    if(uri.host=='nightflix.st'||uri.host=='7reels.cc') {
       for(final node in doc.querySelectorAll('[data-maya-season-option]')) {
         final season=int.tryParse(node.attributes['data-maya-season-option']??'')??0;
         if(season>0 && !seasons.contains(season))seasons.add(season);
       }
       seasons.sort();
     }
-    final selectedSeason=int.tryParse(uri.queryParameters['season']??'')??(seasons.isEmpty?1:seasons.first);
-    final image = doc.querySelector('.poster img,.movie-poster img,.entry-content img,.entry.clearfix img');
+    final selectedSeason=int.tryParse(uri.queryParameters['season']??uri.queryParameters['s']??'')??(seasons.isEmpty?1:seasons.first);
+    final image = uri.host=='7reels.cc'?_first(doc.querySelectorAll('img').where((e)=>e.attributes['alt']==title)):doc.querySelector('.poster img,.movie-poster img,.entry-content img,.entry.clearfix img');
     final poster = _imageUri(image?.attributes['data-src'] ?? image?.attributes['src'] ?? meta('og:image'), uri);
     return MayaCatalogDetail(title: MayaCatalogTitle(uri: uri, title: title, poster: poster, year: year,
       kind: episodes.isNotEmpty ? MayaCatalogKind.series : kind(uri), languages: languages),
@@ -254,6 +268,8 @@ class MayaCatalogProviders {
       episodes: episodes.where((e)=>e.season==selectedSeason || uri.host=='9xflix.review').toList(), seasons: seasons,
       selectedSeason:uri.host=='9xflix.review' && requestedSeason==null && seasons.isNotEmpty?seasons.last:selectedSeason,
       servers: servers, downloads: downloads,
+      externalId:uri.host=='7reels.cc'?uri.pathSegments[1]:uri.host=='cinegram.tv'?(doc.querySelector('.episode[data-tmdbid]')?.attributes['data-tmdbid']??
+        RegExp(r'''["']t["']\s*:\s*["'](\d+)["']''').firstMatch(source)?.group(1)??''):'',
       browserPlayback: uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
   }
 }
@@ -271,9 +287,23 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
   }
   Future<MayaCatalogDetail> _providerDetail(Uri uri, {bool renderPlayback = false}) async {
     final provider = MayaCatalogProviders.forUri(uri)!;
-    var source = await _get(uri, expectedOrigin: provider.origin);
-    if (provider.rendered && MayaCatalogRepository.renderDocument != null) {
-      source = await MayaCatalogRepository.renderDocument!(provider.host=='nightflix.st'?MayaCatalogProviders.playbackPage(uri):uri);
+    final renderer=MayaCatalogRepository.renderDocument;
+    final page=provider.host=='nightflix.st'?MayaCatalogProviders.playbackPage(uri):uri;
+    String source;
+    // These SPAs need their public rendered DOM; a failed preliminary HTTP
+    // request must not prevent the normal WebView session from loading them.
+    if(provider.rendered&&renderer!=null){
+      MayaCatalogRepository.diagnostics?.call(uri.host,'rendered metadata');
+      source=await renderer(page);
+    }else{
+      try{source=await _get(uri,expectedOrigin:provider.origin);}
+      catch(_){
+        // The confirmed Ghostflix access refusal is never retried by swapping
+        // clients. Other supported pages may perform ordinary JS rendering.
+        if(renderer==null||uri.host=='ghostflix.st')rethrow;
+        MayaCatalogRepository.diagnostics?.call(uri.host,'public DOM metadata fallback');
+        source=await renderer(page);
+      }
     }
     return MayaCatalogProviders.parseDetail(source, uri);
   }

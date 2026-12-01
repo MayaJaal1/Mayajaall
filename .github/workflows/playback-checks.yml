@@ -1,0 +1,49 @@
+name: Check playback changes without packaging
+'on':
+  push:
+    branches:
+    - fix/playback-v17
+    - fix/playback-v18
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: playback-checks-v17
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Set up Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        flutter-version: 3.29.0
+        channel: stable
+        cache: true
+    - name: Get Flutter dependencies
+      run: flutter pub get
+    - name: Validate Dart syntax before Android build
+      run: dart format --output=none lib test
+    - name: Fix better_player namespace and hashValues
+      shell: bash
+      run: "set -euo pipefail\nPLUGIN_PATH=\"${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/better_player-0.0.84\"\
+        \ntest -d \"$PLUGIN_PATH/lib\" || { echo \"::error::Expected better_player\
+        \ 0.0.84 was not found. Check the version in pubspec.yaml.\"; exit 1; }\n\
+        if ! grep -Eq '^[[:space:]]*namespace[[:space:]]' \"$PLUGIN_PATH/android/build.gradle\"\
+        ; then\n  sed -i '/^android {/a \\    namespace \"com.jhomlala.better_player\"\
+        ' \"$PLUGIN_PATH/android/build.gradle\"\nfi\npython3 - \"$PLUGIN_PATH/lib\"\
+        \ <<'PYPLUGIN'\nimport pathlib,re,sys\nfor path in pathlib.Path(sys.argv[1]).rglob('*.dart'):\n\
+        \    original=path.read_text()\n    updated=re.sub(r'\\bhashValues\\s*\\(',\
+        \ 'Object.hash(', original)\n    if updated!=original:path.write_text(updated)\n\
+        PYPLUGIN\npython3 tool/patch_player_tracks.py \"$PLUGIN_PATH\"\n"
+    - name: Test cinema catalog, search and episodes
+      run: 'node --test test/*_test.cjs
+
+        flutter test test
+
+        '
+    - name: Analyze app source
+      run: flutter analyze --no-fatal-infos --no-fatal-warnings lib

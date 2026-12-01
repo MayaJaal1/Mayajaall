@@ -69,10 +69,10 @@ class MayaCinemaLanguageFilter extends StatelessWidget {
   );
 }
 
-Future<void> mayaRestorePlaybackLanguages(BetterPlayerController controller) async {
+Future<void> mayaRestorePlaybackLanguages(BetterPlayerController controller,{String? preferred}) async {
   try {
     final prefs = await SharedPreferences.getInstance();
-    final selected = prefs.getString('maya_preferred_audio') ?? '';
+    final selected = preferred??prefs.getString('maya_preferred_audio')??'';
     var nativeSelected = false;
     if (selected.isNotEmpty) {
       for (final track in await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId)) {
@@ -99,7 +99,7 @@ void _mayaTrackFailure(BuildContext context) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(languageNotifier.value == 'Hindi'
     ? 'यह ट्रैक नहीं बदल पाया। फिर कोशिश करें।' : 'This track could not be selected. Please retry.')));
 }
-Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerController? controller) async {
+Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerController? controller,{ValueChanged<String>? onAudioChanged}) async {
   if (_mayaLanguageSheetOpen) return;
   _mayaLanguageSheetOpen = true;
   try {
@@ -135,6 +135,7 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
               if (!sheet.mounted) return;
               final prefs = await SharedPreferences.getInstance();
               await prefs.setString('maya_preferred_audio', MayaContentLanguage.code(track.language));
+              onAudioChanged?.call(MayaContentLanguage.code(track.language));
               if (sheet.mounted) update(() => nativeSelected = track.key);
             } catch (_) { _mayaTrackFailure(sheet); }
           }),
@@ -147,6 +148,7 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
               controller.setAudioTrack(value);
               final prefs = await SharedPreferences.getInstance();
               await prefs.setString('maya_preferred_audio', MayaContentLanguage.code(value.language ?? ''));
+              onAudioChanged?.call(MayaContentLanguage.code(value.language??''));
               if (sheet.mounted) update(() {});
             } catch (_) { _mayaTrackFailure(sheet); }
           }),

@@ -3,6 +3,8 @@ name: Build MayaJaal APK
   push:
     branches:
     - main
+    - fix/playback-v17
+    - fix/playback-v18
   workflow_dispatch:
     inputs:
       publish_release:
@@ -16,7 +18,7 @@ name: Build MayaJaal APK
 permissions:
   contents: write
 concurrency:
-  group: mayajaal-apk-build
+  group: mayajaal-apk-build-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   build:
@@ -138,7 +140,7 @@ jobs:
         python3 tool/patch_player_tracks.py "$PLUGIN_PATH"
     - name: Test cinema catalog, search and episodes
       run: |
-        node test/cinema_observer_test.cjs
+        node --test test/*_test.cjs
         flutter test test
     - name: Analyze app source
       run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
@@ -549,14 +551,17 @@ jobs:
         sudo udevadm trigger --name-match=kvm
     - name: Verify real Android audio language selection
       uses: reactivecircus/android-emulator-runner@v2
-      timeout-minutes: 20
+      timeout-minutes: 35
       with:
         api-level: 35
         arch: x86_64
         profile: pixel_2
         disable-animations: true
         emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
-        script: flutter test integration_test -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
+        script: |
+          flutter test integration_test/cinema_pipeline_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
+          flutter test integration_test/audio_tracks_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
+          flutter test integration_test/source_audit_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
     - name: Build release APK
       env:
         MAYAJAAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

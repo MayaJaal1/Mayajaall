@@ -8,6 +8,12 @@ const mayaCinemaObserverScript = r'''
   const rejected = new Set();
   const minimumDuration = 120;
   const diagnostics = false;
+  const preferredAudio = '';
+  const audioNames={hi:['hindi','हिन्दी','हिंदी'],en:['english'],ta:['tamil','தமிழ்'],te:['telugu','తెలుగు'],
+    bn:['bengali','bangla'],ml:['malayalam'],kn:['kannada'],mr:['marathi'],pa:['punjabi'],
+    ko:['korean'],ja:['japanese'],es:['spanish','español'],fr:['french','français'],ar:['arabic'],
+    ru:['russian'],pt:['portuguese'],de:['german'],it:['italian'],tr:['turkish'],zh:['chinese','mandarin']};
+  let audioChosen=false,audioChangedAt=0;
   let sent = false, protectedMedia = false;
   const emit = data => {
     try { MayaCinemaMedia.postMessage(JSON.stringify(data)); } catch (_) {}
@@ -82,6 +88,34 @@ const mayaCinemaObserverScript = r'''
     // Source preparation is intentionally hidden behind the MayaJaal UI. The
     // Android lifecycle, rather than document visibility, owns its lifetime.
     if (sent || protectedMedia) return;
+    // Recognize explicit failures only on the observed player providers. Never
+    // remove a sandbox, change access controls or mistake an ad for the movie.
+    const playerHost=new URL(location.href).hostname;
+    if(['vidcore.io','vidfast.vc','vidy.st','player-4aq.pages.dev'].includes(playerHost) && !document.querySelector('video,iframe')){
+      const heading=(document.querySelector('h1,h2')?.textContent||'').trim();
+      const text=(document.body?.innerText||'').trim();
+      if(/^Please Disable Sandbox$/i.test(heading) ||
+          text.length<512 && /^upstream connect error or disconnect\/reset before headers\./i.test(text)){
+        sent=true;emit({type:'sourceError',frame:location.href,reason:/^Please Disable Sandbox$/i.test(heading)?'unsupported_frame':'unavailable'});return;
+      }
+    }
+    if(preferredAudio && !audioChosen){
+      const names=audioNames[preferredAudio]||[];
+      const choices=Array.from(document.querySelectorAll('#audioOptions button,#audioOptions .panel-item,select[aria-label*="Audio"] option,select[aria-label*="audio"] option'));
+      const choice=choices.find(e=>names.some(name=>(e.textContent||'').toLowerCase().includes(name)));
+      if(choice){
+        audioChosen=true;
+        const selected=choice.selected===true || choice.getAttribute?.('aria-selected')==='true' ||
+          choice.getAttribute?.('aria-checked')==='true' || choice.classList?.contains('active') || choice.classList?.contains('selected');
+        if(selected)return;
+        audioChangedAt=Date.now();candidates.length=0;
+        if(choice.tagName==='OPTION'){
+          choice.parentElement.value=choice.value;choice.parentElement.dispatchEvent(new Event('change',{bubbles:true}));
+        }else choice.click();
+        return;
+      }
+    }
+    if(audioChangedAt && Date.now()-audioChangedAt<500)return;
     if (!window.__mayaFramePlayRequested) {
       const button = document.querySelector('.vjs-big-play-button,.jw-icon-display,.plyr__control--overlaid,#centerToggle,button[aria-label="Play"]');
       if (button) { window.__mayaFramePlayRequested = true; button.click(); }
@@ -96,7 +130,7 @@ const mayaCinemaObserverScript = r'''
       note(video.currentSrc);
       if (!candidates.length) continue;
       const direct = candidates.find(c => c.url === video.currentSrc);
-      const media = candidates.find(c => c.role === 'master') || direct ||
+      const media = [...candidates].reverse().find(c => c.role === 'master') || direct ||
         [...candidates].reverse().find(c => c.format === 'hls' && c.role !== 'audio' && !/(?:^|[\/_-])audio(?:[\/_-]|$)/i.test(c.url)) ||
         [...candidates].reverse().find(c => c.role !== 'audio');
       if (!media) continue;

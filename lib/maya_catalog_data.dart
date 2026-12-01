@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 
 part 'maya_catalog_sources.dart';
 part 'maya_catalog_feed.dart';
+part 'maya_catalog_display.dart';
+part 'maya_catalog_library.dart';
 
 enum MayaCatalogKind { all, movies, series }
 
@@ -68,7 +70,7 @@ class MayaCatalogSource {
   static Uri seasonUri(Uri source, int season) => source.replace(
     path: source.pathSegments.length==6 && source.pathSegments[2]=='season' && source.pathSegments[4]=='episode'
       ? '/' + source.pathSegments.take(2).join('/') : source.path,
-    queryParameters: {'season': season.toString()},
+    queryParameters: {source.host=='7reels.cc'?'s':'season': season.toString()},
     fragment: '',
   ).removeFragment();
 }
@@ -147,7 +149,7 @@ class MayaCatalogEpisode {
 
 class MayaCatalogDetail {
   final MayaCatalogTitle title;
-  final String overview, backdrop, genres, quality, language, runtime;
+  final String overview, backdrop, genres, quality, language, runtime,externalId;
   final List<int> seasons;
   final int selectedSeason;
   final List<MayaCatalogEpisode> episodes;
@@ -156,7 +158,7 @@ class MayaCatalogDetail {
   final bool browserPlayback;
   const MayaCatalogDetail({
     required this.title, this.overview = '', this.backdrop = '',
-    this.genres = '', this.quality = '', this.language = '', this.runtime = '',
+    this.genres = '', this.quality = '', this.language = '', this.runtime = '',this.externalId='',
     this.seasons = const [], this.selectedSeason = 1,
     this.episodes = const [], this.servers = const [], this.downloads = const [], this.browserPlayback = true,
   });
@@ -322,6 +324,7 @@ class MayaCatalogParser {
           episodeSeason ?? int.tryParse(selectedOption ?? '') ??
           (seasons.isEmpty ? 1 : seasons.first),
       episodes: episodes.values.toList(growable: false), servers: servers,
+      externalId:_first(servers.where((s)=>s.uri.host=='rozgarlelo.modiplay.xyz').map((s)=>s.uri.queryParameters['id']??'').where((s)=>s.isNotEmpty))??'',
     );
   }
 }
@@ -335,9 +338,13 @@ class MayaCatalogRepository {
   static Future<String> Function(Uri)? renderDocument;
   final DateTime Function() now;
   final updates = StreamController<MayaCatalogPage>.broadcast();
+  final Map<String,int> _firstSeen={};
+  bool _seenLoaded=false;
+  static void Function(String,String)? diagnostics;
   final Map<String, (DateTime, MayaCatalogPage)> _pages = {};
   final Map<String, Future<MayaCatalogPage>> _pending = {};
   final Map<String, (DateTime, MayaCatalogDetail)> _details = {};
+  final Map<String,Future<MayaCatalogDetail>> _pendingDetails={};
   final _feedEvents = StreamController<_MayaFeedEvent>.broadcast();
   final _liveFeeds = <String,Future<void>>{};
   final _localTitles = <String,MayaCatalogTitle>{};
@@ -366,6 +373,7 @@ class MayaCatalogRepository {
         ..headers['Accept'] = 'text/html'
         ..headers['User-Agent'] = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
       final response = await _client.send(request).timeout(const Duration(seconds: 18));
+      diagnostics?.call(uri.host,'metadata HTTP ${response.statusCode}');
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers['location'];
         await response.stream.drain<void>().timeout(const Duration(seconds: 5));
@@ -473,11 +481,16 @@ class MayaCatalogRepository {
     if (!force && cached != null && now().difference(cached.$1) < const Duration(minutes: 2)) {
       return cached.$2;
     }
-    final detail = MayaCatalogProviders.isTitle(uri)
-        ? await this._providerDetail(uri, renderPlayback: renderPlayback)
-        : MayaCatalogParser.detail(await _get(uri.removeFragment()), uri);
-    if (_details.length >= 20) _details.remove(_details.keys.first);
-    _details[key] = (now(), detail);
-    return detail;
+    final pending=_pendingDetails[key];if(pending!=null)return pending;
+    final request=() async {
+      final detail=MayaCatalogProviders.isTitle(uri)
+        ?await this._providerDetail(uri,renderPlayback:renderPlayback)
+        :MayaCatalogParser.detail(await _get(uri.removeFragment()),uri);
+      if(_details.length>=20)_details.remove(_details.keys.first);
+      _details[key]=(now(),detail);return detail;
+    }();
+    _pendingDetails[key]=request;
+    try{return await request;}finally{if(identical(_pendingDetails[key],request))_pendingDetails.remove(key);}
+
   }
 }
