@@ -23,26 +23,43 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
       }catch(_){}
     }
     if(primary || (!needsEpisodes && !const {'cinegram.tv','7reels.cc'}.contains(source.host)))return original;
+    return await matchingDetail(original,source:source,requireEpisodes:needsEpisodes)??original;
+  }
+
+  /// A failed provider can use another published record only when the title,
+  /// content type and year/identifier establish the same movie or episode.
+  Future<MayaCatalogDetail?> matchingDetail(MayaCatalogDetail original,{
+    required Uri source,bool requireEpisodes=false,String audioLanguage='',
+  }) async {
+    if(MayaCatalogSource.sameOrigin(original.title.uri,origin))return null;
+    final season=int.tryParse(source.queryParameters['season']??source.queryParameters['s']??'');
+    final episode=int.tryParse(source.queryParameters['episode']??source.queryParameters['e']??'');
+    // An episode-only slug is not sufficient to identify its exact season/part.
+    if(source.path.startsWith('/episodes/') && (season==null||episode==null))return null;
     try{
       final query=original.title.title.replaceAll(RegExp(r'\b(?:19|20)\d{2}\b'),'').trim();
       final address=MayaCatalogSource.catalogUri(kind:original.title.kind,query:query,origin:origin);
       final page=MayaCatalogParser.page(await _get(address),address);
       for(final candidate in page.items.where((t)=>name(t.title)==name(original.title.title)).take(3)){
         var alternative=await detail(candidate.uri);
+        if(alternative.title.kind!=original.title.kind)continue;
         if(original.title.year.isNotEmpty && alternative.title.year.isNotEmpty && original.title.year!=alternative.title.year)continue;
         if(original.externalId.isNotEmpty && original.externalId!=alternative.externalId)continue;
-        final season=int.tryParse(source.queryParameters['season']??source.queryParameters['s']??'');
-        final episode=int.tryParse(source.queryParameters['episode']??source.queryParameters['e']??'');
+        final sameYear=original.title.year.isNotEmpty && original.title.year==alternative.title.year;
+        final sameId=original.externalId.isNotEmpty && original.externalId==alternative.externalId;
+        if(!sameYear && !sameId)continue;
         if(season!=null)alternative=await detail(MayaCatalogSource.seasonUri(candidate.uri,season));
         if(episode!=null){
           final row=_first(alternative.episodes.where((e)=>e.number==episode && (season==null||e.season==season)));
           if(row==null)continue;
           alternative=await detail(row.uri);
         }
-        if(needsEpisodes && alternative.episodes.isEmpty)continue;
+        final languages={...alternative.title.languages,...MayaContentLanguage.detect(alternative.language)};
+        if(audioLanguage.isNotEmpty && languages.isNotEmpty && !languages.contains(audioLanguage))continue;
+        if(requireEpisodes && alternative.episodes.isEmpty)continue;
         if(alternative.servers.isNotEmpty || alternative.downloads.isNotEmpty)return alternative;
       }
     }catch(_){}
-    return original;
+    return null;
   }
 }

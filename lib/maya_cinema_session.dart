@@ -80,12 +80,26 @@ class MayaCinemaSession with WidgetsBindingObserver {
     try {
       detail = await repository.libraryDetail(source);
       if (_disposed) return;
-      final data = detail!;
-      final choices = orderedServers(source,data.servers,lastWorking:_workingServers[source.host]);
+      try {
+        await _attempt(detail!);
+      }catch(error){
+        if(_disposed)return;
+        status.value='Checking another source for this title…';
+        final alternate=await repository.matchingDetail(detail!,source:source,audioLanguage:audioLanguage);
+        if(_disposed)return;
+        if(alternate==null)rethrow;
+        detail=alternate;
+        await _attempt(alternate);
+      }
+    } catch (error, stack) { if (!_disposed) _fail(error, stack); }
+    finally { await _closeNative(); }
+  }
+  Future<void> _attempt(MayaCatalogDetail data) async {
+      final choices = orderedServers(data.title.uri,data.servers,lastWorking:_workingServers[data.title.uri.host]);
       if (!data.browserPlayback || data.servers.any((s) => s.direct)) {
         final file = await MayaCinemaLinkResolver.resolve([
           ...choices.where((s) => s.direct).map((s) => s.uri), ...data.downloads.take(4).map((d) => d.uri),
-        ], source: source);
+        ], source: data.title.uri);
         if (_disposed) return;
         if (file != null) { await _resolved(file); return; }
         if (!data.browserPlayback) throw const MayaCinemaSourceException('A playable file is not available for this title right now.');
@@ -98,7 +112,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           final found = await _observe(choice, data);
           if (_disposed) return;
           await _resolved(found);
-          if(choice!=null)_workingServers[source.host]=choice.name;
+          if(choice!=null)_workingServers[data.title.uri.host]=choice.name;
           return;
         } catch (error) {
           failure = error;
@@ -106,8 +120,6 @@ class MayaCinemaSession with WidgetsBindingObserver {
         }
       }
       throw failure ?? const MayaCinemaSourceException('No playable stream was returned by this title.');
-    } catch (error, stack) { if (!_disposed) _fail(error, stack); }
-    finally { await _closeNative(); }
   }
   Future<MayaCinemaMedia> _observe(MayaCatalogServer? server, MayaCatalogDetail data) async {
     await _closeNative();
