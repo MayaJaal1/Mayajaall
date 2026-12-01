@@ -611,6 +611,16 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
     ]),
     body: ListView(padding: const EdgeInsets.all(16), children: [
       const SizedBox(height: 18),
+      Card(child: ListTile(
+        leading: const Icon(Icons.public),
+        title: const Text('Open-license world cinema'),
+        subtitle: const Text('Licensed full films · native playback and file download'),
+        trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+        onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const _MayaOpenFilmsScreen())),
+      )),
+      ListTile(leading: const Icon(Icons.language), title: const Text('WikiFlix · world classics'),
+        subtitle: const Text('Public-domain film discovery · publisher website'),
+        onTap: () => _mayaOpenOfficialLink(context, Uri.parse('https://wikiflix.toolforge.org/'))),
       const Text('Browse publisher catalogs', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
       const SizedBox(height: 8),
       const Text('Full-film and episode websites open in the in-app browser. Catalogs and playback remain controlled by their publishers.', style: TextStyle(color: Colors.white70)),
@@ -754,6 +764,158 @@ class _MayaOfficialYouTubeScreenState extends State<_MayaOfficialYouTubeScreen> 
         onPressed: () => _mayaOpenOfficialLink(context, Uri.https('www.youtube.com','/watch',{'v':widget.id})),
         icon: const Icon(Icons.open_in_new), label: const Text('Watch on YouTube'),
       ),
+    ])),
+  );
+}
+
+
+// Independent, open-license film catalog. Do not extract videos from
+// subscription sites or treat a metadata-only result as playable.
+class _MayaOpenFilm {
+  final String title, credit, license, licenseUrl, page, poster;
+  final Uri media;
+  final int height;
+  const _MayaOpenFilm(this.title,this.credit,this.license,this.licenseUrl,this.page,this.poster,this.media,this.height);
+}
+
+class _MayaOpenFilmsScreen extends StatefulWidget {
+  const _MayaOpenFilmsScreen();
+  @override State<_MayaOpenFilmsScreen> createState()=>_MayaOpenFilmsScreenState();
+}
+class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
+  static const _categories=['Category:Blender movies','Category:Videos of films in the public domain'];
+  final _films=<_MayaOpenFilm>[];
+  final _cursor=<String,Map<String,String>>{};
+  final _finished=<String>{};
+  bool _busy=false;
+  String _error='';
+  int _category=0;
+  @override void initState(){super.initState();unawaited(_load());}
+  String _plain(dynamic raw)=>raw.toString().replaceAll(RegExp(r'<[^>]*>'),' ').replaceAll(RegExp(r'\s+'),' ').trim();
+  bool _mediaHost(Uri? u)=>u!=null&&u.scheme=='https'&&u.host=='upload.wikimedia.org'&&u.userInfo.isEmpty&&u.port==443;
+  Future<void> _load({bool refresh=false}) async {
+    if(_busy)return;
+    if(refresh){_cursor.clear();_finished.clear();_films.clear();}
+    final category=_categories[_category];
+    if(_finished.contains(category))return;
+    setState((){_busy=true;_error='';});
+    try{
+      final uri=Uri.https('commons.wikimedia.org','/w/api.php',{
+        'action':'query','format':'json','formatversion':'2',
+        'generator':'categorymembers','gcmtitle':category,'gcmtype':'file',
+        'gcmlimit':'10','gcmsort':'timestamp','gcmdir':'desc',
+        'prop':'videoinfo','viprop':'url|size|mime|extmetadata',
+        'viurlwidth':'320','viextmetadatafilter':'Artist|LicenseShortName|LicenseUrl|Attribution',
+        ...?_cursor[category],
+      });
+      final response=await http.get(uri,headers:{'User-Agent':'MayaJaal/1.0 (https://www.mayajaal.online; open film viewer)'}).timeout(const Duration(seconds:20));
+      if(response.statusCode!=200)throw Exception('Source unavailable');
+      final data=jsonDecode(utf8.decode(response.bodyBytes));
+      if(data is! Map || data.containsKey('error'))throw Exception('Source unavailable');
+      final pages=data['query'] is Map ? data['query']['pages'] : null;
+      final found=<_MayaOpenFilm>[];
+      if(pages is List)for(final row in pages.whereType<Map>()){
+        final videos=row['videoinfo'];
+        if(videos is! List||videos.isEmpty||videos.first is! Map)continue;
+        final v=videos.first as Map;
+        final meta=v['extmetadata'];
+        if(meta is! Map)continue;
+        String field(String key)=>meta[key] is Map ? _plain(meta[key]['value']??'') : '';
+        final license=field('LicenseShortName'), licenseUrl=field('LicenseUrl');
+        final l=Uri.tryParse(licenseUrl);
+        // Permit only explicit CC BY or CC0 license grants; don't infer
+        // worldwide rights from a site's public-domain category alone.
+        if(l==null||l.scheme!='https'||
+          !const {'creativecommons.org','www.creativecommons.org'}.contains(l.host)||
+          !(RegExp(r'^/licenses/by/(?:2\.0|2\.5|3\.0|4\.0)/?$').hasMatch(l.path)||l.path=='/publicdomain/zero/1.0/'))continue;
+        final title=(row['title']??'').toString().replaceFirst(RegExp(r'^File:'),'').replaceFirst(RegExp(r'\.(webm|ogv|mp4)$',caseSensitive:false),'').replaceAll('_',' ');
+        if(title.isEmpty||RegExp(r'\b(trailer|teaser|preview|clip|excerpt|making.of|behind.the.scenes|test|promo)\b',caseSensitive:false).hasMatch(title))continue;
+        final duration=double.tryParse(v['duration'].toString());
+        if(duration==null||duration<(_category==0?180:2400))continue;
+        // Blender category also contains assets and excerpts; accept full-film labels only.
+        if(_category==0&&!RegExp(r'\b(full.movie|full.film|big.buck.bunny|sintel|tears.of.steel|elephants.dream)\b',caseSensitive:false).hasMatch(title))continue;
+        final media=Uri.tryParse(v['url']?.toString()??'');
+        if(!_mediaHost(media)||!const {'video/webm','video/mp4'}.contains(v['mime']))continue;
+        final artist=field('Attribution').isNotEmpty?field('Attribution'):field('Artist');
+        if(artist.isEmpty)continue;
+        final page=Uri.tryParse(v['descriptionurl']?.toString()??'');
+        if(page==null||page.scheme!='https'||page.host!='commons.wikimedia.org')continue;
+        final poster=Uri.tryParse(v['thumburl']?.toString()??'');
+        found.add(_MayaOpenFilm(title,artist,license,licenseUrl,page.toString(),_mediaHost(poster)?poster.toString():'',media!,int.tryParse(v['height'].toString())??0));
+      }
+      if(!mounted)return;
+      setState((){
+        final seen=_films.map((f)=>f.media.toString()).toSet();
+        _films.addAll(found.where((f)=>seen.add(f.media.toString())));
+        final continuation=data['continue'];
+        if(continuation is Map){
+          _cursor[category]={for(final entry in continuation.entries) entry.key.toString():entry.value.toString()};
+        }else{_finished.add(category);}
+      });
+    }catch(_){if(mounted)setState(()=>_error='Film catalog could not load. Retry to continue.');}
+    finally{if(mounted)setState(()=>_busy=false);}
+  }
+  Future<void> _open(_MayaOpenFilm film,{required bool download}) async {
+    try{
+      final media=await MayaCinemaProbe.verify(MayaCinemaMedia(url:film.media));
+      if(!mounted)return;
+      if(download){
+        final user=FirebaseAuth.instance.currentUser;
+        if(user==null||!media.downloadable)throw Exception('Unavailable');
+        unawaited(MayaDownloads.start(user.uid,media.url,film.title,thumbnail:film.poster,verifiedFormat:media.format));
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen()));
+      }else{
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>_MayaOpenFilmPlayer(film:film,media:media)));
+      }
+    }catch(_){if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Video source is currently unavailable.')));}
+  }
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:const Text('Open-license world cinema'),actions:[IconButton(icon:const Icon(Icons.refresh),onPressed:_busy?null:()=>unawaited(_load(refresh:true)))]),
+    body:ListView(padding:const EdgeInsets.all(12),children:[
+      const Text('Full films only · explicit reusable license required. Original audio and quality depend on the source.'),
+      const SizedBox(height:12),
+      Wrap(spacing:8,children:List.generate(_categories.length,(i)=>ChoiceChip(label:Text(i==0?'Open animation':'World feature films'),selected:_category==i,onSelected:_busy?null:(_){_category=i;unawaited(_load(refresh:true));}))),
+      if(_busy)const LinearProgressIndicator(),
+      if(_error.isNotEmpty)Text(_error),
+      for(final film in _films) Card(child:Column(children:[
+        ListTile(leading:SizedBox(width:80,child:_CinemaImage(url:film.poster)),title:Text(film.title),subtitle:Text(film.license+' · '+(film.height>0?film.height.toString()+'p':'Original quality'))),
+        Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Text(film.credit,style:const TextStyle(fontSize:12))),
+        Wrap(children:[
+          TextButton.icon(onPressed:()=>_open(film,download:false),icon:const Icon(Icons.play_arrow),label:const Text('Play')),
+          TextButton.icon(onPressed:()=>_open(film,download:true),icon:const Icon(Icons.download),label:const Text('Download')),
+          TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(film.page)),child:const Text('Source & license')),
+        ]),
+      ])),
+      if(!_busy&&!_finished.contains(_categories[_category]))TextButton(onPressed:()=>unawaited(_load()),child:const Text('Load more / retry')),
+      if(!_busy&&_films.isEmpty&&_finished.contains(_categories[_category]))const Text('No films with a qualifying license and video file were found.'),
+    ]),
+  );
+}
+class _MayaOpenFilmPlayer extends StatefulWidget{
+  final _MayaOpenFilm film;
+  final MayaCinemaMedia media;
+  const _MayaOpenFilmPlayer({required this.film,required this.media});
+  @override State<_MayaOpenFilmPlayer> createState()=>_MayaOpenFilmPlayerState();
+}
+class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer>{
+  late final VideoPlayerController _controller;
+  bool _ready=false,_failed=false;
+  @override void initState(){
+    super.initState();
+    _controller=VideoPlayerController.networkUrl(widget.media.url);
+    unawaited(_controller.initialize().then((_) {if(mounted)setState(()=>_ready=true);}).catchError((Object _){if(mounted)setState(()=>_failed=true);}));
+  }
+  @override void dispose(){unawaited(_controller.dispose());super.dispose();}
+  @override Widget build(BuildContext context)=>Scaffold(
+    backgroundColor:Colors.black,appBar:AppBar(title:Text(widget.film.title)),
+    body:SafeArea(child:Column(children:[
+      Expanded(child:Center(child:_failed?const Text('This video cannot play on this device.'):
+        !_ready?const CircularProgressIndicator():AspectRatio(aspectRatio:_controller.value.aspectRatio,child:VideoPlayer(_controller)))),
+      if(_ready)ValueListenableBuilder<VideoPlayerValue>(valueListenable:_controller,builder:(_,value,__)=>
+        Column(children:[VideoProgressIndicator(_controller,allowScrubbing:true),
+          IconButton(icon:Icon(value.isPlaying?Icons.pause:Icons.play_arrow),onPressed:()=>value.isPlaying?_controller.pause():_controller.play())])),
+      Text(widget.film.credit+' · '+widget.film.license,textAlign:TextAlign.center),
+      TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.page)),child:const Text('Source & license')),
     ])),
   );
 }
