@@ -284,9 +284,14 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
                 widget.query.isEmpty ? 'Recently added' : 'Search results',
                 style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
               )),
-              if (_total != null) Text('$_total titles',
+              Text('${_items.length} loaded',
                 style: const TextStyle(color: Colors.white54, fontSize: 11)),
             ]),
+          )),
+          if (_total != null && _total! > _items.length) SliverToBoxAdapter(child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+            child: Text('Source reports $_total titles; more may be available.',
+              style: const TextStyle(color: Colors.white54, fontSize: 11)),
           )),
           if (_stale) const SliverToBoxAdapter(child: Padding(
             padding: EdgeInsets.fromLTRB(18, 0, 18, 12),
