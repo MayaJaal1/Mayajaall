@@ -787,7 +787,19 @@ class _MayaOpenFilmsScreen extends StatefulWidget {
   @override State<_MayaOpenFilmsScreen> createState()=>_MayaOpenFilmsScreenState();
 }
 class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
-  static const _categories=['Category:Blender movies','Category:Videos of films in the public domain'];
+  static const _categories=['Reviewed sources','Category:Blender movies','Category:Videos of films in the public domain'];
+  // Specific full-length files checked against the publisher's credits and
+  // reusable license. No arbitrary Archive.org upload is treated as licensed.
+  static List<_MayaOpenFilm> _reviewedFilms()=>[
+    _MayaOpenFilm('Tears of Steel (2012)','© Blender Foundation · mango.blender.org','CC BY 3.0',
+      'https://creativecommons.org/licenses/by/3.0/',
+      'https://commons.wikimedia.org/wiki/File:Tears_of_Steel_1080p.webm','',
+      Uri.parse('https://media.xiph.org/tearsofsteel/tears_of_steel_1080p.webm'),800),
+    _MayaOpenFilm('Elephants Dream (2006)','© Blender Foundation / Netherlands Media Art Institute · Orange Open Movie Project',
+      'CC BY','https://creativecommons.org/licenses/by/3.0/us/',
+      'https://archive.org/details/ElephantsDream','',
+      Uri.parse('https://archive.org/download/ElephantsDream/ed_hd_512kb.mp4'),0),
+  ];
   final _films=<_MayaOpenFilm>[];
   final _cursor=<String,Map<String,String>>{};
   final _finished=<String>{};
@@ -802,6 +814,14 @@ class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
     if(refresh){_cursor.clear();_finished.clear();_films.clear();}
     final category=_categories[_category];
     if(_finished.contains(category))return;
+    if(_category==0){
+      setState((){
+        _films..clear()..addAll(_reviewedFilms());
+        _finished.add(category);
+        _error='';
+      });
+      return;
+    }
     setState((){_busy=true;_error='';});
     try{
       final uri=Uri.https('commons.wikimedia.org','/w/api.php',{
@@ -835,9 +855,9 @@ class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
         final title=(row['title']??'').toString().replaceFirst(RegExp(r'^File:'),'').replaceFirst(RegExp(r'\.(webm|ogv|mp4)$',caseSensitive:false),'').replaceAll('_',' ');
         if(title.isEmpty||RegExp(r'\b(trailer|teaser|preview|clip|excerpt|making.of|behind.the.scenes|test|promo)\b',caseSensitive:false).hasMatch(title))continue;
         final duration=double.tryParse(v['duration'].toString());
-        if(duration==null||duration<(_category==0?180:2400))continue;
+        if(duration==null||duration<(_category==1?180:2400))continue;
         // Blender category also contains assets and excerpts; accept full-film labels only.
-        if(_category==0&&!RegExp(r'\b(full.movie|full.film|big.buck.bunny|sintel|tears.of.steel|elephants.dream)\b',caseSensitive:false).hasMatch(title))continue;
+        if(_category==1&&!RegExp(r'\b(full.movie|full.film|big.buck.bunny|sintel|tears.of.steel|elephants.dream)\b',caseSensitive:false).hasMatch(title))continue;
         final media=Uri.tryParse(v['url']?.toString()??'');
         if(!_mediaHost(media)||!const {'video/webm','video/mp4'}.contains(v['mime']))continue;
         final artist=field('Attribution').isNotEmpty?field('Attribution'):field('Artist');
@@ -878,7 +898,7 @@ class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
     body:ListView(padding:const EdgeInsets.all(12),children:[
       const Text('Full films only · explicit reusable license required. Original audio and quality depend on the source.'),
       const SizedBox(height:12),
-      Wrap(spacing:8,children:List.generate(_categories.length,(i)=>ChoiceChip(label:Text(i==0?'Open animation':'World feature films'),selected:_category==i,onSelected:_busy?null:(_){_category=i;unawaited(_load(refresh:true));}))),
+      Wrap(spacing:8,children:List.generate(_categories.length,(i)=>ChoiceChip(label:Text(i==0?'Reviewed films':i==1?'Open animation':'World feature films'),selected:_category==i,onSelected:_busy?null:(_){_category=i;unawaited(_load(refresh:true));}))),
       if(_busy)const LinearProgressIndicator(),
       if(_error.isNotEmpty)Text(_error),
       for(final film in _films) Card(child:Column(children:[
@@ -887,7 +907,8 @@ class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
         Wrap(children:[
           TextButton.icon(onPressed:()=>_open(film,download:false),icon:const Icon(Icons.play_arrow),label:const Text('Play')),
           TextButton.icon(onPressed:()=>_open(film,download:true),icon:const Icon(Icons.download),label:const Text('Download')),
-          TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(film.page)),child:const Text('Source & license')),
+          TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(film.page)),child:const Text('Source & credits')),
+          TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(film.licenseUrl)),child:const Text('License')),
         ]),
       ])),
       if(!_busy&&!_finished.contains(_categories[_category]))TextButton(onPressed:()=>unawaited(_load()),child:const Text('Load more / retry')),
