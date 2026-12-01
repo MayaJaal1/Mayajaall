@@ -8203,7 +8203,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         _previewAdRequested = true;
         _previewAd = MayaAds.preloadFirstVideo(context);
       }
-      if (_previewClock.ready && _isCinema) unawaited(_launchNativePlayer());
+      // The timer unlocks Play; only a user tap starts playback.
     });
   }
 
@@ -13412,6 +13412,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _playEpisode(MayaCatalogEpisode episode) async {
     if(_switchingEpisode || !mounted)return;
     setState(()=>_switchingEpisode=true);
+    await _saveCinemaProgress(force: true);
     try {await _directPlayer?.pause();await _betterPlayerController?.pause();} catch (_) {}
     if(_nextCinema?.source!=episode.uri) {_nextCinema?.dispose();_nextCinema=MayaCinemaSession.prepare(episode.uri);}
     final detail=_cinemaSession?.detail;
@@ -13479,6 +13480,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _positionTicker = Timer.periodic(const Duration(milliseconds: 350), (_) {
       if (mounted) _queueAdResume();
       if (mounted && _isInitialized) {
+        if (_playing) unawaited(_saveCinemaProgress());
         _watchEpisodeEnd();
         final tick = _adClock.elapsedMilliseconds;
         final elapsed = tick - _lastAdTick;
@@ -13540,15 +13542,41 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     });
   }
 
+  late final String _cinemaProgressKey = _mayaCinemaProgressKey(Uri.parse(widget.sourcePageUrl));
+  int _lastCinemaProgressSave = 0;
+  Future<void> _saveCinemaProgress({bool force = false}) async {
+    if (!_cinema || !_isInitialized || _hasError) return;
+    final duration = _directPlayer?.value.duration ??
+        _betterPlayerController?.videoPlayerController?.value.duration ?? Duration.zero;
+    final pos = _position;
+    if (duration <= Duration.zero || pos < const Duration(seconds: 3)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!force && now - _lastCinemaProgressSave < 5000) return;
+    _lastCinemaProgressSave = now;
+    final key = _cinemaProgressKey;
+    final value = duration - pos <= const Duration(seconds: 3) ? 0 : pos.inMilliseconds;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(key, value);
+      await prefs.setInt(key + '_updated', now);
+    } catch (_) {}
+  }
+
   Future<void> _startInitialPlayback() async {
-    // Prioritize the first 10 seconds of actual playback. A pre-roll request
-    // used to exhaust the native request cooldown before this first break.
-    if (mounted && _playbackAttempt == 0) await _initVideo();
+    Duration resume = Duration.zero;
+    if (_cinema) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        resume = Duration(milliseconds: prefs.getInt(_cinemaProgressKey) ?? 0);
+      } catch (_) {}
+    }
+    if (mounted && _playbackAttempt == 0) await _initVideo(startPosition: resume);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
+      unawaited(_saveCinemaProgress(force: true));
       if (_isInitialized && !_hasError && !_resumeAdBusy &&
           ModalRoute.of(context)?.isCurrent == true) _rememberAdPlayback();
       _resumeAdTimer?.cancel();
@@ -14202,13 +14230,23 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         starting = true;
         unawaited(() async {
           try {
-            await controller.seekTo(startPosition);
+            final videoValue = controller.videoPlayerController?.value;
+            final videoSize = videoValue?.size;
+            if (videoSize != null && videoSize.width > 0 && videoSize.height > 0) {
+              controller.setOverriddenAspectRatio(videoSize.width / videoSize.height);
+            }
+            final duration = videoValue?.duration ?? Duration.zero;
+            final resume = duration > Duration.zero && startPosition >= duration
+                ? Duration.zero : startPosition;
+            await controller.seekTo(resume);
             if (!mounted ||
                 attempt != _playbackAttempt ||
                 !identical(_betterPlayerController, controller))
               return;
             await controller.setVolume(_volume);
             await controller.setSpeed(_playbackSpeed);
+            await mayaRestorePlaybackLanguages(controller);
+            if (!mounted || attempt != _playbackAttempt || !identical(_betterPlayerController, controller)) return;
             if (playWhenReady && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await controller.play();
             if (!mounted ||
                 attempt != _playbackAttempt ||
@@ -14216,7 +14254,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               return;
             if (!initialized.isCompleted) initialized.complete();
             setState(() => _isInitialized = true);
-            unawaited(mayaRestorePlaybackLanguages(controller));
             if (playWhenReady && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
               _resumeAdPosition = startPosition;
               _resumeAdAttempt = attempt;
@@ -14298,7 +14335,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           showError();
         }
       });
-      await direct.seekTo(startPosition);
+      await direct.seekTo(direct.value.duration > Duration.zero && startPosition >= direct.value.duration ? Duration.zero : startPosition);
       if (!isActive()) return;
       await direct.setVolume(_volume);
       await direct.setPlaybackSpeed(_playbackSpeed);
@@ -14592,6 +14629,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_saveCinemaProgress(force: true));
     _positionTicker?.cancel();
     _resumeAdTimer?.cancel();
     if (!MayaAds.scheduledVideoAvailable &&
@@ -15456,8 +15494,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       body: Column(
         children: [
           SizedBox(
-            height: math.min(MediaQuery.of(context).size.height * (_aspect<.85 ? .62 : .40),
-              MediaQuery.of(context).size.width / (_aspect>0?_aspect:16/9)).clamp(180.0,MediaQuery.of(context).size.height*.65).toDouble(),
+            height: math.min(
+              MediaQuery.of(context).size.height * (_aspect < .85 ? .68 : .42),
+              MediaQuery.of(context).size.width / (_aspect.isFinite && _aspect > 0 ? _aspect : 16 / 9),
+            ).clamp(160.0, math.max(160.0, MediaQuery.of(context).size.height * .68)).toDouble(),
             width: double.infinity,
             child: _buildUnifiedPlayback(),
           ),
