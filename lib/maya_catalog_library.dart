@@ -32,8 +32,8 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
     required Uri source,bool requireEpisodes=false,String audioLanguage='',
   }) async {
     if(MayaCatalogSource.sameOrigin(original.title.uri,origin))return null;
-    final season=int.tryParse(source.queryParameters['season']??source.queryParameters['s']??'');
     final episode=int.tryParse(source.queryParameters['episode']??source.queryParameters['e']??'');
+    final season=int.tryParse(source.queryParameters['season']??source.queryParameters['s']??'')??(episode!=null?original.selectedSeason:null);
     // An episode-only slug is not sufficient to identify its exact season/part.
     if(source.path.startsWith('/episodes/') && (season==null||episode==null))return null;
     try{
