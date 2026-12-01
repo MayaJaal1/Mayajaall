@@ -16,13 +16,6 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   }
   @override void dispose() {_feed?.cancel();super.dispose();}
   @override Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-    Padding(padding:const EdgeInsets.fromLTRB(16,12,16,8),child:InkWell(
-      borderRadius:BorderRadius.circular(18),
-      onTap:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaCatalogScreen(focusSearch:true))),
-      child:Container(padding:const EdgeInsets.symmetric(horizontal:16,vertical:15),decoration:BoxDecoration(
-        color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(18),border:Border.all(color:AppThemes.kBorder)),
-        child:Row(children:[const Icon(Icons.search_rounded),const SizedBox(width:12),Expanded(child:Text(cinemaText('search')))])),
-    )),
     if(_items.isNotEmpty) ...[
       Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
         Expanded(child:Text(cinemaText('latest'),style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800))),
