@@ -133,3 +133,17 @@ test('changing audio discards the old master before handing off the new stream',
   await f.context.fetch('https://media.example.com/hindi.m3u8');
   f.tick();assert.equal(f.messages[0].url,'https://media.example.com/hindi.m3u8');
 });
+
+
+test('explicit unsupported player errors fail promptly without changing source protections',()=>{
+  const f=frame();f.context.location.href='https://vidcore.io/movie/1726';
+  f.context.document.querySelector=selector=>selector==='h1,h2'?{textContent:'Please Disable Sandbox'}:null;
+  f.tick();f.tick();assert.equal(f.messages.length,1);assert.equal(f.messages[0].type,'sourceError');
+  assert.equal(f.messages[0].frame,f.context.location.href);
+});
+
+test('an unrelated frame cannot trigger a server switch using a copied error message',()=>{
+  const f=frame({duration:30});
+  f.context.document.querySelector=selector=>selector==='h1,h2'?{textContent:'Please Disable Sandbox'}:null;
+  f.tick();assert.equal(f.messages.length,0);
+});

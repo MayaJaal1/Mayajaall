@@ -225,6 +225,14 @@ public final class MayaCinemaResolver {
                                 channel.invokeMethod("diagnostic",data.toString());
                             return;
                         }
+                        if("sourceError".equals(data.optString("type"))){
+                            Uri frame=Uri.parse(data.optString("frame"));
+                            Set<String> playerHosts=new HashSet<>(java.util.Arrays.asList("vidcore.io","vidfast.vc","vidy.st","player-4aq.pages.dev"));
+                            if(publicHttps(frame) && origin(frame).equals(origin(sourceOrigin)) && playerHosts.contains(frame.getHost()) &&
+                                (origins.contains(origin(frame)) || observedOrigins.contains(origin(frame))))
+                                channel.invokeMethod("sourceFailed",null);
+                            return;
+                        }
                         if("protected".equals(data.optString("type"))){channel.invokeMethod("error","protected");return;}
                         if(!"media".equals(data.optString("type")) || data.optBoolean("drm",true))return;
                         Uri uri=Uri.parse(data.optString("url")),frame=Uri.parse(data.optString("frame"));

@@ -18,8 +18,9 @@ Observed in normal public browser interactions:
 | LuxeDrive supplied file | Ordinary GoFile mirror preview played, duration 4740 seconds. File is Bigg Boss S14E05, not S20. | Native file/mirror routing and audible playback are unverified. |
 | Cinegram Odyssey | Default embedded server reported media unavailable. Matching primary catalog title has the same TMDb 1368337. | Real native playback/audio of this replacement remains unverified. |
 | CinemaLux Law Cafe | Original page advertises season folders; matching primary catalog publishes 16 actual season-one episodes. | Native episode playback/audio remains unverified for this update. |
-| CinemaLux Bigg Boss / 9xflix / Nightflix | Public pages were retrieved; this is not video playback evidence. | Real playback, episode completeness and audio still require verification. |
+| CinemaLux Bigg Boss / 9xflix | The supplied Hindi S20 folder now maps to the supplied 9xflix title's actual 86 episode records. | Native file resolution, real playback and audio still require verification. |
+| Nightflix | Iron Man 1726 played on the third listed server (Vidme / vidzen.fun), 1280x720, 7557.385953-second duration, currentTime advanced, readyState 4, error 0, muted false and volume 1. First server showed an unsupported-sandbox error; second had an upstream connection error. | Prefer the observed working alternate and fail promptly on recognized server errors; native Android handoff and audible audio remain unverified. |
 | Ghostflix | Explicit Cloudflare access-denied page in browser. | Access block prevents verification; no bypass attempted. |
 | Instagram sample | Earlier independent source inspection found an H264/AAC variant. | Updated Android viewport/audio behavior is unverified on device. |
 
-First two checks-only CI runs succeeded. These tests and analyzer results are not end-to-end source playback or audible-audio proof. No new APK is delivered.
+The first five checks-only CI runs succeeded (latest: 74 Flutter tests and 11 observer tests). These tests and analyzer results are not end-to-end source playback or audible-audio proof. No new APK is delivered.

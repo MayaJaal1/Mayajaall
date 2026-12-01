@@ -28,6 +28,14 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
   static final _sessions = <String, MayaCinemaSession>{};
   static final _workingServers=<String,String>{};
+  /// Keep the normal fallback order, trying the last successful source first.
+  /// Nightflix's third advertised server passed the public playback check;
+  /// its first two returned explicit player and upstream errors.
+  static List<MayaCatalogServer> orderedServers(Uri source,List<MayaCatalogServer> servers,{String? lastWorking}) {
+    bool preferred(MayaCatalogServer server)=>lastWorking!=null?server.name==lastWorking:
+      source.host=='nightflix.st'&&server.index==2;
+    return [...servers.where(preferred),...servers.where((s)=>!preferred(s))];
+  }
   static MayaCinemaSession prepare(Uri source, {bool force = false, MayaCatalogRepository? repository,
       Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage=''}) {
     final key = source.toString()+'|audio='+audioLanguage;
@@ -73,9 +81,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       detail = await repository.libraryDetail(source);
       if (_disposed) return;
       final data = detail!;
-      final choices = [...data.servers];
-      final preferred=_workingServers[source.host];
-      if(preferred!=null)choices.sort((a,b)=>(b.name==preferred?1:0).compareTo(a.name==preferred?1:0));
+      final choices = orderedServers(source,data.servers,lastWorking:_workingServers[source.host]);
       if (!data.browserPlayback || data.servers.any((s) => s.direct)) {
         final file = await MayaCinemaLinkResolver.resolve([
           ...choices.where((s) => s.direct).map((s) => s.uri), ...data.downloads.take(4).map((d) => d.uri),
@@ -128,7 +134,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (_disposed || found.isCompleted) return;
       if (call.method == 'status') { status.value = '${call.arguments}'; return; }
       if(call.method=='diagnostic'){if(kDebugMode)debugPrint('Cinema: ${call.arguments}');return;}
-      if (call.method == 'error') {
+      if(call.method=='sourceFailed'){
+        found.completeError(const MayaCinemaSourceException('This server is unavailable. Trying another source.'));
+      } else if (call.method == 'error') {
         found.completeError(MayaCinemaSourceException(call.arguments == 'protected'
           ? 'This source requires protected playback.' : 'The video source could not connect.'));
       } else if (call.method == 'media' && !checking) {
