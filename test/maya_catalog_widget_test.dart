@@ -43,7 +43,7 @@ void main() {
     expect(requests.last.queryParameters['type'], 'tv');
     await tester.enterText(find.byType(TextField), 'A&B movie');
     await tester.pump(const Duration(milliseconds: 450));
-    await waitForCatalog(tester, find.text('A&B movie'));
+    await waitForCatalog(tester, find.descendant(of:find.byType(MayaCatalogGrid),matching:find.text('A&B movie')));
     expect(requests.last.queryParameters['q'], 'A&B movie');
     expect(requests.last.queryParameters['sort'], 'latest');
     await tester.pumpWidget(const SizedBox.shrink());
