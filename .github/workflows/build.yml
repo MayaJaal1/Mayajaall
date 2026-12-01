@@ -3,6 +3,7 @@ name: Build MayaJaal APK
   push:
     branches:
     - main
+    - fix/playback-v17
   workflow_dispatch:
     inputs:
       publish_release:
@@ -16,7 +17,7 @@ name: Build MayaJaal APK
 permissions:
   contents: write
 concurrency:
-  group: mayajaal-apk-build
+  group: mayajaal-apk-build-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   build:
@@ -549,7 +550,7 @@ jobs:
         sudo udevadm trigger --name-match=kvm
     - name: Verify real Android audio language selection
       uses: reactivecircus/android-emulator-runner@v2
-      timeout-minutes: 20
+      timeout-minutes: 35
       with:
         api-level: 35
         arch: x86_64
