@@ -41,6 +41,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
       final address=MayaCatalogSource.catalogUri(kind:original.title.kind,query:query,origin:origin);
       final page=MayaCatalogParser.page(await _get(address),address);
       for(final candidate in page.items.where((t)=>name(t.title)==name(original.title.title)).take(3)){
+        try{
         var alternative=await detail(candidate.uri);
         if(alternative.title.kind!=original.title.kind)continue;
         if(original.title.year.isNotEmpty && alternative.title.year.isNotEmpty && original.title.year!=alternative.title.year)continue;
@@ -48,16 +49,21 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         final sameYear=original.title.year.isNotEmpty && original.title.year==alternative.title.year;
         final sameId=original.externalId.isNotEmpty && original.externalId==alternative.externalId;
         if(!sameYear && !sameId)continue;
+        final verifiedId=alternative.externalId;
         if(season!=null)alternative=await detail(MayaCatalogSource.seasonUri(candidate.uri,season));
         if(episode!=null){
-          final row=_first(alternative.episodes.where((e)=>e.number==episode && (season==null||e.season==season)));
+          final row=_first(alternative.episodes.where((e)=>e.number==episode && (season==null||e.season==season) &&
+            e.uri.origin==candidate.uri.origin && e.uri.pathSegments.take(2).join('/')==candidate.uri.pathSegments.take(2).join('/')));
           if(row==null)continue;
           alternative=await detail(row.uri);
+          if(alternative.title.kind!=original.title.kind)continue;
         }
+        if(verifiedId.isNotEmpty && alternative.externalId.isNotEmpty && verifiedId!=alternative.externalId)continue;
         final languages={...alternative.title.languages,...MayaContentLanguage.detect(alternative.language)};
         if(audioLanguage.isNotEmpty && languages.isNotEmpty && !languages.contains(audioLanguage))continue;
         if(requireEpisodes && alternative.episodes.isEmpty)continue;
         if(alternative.servers.isNotEmpty || alternative.downloads.isNotEmpty)return alternative;
+        }catch(_){continue;}
       }
     }catch(_){}
     return null;

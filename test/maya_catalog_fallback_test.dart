@@ -44,4 +44,27 @@ void main(){
     expect(detail?.title.uri.path,'/series/sample/season/2/episode/3');
   });
 
+  test('one unavailable matching record does not suppress the next valid record',() async {
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((r) async {
+      if(r.url.path=='/catalog')return cinemaResponse(cinemaListing([cinemaCard('dead','Sample'),cinemaCard('healthy','Sample')]),200);
+      if(r.url.path=='/movie/dead')return cinemaResponse('File Not Found',404);
+      return cinemaResponse('<h1 class="cinejoy-detail-title">Sample</h1><span class="cinejoy-meta-pill">2026</span>'
+        '<div id="playerServerGrid"><button class="server-chip" data-url="https://rozgarlelo.modiplay.xyz/player?id=123" data-server-index="0"><span class="server-name">Cineverse</span></button></div>',200);
+    }));
+    expect((await repo.matchingDetail(original(),source:source))?.title.uri.path,'/movie/healthy');
+  });
+  test('an episode card from another series is never selected by its episode number',() async {
+    final selected=Uri.parse('https://cinegram.tv/tv/123-sample?season=2&episode=3');
+    var unrelatedRequested=false;
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((r) async {
+      if(r.url.path.contains('unrelated'))unrelatedRequested=true;
+      return cinemaResponse(r.url.path=='/catalog'?cinemaListing([cinemaCard('sample','Sample',year:'2026',type:'series')]):
+        '<h1 class="cinejoy-detail-title">Sample</h1><span class="cinejoy-meta-pill">2026</span>'
+        '<div class="cinejoy-ep-card"><a class="cinejoy-ep-name" href="/series/unrelated/season/2/episode/3">S2 E3</a></div>'
+        '<div id="playerServerGrid"><button class="server-chip" data-url="https://rozgarlelo.modiplay.xyz/player?id=123" data-server-index="0"><span class="server-name">Cineverse</span></button></div>',200);
+    }));
+    final result=await repo.matchingDetail(MayaCatalogDetail(title:MayaCatalogTitle(uri:selected,title:'Sample',year:'2026',kind:MayaCatalogKind.series),externalId:'123',selectedSeason:2),source:selected);
+    expect(result,isNull);expect(unrelatedRequested,isFalse);
+  });
+
 }
