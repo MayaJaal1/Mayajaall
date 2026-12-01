@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'live_wait.dart';
 import 'dart:convert';
 import 'package:better_player/better_player.dart';
 import 'package:flutter/material.dart';
@@ -41,8 +42,8 @@ void main(){
       BetterPlayerController? controller;
       final result=<String,dynamic>{'name':entry.key,'source':entry.value,'status':'unavailable'};
       try{
-        await session.media.timeout(const Duration(seconds:85));
-        controller=await session.takeController().timeout(const Duration(seconds:10));
+        await waitWithLiveFrames(tester,session.media,timeout:const Duration(seconds:85));
+        controller=await waitWithLiveFrames(tester,session.takeController(),timeout:const Duration(seconds:10));
         if(controller==null)throw const MayaCinemaSourceException('The source did not prepare a native player.');
         await tester.pumpWidget(MaterialApp(home:Scaffold(body:BetterPlayer(controller:controller))));
         await controller.setVolume(1);await controller.play();

@@ -7,7 +7,7 @@ function fixture({blocked=false,foreign=false}={}){
   let tick=0;
   const location={href:'https://7reels.cc/',origin:'https://7reels.cc'};
   const img={alt:'A public movie',src:'https://7reels.cc/poster.jpg'};
-  const card={innerText:'2026',querySelector:()=>img,click(){location.href=foreign?'https://ads.example/movie/123':'https://7reels.cc/movie/123/watch';}};
+  const card={innerText:'',textContent:'2026',querySelector:()=>img,click(){location.href=foreign?'https://ads.example/movie/123':'https://7reels.cc/movie/123/watch';}};
   function element(tag){return {tag,children:[],append(child){this.children.push(child);},setAttribute(k,v){this[k]=v;},get outerHTML(){return '<'+tag+'>'+this.children.map(c=>c.outerHTML||'').join('')+'</'+tag+'>';}};}
   const context={URL,Set,Array,Date:{now:()=>tick},location,document:{title:'Movies',body:{innerText:''},querySelector:()=>blocked?{}:null,querySelectorAll:()=>[card],createElement:element},history:{back(){location.href='https://7reels.cc/';}}};
   context.window=context;
@@ -16,7 +16,7 @@ function fixture({blocked=false,foreign=false}={}){
 test('card ingestion uses actual clicked route and preserves poster',()=>{
   const f=fixture();let output='';for(let i=0;i<8&&!output;i++)output=f.run();
   const rows=f.context.__mayaPublicCards.output.children;
-  assert.equal(rows.length,1);assert.equal(rows[0].href,'https://7reels.cc/movie/123/watch');
+  assert.equal(rows.length,1);assert.equal(rows[0].children[2].textContent,'2026');assert.equal(rows[0].href,'https://7reels.cc/movie/123/watch');
   assert.equal(rows[0].children[0].src,'https://7reels.cc/poster.jpg');assert.equal(f.context.location.href,'https://7reels.cc/');
 });
 test('challenge pages do not click movie cards',()=>{const f=fixture({blocked:true});assert.equal(f.run(),'');assert.equal(f.context.__mayaPublicCards,undefined);});

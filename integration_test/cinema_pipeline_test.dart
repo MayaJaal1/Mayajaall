@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'live_wait.dart';
 import 'package:better_player/better_player.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,14 +18,16 @@ Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async 
   void report()=>debugPrint('Cinema preparation: ${session.status.value}');
   session.status.addListener(report);
   addTearDown(()=>session.status.removeListener(report));
-  final media=await session.media.timeout(const Duration(seconds:110));
+  final media=await waitWithLiveFrames(tester,session.media,timeout:const Duration(seconds:110));
   expect(media.headers[MayaCinemaSession.mediaHeader],isNotEmpty);
   expect(media.headers.keys.map((s)=>s.toLowerCase()),isNot(contains('cookie')));
-  final prepared=await session.takeController();
+  final prepared=await waitWithLiveFrames(tester,session.takeController(),timeout:const Duration(seconds:25));
   expect(prepared,isNotNull,reason:'The countdown should have initialized the native player.');
   final controller=prepared!;
   addTearDown(()=>controller.dispose(forceDispose:true));
-  await tester.pumpWidget(MaterialApp(home:Scaffold(body:BetterPlayer(controller:controller))));
+  debugPrint('Cinema native controller ready; mounting playback surface');
+  await tester.pumpWidget(MaterialApp(home:Scaffold(body:BetterPlayer(controller:controller)))).timeout(const Duration(seconds:15));
+  debugPrint('Cinema playback surface mounted');
   await controller.setVolume(1);
   await controller.play();
   for(var i=0;i<30;i++) {
@@ -48,10 +51,10 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking public catalog cards'))));
     const home='https://7reels.cc/';
     const document="""<html><body><div data-movie-card="true" role="link" aria-label="Movie fixture" onclick="history.pushState({},'', '/movie/424242/watch')"><img alt="Movie fixture" src="https://7reels.cc/poster.jpg"><p>2026</p></div></body></html>""";
-    final html=await const MethodChannel('mayajaal/cinema').invokeMethod<String>('readDocument',{
+    final html=await waitWithLiveFrames(tester,const MethodChannel('mayajaal/cinema').invokeMethod<String>('readDocument',{
       'source':home,'documentMode':true,'titlePage':false,'documentGroup':'integration:public-cards',
       'catalogScript':mayaCatalogCardScript,'debugDocuments':{home:document},
-    }).timeout(const Duration(seconds:25));
+    }),timeout:const Duration(seconds:25));
     final page=MayaCatalogProviders.parsePage(html!,Uri.parse(home));
     expect(page.items.length,1);expect(page.items.single.uri.toString(),'https://7reels.cc/movie/424242/watch');
     expect(page.items.single.poster,'https://7reels.cc/poster.jpg');expect(page.items.single.year,'2026');

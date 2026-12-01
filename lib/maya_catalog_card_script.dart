@@ -32,6 +32,6 @@ const mayaCatalogCardScript = r'''(()=>{
   const output=document.createElement('main');
   const unique=new Set();
   window.__mayaPublicCards={home:location.href,origin:location.origin,created:Date.now(),index:0,waiting:null,returning:false,done:false,output,
-    cards:cards.map(e=>{const img=e.querySelector('img');return {name:img.alt,poster:img.currentSrc||img.src,year:(e.innerText.match(/\b(?:19|20)\d{2}\b/)||[''])[0]};}).filter(e=>{const key=e.name+'|'+e.poster;if(unique.has(key))return false;unique.add(key);return true;}).slice(0,12)};
+    cards:cards.map(e=>{const img=e.querySelector('img');return {name:img.alt,poster:img.currentSrc||img.src,year:((e.textContent||'').match(/\b(?:19|20)\d{2}\b/)||[''])[0]};}).filter(e=>{const key=e.name+'|'+e.poster;if(unique.has(key))return false;unique.add(key);return true;}).slice(0,12)};
   return '';
 })()''';
