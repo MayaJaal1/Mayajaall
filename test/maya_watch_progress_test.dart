@@ -44,4 +44,18 @@ void main(){
     await MayaWatchProgress.save('ajay',point);
     expect((await MayaWatchProgress.last('ajay',root))?.completed,isTrue);
   });
+  test('a provider fallback keeps continuation and audio across the next episode',() async {
+    final imported=Uri.parse('https://cinegram.tv/tv/123-demo');
+    await MayaWatchProgress.setAudio('ajay',imported,'hi');
+    await MayaWatchProgress.save('ajay',MayaWatchPoint(source:imported.replace(query:'season=1&episode=1'),position:const Duration(seconds:45),updated:1));
+    await MayaWatchProgress.linkSeries('ajay',imported,episode(1,1));
+    expect(await MayaWatchProgress.audio('ajay',episode(1,2)),'hi');
+    await MayaWatchProgress.save('ajay',MayaWatchPoint(source:episode(1,2),position:const Duration(minutes:7),audio:'hi',updated:2));
+    final resumed=await MayaWatchProgress.last('ajay',imported);
+    expect(resumed?.source,episode(1,2));expect(resumed?.resume,const Duration(minutes:7));
+    expect(await MayaWatchProgress.last('other',imported),isNull);
+    await MayaWatchProgress.linkSeries('ajay',episode(1,2),imported);
+    expect((await MayaWatchProgress.last('ajay',imported))?.source,episode(1,2));
+  });
+
 }

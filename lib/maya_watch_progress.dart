@@ -38,22 +38,47 @@ class MayaWatchProgress {
     return {};
   }
   static Future<MayaWatchPoint?> episode(String owner,Uri source) async=>MayaWatchPoint.parse((await _read(owner))['episode:${identity(source)}']);
-  static Future<MayaWatchPoint?> last(String owner,Uri source) async=>MayaWatchPoint.parse((await _read(owner))['series:${family(source)}']);
-  static Future<String> audio(String owner,Uri source) async=>'${(await _read(owner))['audio:${family(source)}']??''}';
+  static String _root(Map<String,dynamic> data,Uri source){
+    var root=family(source);final seen=<String>{root};
+    for(var i=0;i<8;i++){
+      final next=data['alias:$root'];if(next is! String||!seen.add(next))break;
+      root=next;
+    }
+    return root;
+  }
+  static Future<MayaWatchPoint?> last(String owner,Uri source) async{
+    final data=await _read(owner);return MayaWatchPoint.parse(data['series:${_root(data,source)}']);
+  }
+  static Future<String> audio(String owner,Uri source) async{
+    final data=await _read(owner);return '${data['audio:${_root(data,source)}']??''}';
+  }
   static Future<Map<String,MayaWatchPoint>> episodes(String owner,Iterable<Uri> sources) async {
     final data=await _read(owner);return {for(final source in sources)if(MayaWatchPoint.parse(data['episode:${identity(source)}']) case final point?)identity(source):point};
   }
-  static Future<void> _write(String owner,Map<String,dynamic> values) {
+  static Future<void> _mutate(String owner,Map<String,dynamic> Function(Map<String,dynamic>) values) {
     final next=_writes.then((_) async {
-      final data=await _read(owner);data.addAll(values);
+      final data=await _read(owner);data.addAll(values(data));
       while(data.length>2000)data.remove(data.keys.first);
       await (await SharedPreferences.getInstance()).setString(_key(owner),jsonEncode(data));
     });
     _writes=next.catchError((Object _){});return next;
   }
-  static Future<void> setAudio(String owner,Uri source,String audio)=>_write(owner,{'audio:${family(source)}':audio});
-  static Future<void> save(String owner,MayaWatchPoint point)=>_write(owner,{
-    'episode:${identity(point.source)}':point.toJson(),'series:${family(point.source)}':point.toJson(),
-    if(point.audio.isNotEmpty)'audio:${family(point.source)}':point.audio,
+  static Future<void> setAudio(String owner,Uri source,String audio)=>_mutate(owner,(data)=>{'audio:${_root(data,source)}':audio});
+  /// Called only after the player resolved the same published title/episode.
+  /// All provider entry points then share continuation and audio preference.
+  static Future<void> linkSeries(String owner,Uri from,Uri to)=>_mutate(owner,(data){
+    final previous=_root(data,from),canonical=_root(data,to);
+    if(previous==canonical)return {};
+    final oldPoint=MayaWatchPoint.parse(data['series:$previous']);
+    final newPoint=MayaWatchPoint.parse(data['series:$canonical']);
+    return {
+      'alias:$previous':canonical,
+      if(oldPoint!=null && (newPoint==null||oldPoint.updated>newPoint.updated))'series:$canonical':oldPoint.toJson(),
+      if(data.containsKey('audio:$previous'))'audio:$canonical':data['audio:$previous'],
+    };
+  });
+  static Future<void> save(String owner,MayaWatchPoint point)=>_mutate(owner,(data)=>{
+    'episode:${identity(point.source)}':point.toJson(),'series:${_root(data,point.source)}':point.toJson(),
+    if(point.audio.isNotEmpty)'audio:${_root(data,point.source)}':point.audio,
   });
 }

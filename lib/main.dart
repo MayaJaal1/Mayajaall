@@ -14079,6 +14079,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       try {
         final media = await session.media.timeout(const Duration(seconds: 120));
         if (!mounted || attempt != _playbackAttempt) return;
+        final resolvedSource=session.detail?.title.uri;
+        if(resolvedSource!=null){try{await MayaWatchProgress.linkSeries(_watchOwner,Uri.parse(widget.sourcePageUrl),resolvedSource);}catch(_){}}
+        if (!mounted || attempt != _playbackAttempt) return;
         realVideoUrl = media.url.toString();
         _qualityUrl = realVideoUrl;
         _playbackHeaders = Map.of(media.headers);
