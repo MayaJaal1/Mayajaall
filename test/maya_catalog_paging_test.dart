@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fake_async/fake_async.dart';
 import 'package:http/testing.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'maya_catalog_test.dart' show cinemaResponse,cinemaListing,cinemaCard;
@@ -79,14 +78,37 @@ void main(){
     final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,client:MockClient((request) async=>
       request.url.host==MayaCatalogSource.base.host?cinemaResponse(cinemaListing([cinemaCard('instant','Instant cached title')]),200):cinemaResponse('Unavailable',403)));
     await repo.watchPage().last;
-    fakeAsync((clock){
-      MayaCatalogRepository.renderCatalog=(uri,offset)=>Future<String>.delayed(const Duration(seconds:12),()=>batch(count:1,total:1,series:uri.path=='/series',prefix:'Delayed result'));
-      final snapshots=<MayaCatalogPage>[];repo.watchPage(force:true).listen(snapshots.add);
-      clock.flushMicrotasks();clock.elapse(Duration.zero);clock.flushMicrotasks();
-      expect(snapshots.isNotEmpty,isTrue);expect(snapshots.first.items.any((e)=>e.title=='Instant cached title'),isTrue);
-      clock.elapse(const Duration(seconds:11));clock.flushMicrotasks();expect(snapshots.last.items.any((e)=>e.title.startsWith('Delayed result')),isFalse);
-      clock.elapse(const Duration(seconds:2));clock.flushMicrotasks();expect(snapshots.last.items.where((e)=>e.title.startsWith('Delayed result')).length,2);
-    });
+    // Keep the repository, stream subscriptions and delayed futures in the
+    // same real async zone. The hydrated Future was created outside FakeAsync.
+    final started=Completer<void>();
+    final release=Completer<void>();
+    MayaCatalogRepository.renderCatalog=(uri,offset)async {
+      if(!started.isCompleted)started.complete();
+      await release.future;
+      return batch(count:1,total:1,series:uri.path=='/series',prefix:'Delayed result');
+    };
+    final snapshots=<MayaCatalogPage>[];
+    final firstSnapshot=Completer<void>();
+    final done=Completer<void>();
+    final subscription=repo.watchPage(force:true).listen((snapshot){
+      snapshots.add(snapshot);
+      if(!firstSnapshot.isCompleted)firstSnapshot.complete();
+    },onError:(Object error,StackTrace stack){
+      if(!done.isCompleted)done.completeError(error,stack);
+    },onDone:(){if(!done.isCompleted)done.complete();});
+    try {
+      await firstSnapshot.future.timeout(const Duration(seconds:3));
+      expect(snapshots.first.items.any((e)=>e.title=='Instant cached title'),isTrue);
+      await started.future.timeout(const Duration(seconds:3));
+      await Future<void>.delayed(const Duration(seconds:12));
+      expect(snapshots.last.items.any((e)=>e.title.startsWith('Delayed result')),isFalse);
+      release.complete();
+      await done.future.timeout(const Duration(seconds:5));
+      expect(snapshots.last.items.where((e)=>e.title.startsWith('Delayed result')).length,2);
+    } finally {
+      if(!release.isCompleted)release.complete();
+      await subscription.cancel();
+    }
   });
   test('rendered catalogs skip preliminary HTTP and a denied source is not retried in DOM',() async {
     final old=MayaCatalogRepository.renderCatalog,doc=MayaCatalogRepository.renderDocument;
