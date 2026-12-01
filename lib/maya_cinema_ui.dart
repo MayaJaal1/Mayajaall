@@ -197,32 +197,60 @@ class _MayaCinemaDownloadSheetState extends State<_MayaCinemaDownloadSheet> {
   List<MayaCatalogDownload> _choices = [];
   bool _loading = true, _busy = false;
   String _message = '';
-  @override void initState() { super.initState(); unawaited(_load()); }
-  Future<void> _load() async {
+  @override void initState() {
+    super.initState();
+    if (widget.current?.downloadable == true) {
+      _choices = [MayaCatalogDownload('Original video', widget.current!.url)];
+    }
+    unawaited(_load());
+  }
+  Future<void> _load({bool force = false}) async {
+    if (force && (_loading || _busy)) return;
+    if (force) setState(() { _loading = true; _message = ''; });
     try {
-      final details = await MayaCatalogRepository.shared.detail(widget.source);
+      final details = await MayaCatalogRepository.shared.detail(widget.source, force: force)
+          .timeout(const Duration(seconds: 20));
       final choices = <MayaCatalogDownload>[
         if (widget.current?.downloadable == true) MayaCatalogDownload('Original video', widget.current!.url),
         ...details.downloads,
       ];
       final seen = <String>{};
       if (mounted) setState(() => _choices = choices.where((c) => seen.add(c.uri.toString())).toList());
-    } catch (_) { if (mounted && widget.current?.downloadable == true) _choices = [MayaCatalogDownload('Original video', widget.current!.url)]; }
-    finally { if (mounted) setState(() => _loading = false); }
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Could not refresh available download options. Please retry.');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
   Future<void> _choose(MayaCatalogDownload choice) async {
     if (_busy) return;
     setState(() { _busy = true; _message = cinemaText('checking'); });
-    final media = choice.uri == widget.current?.url && widget.current?.downloadable == true
-      ? widget.current : await MayaCinemaLinkResolver.resolve([choice.uri], source: widget.source, downloadOnly: true);
-    if (!mounted) return;
-    if (media != null) { Navigator.pop(context, media); return; }
-    setState(() { _busy = false; _message = cinemaText('none'); });
+    try {
+      final candidate = choice.uri == widget.current?.url && widget.current?.downloadable == true
+        ? widget.current : await MayaCinemaLinkResolver.resolve([choice.uri], source: widget.source, downloadOnly: true);
+      if (candidate == null || !candidate.downloadable) {
+        if (mounted) setState(() => _message = 'This download is unavailable. Try another available quality or refresh.');
+        return;
+      }
+      final media = await MayaCinemaProbe.verify(candidate);
+      if (!mounted) return;
+      if (!media.downloadable) {
+        setState(() => _message = 'This source is streaming-only; no downloadable file is available.');
+        return;
+      }
+      Navigator.pop(context, media);
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Could not verify this video file. Try again or choose another available quality.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
   @override Widget build(BuildContext context) => SafeArea(child: SizedBox(
     height: MediaQuery.of(context).size.height * .65,
     child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 20), children: [
-      ListTile(leading: const Icon(Icons.download_rounded), title: Text(cinemaText('download'))),
+      ListTile(leading: const Icon(Icons.download_rounded), title: Text(cinemaText('download')),
+        trailing: IconButton(tooltip: 'Refresh download options', icon: const Icon(Icons.refresh_rounded),
+          onPressed: _loading || _busy ? null : () => unawaited(_load(force: true)))),
       if (_loading || _busy) const LinearProgressIndicator(),
       if (!_loading && _choices.isEmpty) Padding(padding: const EdgeInsets.all(20), child: Text(cinemaText('none'))),
       if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(16), child: Text(_message)),
