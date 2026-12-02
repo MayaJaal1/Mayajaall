@@ -232,7 +232,7 @@ class _MayaCinemaDownloadSheetState extends State<_MayaCinemaDownloadSheet> {
         if (mounted) setState(() => _message = 'This download is unavailable. Try another available quality or refresh.');
         return;
       }
-      final media = await MayaCinemaProbe.verify(candidate);
+      final media = await MayaCinemaSession.verifyMedia(candidate);
       if (!mounted) return;
       if (!media.downloadable) {
         setState(() => _message = 'This source is streaming-only; no downloadable file is available.');

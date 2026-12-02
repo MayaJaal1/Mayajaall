@@ -15,6 +15,21 @@ import 'maya_cinema_observer.dart';
 class MayaCinemaSession with WidgetsBindingObserver {
   static const bridge = MethodChannel('mayajaal/cinema');
   static const mediaHeader = 'X-Maya-Media-Context';
+  /// Reuse the source's native transport when verifying a playable download.
+  /// The opaque context stays in the app; cookies are never exported to Dart.
+  static Future<MayaCinemaMedia> verifyMedia(MayaCinemaMedia value) async {
+    final context=value.headers[mediaHeader]??'';
+    if(context.isEmpty)return MayaCinemaProbe.verify(value);
+    if(!MayaCinemaMedia.publicHttps(value.url))throw const MayaCinemaSourceException('Invalid video response.');
+    final raw=await bridge.invokeMapMethod<String,dynamic>('probe',
+      {'context':context,'url':value.url.toString()}).timeout(const Duration(seconds:12));
+    final address=Uri.tryParse('${raw?['url']??''}');
+    final format='${raw?['format']??''}';
+    final headers=Map<String,String>.from(raw?['headers']??{});
+    if(!MayaCinemaMedia.publicHttps(address)||!const {'mp4','webm','mkv','hls'}.contains(format)||
+        headers[mediaHeader]!=context)throw const MayaCinemaSourceException('Invalid video response.');
+    return MayaCinemaMedia(url:address!,headers:headers,format:format,duration:value.duration);
+  }
   static MayaCinemaSession warm(Uri source,MayaCinemaMedia media) {
     final cached=_sessions[source.toString()+'|audio='];
     if(cached!=null && !cached._disposed && !cached._failed && cached.resolved?.url==media.url)return cached;
