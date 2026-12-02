@@ -8259,10 +8259,21 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     } catch (_) {}
   }
 
-  void _shareStreamDirect() {
+  Future<void> _shareStreamDirect() async {
     SoundService.playClick();
     Haptic.light();
-    Share.share('🚀 Watch this stream on MayaJaal:\n${widget.targetUrl}');
+    final uri = Uri.tryParse(widget.targetUrl);
+    if (uri != null && (_isCinema || _mayaCatalogReferralLink(uri))) {
+      await _mayaCatalogShareSheet(context, uri, _videoTitle, allowOriginal: false);
+      return;
+    }
+    if (uri != null && uri.scheme == 'https' && uri.userInfo.isEmpty &&
+        uri.port == 443 && !uri.hasFragment && _isMayaVideoLink(uri)) {
+      await Share.share('🚀 Watch this stream on MayaJaal:\n$uri');
+      return;
+    }
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('A MayaJaal share link is not available for this video.')));
   }
 
   bool _loadingPlayback = false;
