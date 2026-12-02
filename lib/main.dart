@@ -13217,6 +13217,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WatchHistory.changes.addListener(_recentHistoryChanged);
     MayaAds.beginVideo();
     unawaited(MayaAds.load());
     _activeVariants = widget.variants;
@@ -13424,9 +13425,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _captureThumbnail() async {
-    if (widget.thumbnailUrl.isNotEmpty) return;
     try {
       await Future.delayed(const Duration(seconds: 2));
+      final cached = await WatchHistory.getCachedThumbnail(widget.sourcePageUrl);
+      if (cached.isNotEmpty && !cached.startsWith('http')) return;
       if (!mounted || !_isInitialized) return;
 
       final ctx = _videoKey.currentContext;
@@ -13441,7 +13443,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final bytes = byteData.buffer.asUint8List();
       final base64String = base64Encode(bytes);
 
+      image.dispose();
       await WatchHistory.saveThumbnail(widget.sourcePageUrl, base64String);
+      await MayaPosterCache.remember(widget.sourcePageUrl, base64String);
     } catch (_) {}
   }
 
@@ -13552,20 +13556,44 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     } catch (_) {}
   }
 
+  void _recentHistoryChanged() {
+    if (mounted) unawaited(_loadRelatedVideos());
+  }
+
   Future<void> _loadRelatedVideos() async {
     final generation = ++_relatedGeneration;
-    final prefs = await SharedPreferences.getInstance();
     final uid = FirebaseAuth.instance.currentUser?.uid ?? 'guest';
-    final local =
-        WatchHistory.localRecords(
-          prefs,
-          'watch_history_v2_$uid',
-        ).where((r) => r['id'] != widget.videoId).take(20).toList();
-    if (!mounted || generation != _relatedGeneration) return;
+    bool active() => mounted && generation == _relatedGeneration &&
+        (FirebaseAuth.instance.currentUser?.uid ?? 'guest') == uid;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'watch_history_v2_$uid';
+    final current = WatchHistory.recordKey({
+      'id': widget.videoId, 'url': widget.sourcePageUrl,
+    });
+    List<Map<String, dynamic>> visible(Iterable<Map<String, dynamic>> rows) =>
+        WatchHistory.mergeRecords(rows).where((row) =>
+          WatchHistory.recordKey(row) != current &&
+          (row['url']?.toString().isNotEmpty ?? false)).take(20).toList();
+    if (!active()) return;
+    final local = WatchHistory.localRecords(prefs, key);
     setState(() {
-      _relatedVideos = local;
+      _relatedVideos = visible(local);
       _relatedLoading = false;
     });
+    if (uid == 'guest') return;
+    // A history notification can arrive while the initial cloud query is running.
+    // Always merge cloud on refresh; the generation guard rejects stale results.
+    try {
+      final snap = await FirebaseDatabase.instance
+          .ref('users/$uid/watchHistory')
+          .orderByChild('syncedAt').limitToLast(60).once()
+          .timeout(const Duration(seconds: 8));
+      if (!active()) return;
+      final cloud = snap.snapshot.children.map((child) => child.value)
+          .whereType<Map>().map((row) => Map<String, dynamic>.from(row));
+      final merged = visible([...WatchHistory.localRecords(prefs, key), ...cloud]);
+      setState(() => _relatedVideos = merged);
+    } catch (_) {}
   }
 
   Future<void> _loadUserPrefs() async {
@@ -14442,6 +14470,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    WatchHistory.changes.removeListener(_recentHistoryChanged);
+    _relatedGeneration++;
     unawaited(_saveCinemaProgress(force: true));
     _positionTicker?.cancel();
     _resumeAdTimer?.cancel();
@@ -15498,7 +15528,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                           '${item['title'] ?? 'Video'}',
                           '${item['streamUrl'] ?? ''}',
                           sourceUrl: '${item['url'] ?? ''}',
-                          loopPreview: true,
+                          loopPreview: _storedVideoThumbnail(item).isEmpty,
+                          onFrameCaptured: (frame) {
+                            unawaited(WatchHistory.saveThumbnail('${item['url'] ?? ''}', frame));
+                          },
                         ),
                       ),
                     ),
@@ -15519,7 +15552,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     },
                   ),
                 if (_relatedLoading)
-                  const Center(child: CircularProgressIndicator()),
+                  const Center(child: CircularProgressIndicator())
+                else if (_relatedVideos.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(tr('no_history'), style: const TextStyle(color: Colors.white54)),
+                  ),
               ],
             ),
           ),
