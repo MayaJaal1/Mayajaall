@@ -14789,6 +14789,17 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _shareVideoLink() async {
     SoundService.playClick();
     Haptic.light();
+    if (_cinema) {
+      final source = Uri.tryParse(widget.sourcePageUrl);
+      if (source == null || !MayaCatalogSource.isWatchUri(source)) {
+        _showFeedback('This title link is unavailable.');
+        return;
+      }
+      // Use the same authenticated, approved-title referral service as
+      // the title screen. Do not create earnings from a copy or share.
+      await _mayaCatalogShareSheet(context, source, widget.title);
+      return;
+    }
     if (_channelVideo) {
       try {
         final channel = await MayaChannelsApi.request(
