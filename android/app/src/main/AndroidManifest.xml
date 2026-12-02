@@ -71,6 +71,8 @@
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize">
 
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+
             <meta-data
                 android:name="io.flutter.embedding.android.NormalTheme"
                 android:resource="@style/NormalTheme"/>
@@ -93,6 +95,7 @@
                 <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/tb/"/>
                 <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/s/"/>
                 <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/channel/"/>
+                <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/cinema-share/"/>
             </intent-filter>
 
             <!-- CUSTOM SCHEME -->
