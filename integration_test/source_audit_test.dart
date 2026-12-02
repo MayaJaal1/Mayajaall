@@ -24,6 +24,9 @@ void main(){
     MayaCatalogRepository.renderDocument=MayaCatalogBrowser.load;
     addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
     final cases=<String,String>{
+      '7reels Ranabaali':'https://7reels.cc/movie/1389379/watch',
+      '7reels Bridgerton S1E1':'https://7reels.cc/tv/91239/watch?s=1&e=1',
+      '7reels Bridgerton S1E2':'https://7reels.cc/tv/91239/watch?s=1&e=2',
       '7reels Odyssey':'https://7reels.cc/movie/1368337/watch',
       'Nightflix Iron Man':'https://nightflix.st/watch/movie/1726',
       'Cinegram Odyssey':'https://cinegram.tv/movie/202607-the-odyssey',
@@ -42,7 +45,8 @@ void main(){
       BetterPlayerController? controller;
       final result=<String,dynamic>{'name':entry.key,'source':entry.value,'status':'unavailable'};
       try{
-        await waitWithLiveFrames(tester,session.media,timeout:const Duration(seconds:85));
+        final media=await waitWithLiveFrames(tester,session.media,timeout:const Duration(seconds:85));
+        result['format']=media.format;result['downloadVerification']='not_full_file_tested';
         controller=await waitWithLiveFrames(tester,session.takeController(),timeout:const Duration(seconds:10));
         if(controller==null)throw const MayaCinemaSourceException('The source did not prepare a native player.');
         await tester.pumpWidget(MaterialApp(home:Scaffold(body:BetterPlayer(controller:controller))));
@@ -76,5 +80,24 @@ void main(){
     // The confirmed Cloudflare denial is preserved rather than probing the same
     // blocked source from a different network/client to get around its controls.
     debugPrint('MAYA_SOURCE_AUDIT ${jsonEncode({'name':'Ghostflix','source':'https://ghostflix.st/platforms/8/movie','status':'blocked_not_retried','reason':'The requested page explicitly denied access in the browser.'})}');
-  },timeout:const Timeout(Duration(minutes:15)));
+  },timeout:const Timeout(Duration(minutes:20)));
+  testWidgets('report public 7reels catalog batches through source page nine',(tester) async {
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking live catalog batches'))));
+    final provider=MayaCatalogProviders.forUri(Uri.parse('https://7reels.cc/'))!;
+    for(final kind in [MayaCatalogKind.movies,MayaCatalogKind.series]){
+      final result=<String,dynamic>{'kind':kind.name,'status':'unavailable'};
+      final paging=MayaRenderedCatalog(),ids=<String>{};var pages=0;String? sourcePage;
+      Future<String> read(Uri uri,int offset){sourcePage=uri.queryParameters['page'];return MayaCatalogBrowser.catalog(uri,offset);}
+      try{
+        final first=provider.pageUri(kind,'',1);
+        for(var index=1;index<=6;index++){
+          final page=await waitWithLiveFrames(tester,paging.read(first:first,page:index,kind:kind,read:read),timeout:const Duration(seconds:25));
+          pages++;ids.addAll(page.items.map((e)=>e.uri.toString()));if(page.nextPage==null)break;
+        }
+        result.addAll({'status':ids.isEmpty?'empty':'catalog_batches_read','titlesRead':ids.length,'appPages':pages,'lastSourcePage':sourcePage});
+      }catch(error){result.addAll({'titlesRead':ids.length,'appPages':pages,'reason':error is MayaCatalogException?error.message:error.runtimeType.toString()});}
+      debugPrint('MAYA_CATALOG_AUDIT ${jsonEncode(result)}');
+    }
+  },timeout:const Timeout(Duration(minutes:6)));
+
 }

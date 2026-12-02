@@ -5,6 +5,7 @@ name: Build MayaJaal APK
     - main
     - fix/playback-v17
     - fix/playback-v18
+    - fix/7reels-paging
   workflow_dispatch:
     inputs:
       publish_release:

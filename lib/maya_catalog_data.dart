@@ -11,6 +11,7 @@ part 'maya_catalog_sources.dart';
 part 'maya_catalog_feed.dart';
 part 'maya_catalog_display.dart';
 part 'maya_catalog_library.dart';
+part 'maya_catalog_paging.dart';
 
 enum MayaCatalogKind { all, movies, series }
 
@@ -336,6 +337,8 @@ class MayaCatalogRepository {
   final bool persist;
   final bool additionalSources;
   static Future<String> Function(Uri)? renderDocument;
+  static Future<String> Function(Uri, int)? renderCatalog;
+  final _renderedCatalog = MayaRenderedCatalog();
   final DateTime Function() now;
   final updates = StreamController<MayaCatalogPage>.broadcast();
   final Map<String,int> _firstSeen={};
@@ -445,6 +448,9 @@ class MayaCatalogRepository {
       // Index every page, not just the progressive first-page feed. Keep
       // the unfiltered metadata available to subsequent title searches.
       await this._hydrateLocalFeed();
+      if(uri.queryParameters['page']!='1'){
+        for(final title in result.items)_firstSeen.putIfAbsent(title.uri.toString(),()=>0);
+      }
       this._rememberFeed(result.items);
       if (language.isNotEmpty) {
         result = await this._languagePage(result, language);
