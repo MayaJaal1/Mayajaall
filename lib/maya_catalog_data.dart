@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'maya_catalog_referral.dart';
+export 'maya_catalog_referral.dart';
 
 import 'package:html/parser.dart' as html;
 import 'package:html/dom.dart' as dom;
@@ -42,6 +44,7 @@ class MayaCatalogSource {
 
   static bool isWatchUri(Uri? uri, [Uri? origin]) {
     if (uri == null) return false;
+    if (origin == null && MayaCatalogReferral.isLink(uri)) return true;
     if (origin == null && MayaCatalogProviders.isTitle(uri)) return true;
     if (!sameOrigin(uri, origin)) return false;
     final p = uri.pathSegments;

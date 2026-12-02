@@ -63,6 +63,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   @override
   void initState() {
     super.initState();
+    if (MayaCatalogReferral.isLink(widget.source)) return;
     _load();
     _readSaved();
   }
@@ -157,6 +158,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   void dispose() { _generation++; super.dispose(); }
   @override
   Widget build(BuildContext context) {
+    if (MayaCatalogReferral.isLink(widget.source)) return MayaCatalogReferralScreen(source: widget.source);
     final data = _detail;
     final title = _title;
     final poster = widget.initialTitle?.poster.isNotEmpty == true

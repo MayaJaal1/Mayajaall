@@ -710,13 +710,13 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
     context: context,
     builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
       const ListTile(title: Text('Copy or share link')),
-      if (allowOriginal) ListTile(leading: const Icon(Icons.copy_outlined), title: const Text('Copy video/episode link'),
-        subtitle: const Text('Copy this source link directly'),
-        onTap: () => Navigator.pop(sheet, 'copy-original')),
       ListTile(leading: const Icon(Icons.copy), title: const Text('Copy MayaJaal referral link'),
         onTap: () => Navigator.pop(sheet, 'copy')),
       ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal referral link'),
         onTap: () => Navigator.pop(sheet, 'share')),
+      if (allowOriginal) ListTile(leading: const Icon(Icons.copy_outlined), title: const Text('Copy video/episode link'),
+        subtitle: const Text('Original source · no MayaJaal earnings'),
+        onTap: () => Navigator.pop(sheet, 'copy-original')),
       if (allowOriginal) ListTile(leading: const Icon(Icons.link), title: const Text('Share original link (no earnings)'),
         onTap: () => Navigator.pop(sheet, 'original')),
     ])),
@@ -746,14 +746,15 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
       throw Exception('Referral service is not available.');
     }
     final link = Uri.tryParse(data['url'].toString());
-    if (link == null || link.scheme != 'https' || link.host != 'www.mayajaal.online' ||
-        !RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(link.path)) {
+    if (link == null || !MayaCatalogReferral.isLink(link) || data['earningsEnabled'] is! bool) {
       throw Exception('Invalid referral link');
     }
     if (!context.mounted) return;
     if (action == 'copy') {
       await Clipboard.setData(ClipboardData(text:link.toString()));
-      if (context.mounted) messenger.showSnackBar(const SnackBar(content:Text('Referral link copied. Earnings are not enabled.')));
+      if (context.mounted) messenger.showSnackBar(SnackBar(content:Text(data['earningsEnabled'] == true
+        ? 'MayaJaal link copied. Eligible app playback can earn.'
+        : 'MayaJaal link copied. Earnings are unavailable for this title.')));
     } else {
       await Share.share('$title\n$link');
     }
@@ -762,6 +763,57 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
       error.toString().replaceFirst('Exception: ', '').startsWith('This title')
         ? 'This title is not approved for referral sharing.'
         : 'Could not create a MayaJaal referral link. Check your login and try again.')));
+  }
+}
+
+class MayaCatalogReferralScreen extends StatefulWidget {
+  final Uri source;
+  const MayaCatalogReferralScreen({super.key, required this.source});
+  @override State<MayaCatalogReferralScreen> createState() => _MayaCatalogReferralScreenState();
+}
+class _MayaCatalogReferralScreenState extends State<MayaCatalogReferralScreen> {
+  bool _loading = true;
+  String _error = '';
+  Uri? _playback;
+  @override void initState() {super.initState();_resolve();}
+  Future<void> _resolve() async {
+    setState(() {_loading=true;_error='';});
+    try {
+      final id=MayaCatalogReferral.id(widget.source);
+      if(id==null)throw const FormatException();
+      final user=FirebaseAuth.instance.currentUser;
+      if(user==null)throw StateError('Sign in to MayaJaal to open this link.');
+      final token=await user.getIdToken();
+      if(token==null||token.isEmpty)throw StateError('Sign in to MayaJaal to open this link.');
+      final response=await http.get(Uri.parse('$kBackendBaseUrl/api/catalog-share/$id'),
+        headers:{'Authorization':'Bearer $token'}).timeout(const Duration(seconds:20));
+      if(response.statusCode==401)throw StateError('Your login expired. Sign in again.');
+      if(response.statusCode==404)throw StateError('This shared link is no longer available.');
+      if(response.statusCode!=200)throw StateError('Could not open this shared link. Please retry.');
+      final raw=jsonDecode(response.body);
+      if(raw is! Map<String,dynamic>)throw const FormatException();
+      final target=MayaCatalogReferral.playback(raw,id);
+      if(target==null||!MayaCinemaMedia.publicHttps(target)||MayaCatalogReferral.isLink(target))throw const FormatException();
+      if(FirebaseAuth.instance.currentUser?.uid!=user.uid)throw StateError('Your login changed. Please retry.');
+      if(!mounted)return;
+      setState(()=>_playback=target);
+    } catch(error) {
+      if(mounted)setState(()=>_error=error is StateError?error.message.toString():'Could not open this shared link. Please retry.');
+    } finally {if(mounted)setState(()=>_loading=false);}
+  }
+  @override Widget build(BuildContext context) {
+    final target=_playback;
+    if(target!=null){
+      final youtube=target.host=='www.youtube.com'&&target.path=='/watch'?target.queryParameters['v']:null;
+      if(youtube!=null&&RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(youtube))return _MayaOfficialYouTubeScreen(title:'MayaJaal',id:youtube);
+      if(MayaCatalogSource.isWatchUri(target)||_isMayaVideoLink(target))return _mayaLinkScreen(target.toString());
+      if(_isSocialLink(target.toString())||MayaCatalogProviders.direct(target))return MayaSocialMediaScreen(source:target);
+      return Scaffold(appBar:AppBar(title:const Text('MayaJaal')),body:const Center(child:Text('This shared source is not supported in the app.')));
+    }
+    return Scaffold(appBar:AppBar(title:const Text('MayaJaal')),body:Center(child:Padding(
+      padding:const EdgeInsets.all(24),child:_loading?const CircularProgressIndicator():Column(
+        mainAxisSize:MainAxisSize.min,children:[Text(_error,textAlign:TextAlign.center),const SizedBox(height:16),
+          TextButton(onPressed:_resolve,child:const Text('Retry'))]))));
   }
 }
 
