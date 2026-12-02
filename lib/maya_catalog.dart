@@ -694,10 +694,7 @@ Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
   final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
   if (!context.mounted) return;
   final uri = Uri.tryParse(clipboard?.text?.trim() ?? '');
-  if (uri == null || uri.scheme != 'https' ||
-      !const {'www.mayajaal.online', 'mayajaal.online'}.contains(uri.host) ||
-      uri.hasQuery || uri.hasFragment ||
-      !RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(uri.path)) {
+  if (uri == null || MayaCatalogReferral.issuedId(uri)==null) {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
       content: Text('Copy a MayaJaal catalog referral link first.')));
     return;
@@ -746,7 +743,9 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
       throw Exception('Referral service is not available.');
     }
     final link = Uri.tryParse(data['url'].toString());
-    if (link == null || !MayaCatalogReferral.isLink(link) || data['earningsEnabled'] is! bool) {
+    if (link == null || MayaCatalogReferral.issuedId(link)==null || data['earningsEnabled'] is! bool ||
+        (data['earningsEnabled']==true && MayaCatalogReferral.playback(
+          {'success':true,'earningsEnabled':true,'playbackUrl':link.toString()},MayaCatalogReferral.issuedId(link)!)==null)) {
       throw Exception('Invalid referral link');
     }
     if (!context.mounted) return;

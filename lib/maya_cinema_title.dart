@@ -15,6 +15,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   @override Map<String,dynamic> get resumePlace=>{'type':'title','source':widget.source.toString(),'title':_title.title,'poster':_title.poster,'tab':mayaResumeObserver.tab};
   MayaCatalogRepository get _repo => widget.repository ?? MayaCatalogRepository.shared;
   MayaCatalogDetail? _detail;
+  MayaCinemaSession? _prepared;
   bool _loading = true, _opening = false, _saved = false, _saving = false;
   int _generation = 0;
   late int _season = int.tryParse(widget.source.queryParameters['season'] ?? widget.source.queryParameters['s'] ?? '') ??
@@ -57,6 +58,20 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     await MayaWatchProgress.setAudio(_owner,_root,audio);
     final prefs=await SharedPreferences.getInstance();
     if(audio.isEmpty){await prefs.remove('maya_preferred_audio');}else{await prefs.setString('maya_preferred_audio',audio);}
+    if(mounted && _audio==audio)_prepareSelected();
+  }
+  Uri _playTarget([MayaCatalogEpisode? episode]) {
+    if(episode!=null)return episode.uri;
+    if(_continue!=null && !_continue!.completed)return _continue!.source;
+    return MayaCinemaEpisodes.start(_detail?.title.uri??_root,_detail);
+  }
+  void _prepareSelected({bool force=false,MayaCatalogEpisode? episode}) {
+    if(!mounted||_detail==null||MayaCatalogReferral.isLink(widget.source))return;
+    final target=_playTarget(episode);
+    final previous=_prepared;
+    final next=MayaCinemaSession.prepare(target,force:force,repository:_repo,audioLanguage:_audio);
+    _prepared=next;
+    if(previous!=null&&!identical(previous,next)&&!previous.isClaimed)previous.dispose();
   }
   MayaCatalogTitle get _title => _detail?.title ?? widget.initialTitle ??
       MayaCatalogTitle(uri: widget.source, title: 'Cinema');
@@ -84,6 +99,8 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       setState(() { _detail = detail;_resolvedRoot=Uri.parse(MayaWatchProgress.family(detail.title.uri)); _season = detail.selectedSeason; });
       rememberPlace();
       await _readProgress();
+      if(!mounted||generation!=_generation)return;
+      _prepareSelected(force:force);
       await _readSaved();
     } catch (e) {
       if (mounted && generation == _generation) setState(() =>
@@ -117,9 +134,8 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   Future<void> _play([MayaCatalogEpisode? episode]) async {
     if (_opening) return;
     setState(() => _opening = true);
-    final detail = _detail;
-    var target = episode?.uri ?? MayaCinemaEpisodes.start(detail?.title.uri??_root,detail);
-    if(episode==null && _continue!=null && !_continue!.completed)target=_continue!.source;
+    final target = _playTarget(episode);
+    _prepareSelected(episode:episode);
     final name = episode == null ? _title.title :
         _title.title + ' · S' + episode.season.toString() +
         ' E' + episode.number.toString() + ' · ' + episode.title;
@@ -155,7 +171,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     ));
   }
   @override
-  void dispose() { _generation++; super.dispose(); }
+  void dispose() { _generation++;if(_prepared?.isClaimed!=true)_prepared?.dispose(); super.dispose(); }
   @override
   Widget build(BuildContext context) {
     if (MayaCatalogReferral.isLink(widget.source)) return MayaCatalogReferralScreen(source: widget.source);

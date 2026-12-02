@@ -15,6 +15,15 @@ class MayaCatalogReferral {
     return _id.hasMatch(value) && uri.path == '/cinema-share/$value' ? value : null;
   }
   static bool isLink(Uri? uri) => id(uri) != null;
+  /// Payable catalog links use the same signed /v/ format as the bots.
+  static String? issuedId(Uri? uri) {
+    final direct=id(uri);
+    if(direct!=null)return direct;
+    if(uri==null)return null;
+    final value=uri.queryParameters['ref'];
+    if(value==null)return null;
+    return playback({'success':true,'earningsEnabled':true,'playbackUrl':uri.toString()},value)!=null?value:null;
+  }
   static Uri? playback(Map<String, dynamic> data, String referral) {
     if (!_id.hasMatch(referral) || data['success'] != true || data['earningsEnabled'] is! bool) return null;
     final uri = Uri.tryParse(data['playbackUrl'] is String ? data['playbackUrl'] as String : '');

@@ -23,6 +23,10 @@ void main() {
   test('payable resolution preserves both signed video token and server-issued referral', () {
     final uri=Uri.parse('https://www.mayajaal.online/v/deadbeef?t=1999999999.abcdef&ref=$id');
     expect(MayaCatalogReferral.playback({'success':true,'earningsEnabled':true,'playbackUrl':'$uri'},id),uri);
+    expect(MayaCatalogReferral.issuedId(uri),id);
+    // Existing /v/ routing must handle this link, not the referral resolver.
+    expect(MayaCatalogReferral.isLink(uri),isFalse);
+    expect(MayaCatalogReferral.issuedId(Uri.parse('https://evil.test/v/deadbeef?t=1999999999.abcdef&ref=$id')),isNull);
   });
   test('payable responses cannot silently drop or replace attribution', () {
     for(final target in ['https://www.mayajaal.online/v/deadbeef?t=1999999999.abcdef',

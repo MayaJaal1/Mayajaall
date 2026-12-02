@@ -173,4 +173,24 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('opening a title begins source preparation before pressing Play', (tester) async {
+    var opens=0;
+    const bridge=MethodChannel('mayajaal/cinema');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge,(call) async {
+      if(call.method=='open') {opens++;throw PlatformException(code:'SOURCE_UNAVAILABLE');}
+      return null;
+    });
+    addTearDown(()=>tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge,null));
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((_) async=>cinemaResponse(cinemaSeries,200)));
+    await tester.pumpWidget(app(MayaCatalogDetailScreen(source:Uri.parse('https://m1.multimovies.courses/series/example'),repository:repo)));
+    for(var frame=0;frame<60&&opens==0;frame++) {
+      await tester.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:5)));
+      await tester.pump(const Duration(milliseconds:50));
+    }
+    expect(opens,greaterThan(0));
+    expect(find.byKey(const ValueKey('cinema_title_play')),findsOneWidget);
+    expect(find.byType(StreamPreviewScreen),findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
 }
