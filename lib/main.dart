@@ -16384,7 +16384,7 @@ class _StatsScreenState extends State<StatsScreen>
       final dash = await MayaJaalAccount.getDashboard();
       if (dash.isEmpty) {
         if (mounted) {
-          setState(() => _loading = false);
+          setState(() { _dashboard = {}; _loading = false; });
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Account stats unavailable. Pull to refresh.')),
           );
@@ -16484,6 +16484,12 @@ class _StatsScreenState extends State<StatsScreen>
   }
 
   Widget _buildDashboard() {
+    if (_dashboard['statsVerified'] != true) {
+      return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('Account stats unavailable', style: TextStyle(color: Colors.white70)),
+        TextButton(onPressed: _loadData, child: const Text('Retry')),
+      ]));
+    }
     final totalViews = (_dashboard['totalViews'] ?? 0) as int;
     final todayViews = (_dashboard['todayViews'] ?? 0) as int;
     final totalLinks = (_dashboard['totalLinks'] ?? 0) as int;
