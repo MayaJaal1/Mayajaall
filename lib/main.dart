@@ -16492,7 +16492,7 @@ class _StatsScreenState extends State<StatsScreen>
     final todayAppLogins = (_dashboard['todayAppLogins'] ?? 0) as int;
     final totalEarnings = (_dashboard['totalEarnings'] as num?)?.toDouble() ?? 0.0;
     final todayEarnings = (_dashboard['todayEarnings'] as num?)?.toDouble() ?? 0.0;
-    String usd(double n) => n.toStringAsFixed(n > 0 && n < 1 ? 4 : 2);
+    String usd(double n) => n.toStringAsFixed(4);
     String walletMoney(String key) {
       final value = _dashboard[key];
       if (_dashboard['walletStatus'] != 'ready' || value is! num ||
