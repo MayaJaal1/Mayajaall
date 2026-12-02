@@ -14,7 +14,29 @@ class MayaCinemaLinkResolver {
   }) async {
     final transport = client ?? http.Client();
     try {
-      return await _resolve(transport, candidates, source, downloadOnly).timeout(const Duration(seconds: 22));
+      // Race at most three independent mirror chains. A stalled first mirror
+      // must not delay a healthy alternate; each lane retains its own session.
+      final urls = candidates.toSet().take(8).toList();
+      if (urls.isEmpty) return null;
+      final result = Completer<MayaCinemaMedia?>();
+      var next = 0, finished = 0;
+      final workers = urls.length < 3 ? urls.length : 3;
+      Future<void> lane() async {
+        try {
+          while (!result.isCompleted && next < urls.length) {
+            final uri = urls[next++];
+            final media = await _resolve(transport, [uri], source, downloadOnly);
+            if (media != null && !result.isCompleted) result.complete(media);
+          }
+        } catch (_) {
+          // Transport may close after a different lane has won.
+        } finally {
+          finished++;
+          if (finished == workers && !result.isCompleted) result.complete(null);
+        }
+      }
+      for (var i = 0; i < workers; i++) { unawaited(lane()); }
+      return await result.future.timeout(const Duration(seconds: 22));
     } on TimeoutException { return null; }
     finally { if (client == null) transport.close(); }
   }

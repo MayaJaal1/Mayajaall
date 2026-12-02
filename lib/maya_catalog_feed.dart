@@ -32,12 +32,19 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   bool _matches(MayaCatalogTitle title,MayaCatalogKind kind,String query,String language) {
     if (kind!=MayaCatalogKind.all && title.kind!=kind) return false;
     if (language.isNotEmpty && !title.languages.contains(language)) return false;
-    final words = query.toLowerCase().split(RegExp(r'\s+')).where((w)=>w.isNotEmpty);
-    final haystack = '${title.title} ${title.year} ${title.languages.join(' ')} ${title.languages.map((l)=>MayaContentLanguage.aliases[l]?.join(' ')??'').join(' ')}'.toLowerCase();
-    return words.every(haystack.contains);
+    return _searchScore(title,query)>=0;
+  }
+  int _searchScore(MayaCatalogTitle title,String query) => MayaCatalogSearch.score(
+    query,title.title,metadata:'${title.year} ${title.languages.join(' ')} ${title.languages.map((l)=>MayaContentLanguage.aliases[l]?.join(' ')??'').join(' ')}');
+  List<MayaCatalogTitle> _rankSearch(List<MayaCatalogTitle> titles,String query) {
+    if(query.trim().isEmpty)return titles;
+    final indexed=titles.asMap().entries.toList();
+    indexed.sort((a,b){final order=_searchScore(b.value,query).compareTo(_searchScore(a.value,query));return order==0?a.key.compareTo(b.key):order;});
+    return indexed.map((entry)=>entry.value).toList();
   }
   List<MayaCatalogTitle> _localSearch(MayaCatalogKind kind,String query,String language) =>
-    _localTitles.values.where((t)=>_matches(t,kind,query,language)).toList();
+    _rankSearch(_localTitles.values.where((t)=>_matches(t,kind,query,language)).toList(),query);
+
   void _rememberFeed(List<MayaCatalogTitle> items,{bool latest=false}) {
     final previous=latest?Map<String,MayaCatalogTitle>.of(_localTitles):null;
     if(latest)_localTitles.clear();
@@ -103,7 +110,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
       return result;
     }
     MayaCatalogPage current(List<MayaCatalogTitle> all) {
-      final matches=all.where((t)=>_matches(t,kind,query,language)).toList();
+      final matches=_rankSearch(all.where((t)=>_matches(t,kind,query,language)).toList(),query);
       final remoteIds=received.values.expand((p)=>p.items).map((t)=>t.uri.toString()).toSet();
       final stale=page==1 && query.isNotEmpty &&
         matches.any((t)=>!remoteIds.contains(t.uri.toString()));

@@ -1,3 +1,4 @@
+import 'maya_catalog_search.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'maya_catalog_referral.dart';
