@@ -13903,7 +13903,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         final media = await session.media.timeout(const Duration(seconds: 120));
         if (!mounted || attempt != _playbackAttempt) return;
         final resolvedSource=session.detail?.title.uri;
-        if(resolvedSource!=null){try{await MayaWatchProgress.linkSeries(_watchOwner,Uri.parse(widget.sourcePageUrl),resolvedSource);}catch(_){}}
+        if (resolvedSource != null) {
+          // History bookkeeping must not delay the first video frame.
+          unawaited(() async {
+            try { await MayaWatchProgress.linkSeries(_watchOwner, Uri.parse(widget.sourcePageUrl), resolvedSource); } catch (_) {}
+          }());
+        }
         if (!mounted || attempt != _playbackAttempt) return;
         realVideoUrl = media.url.toString();
         _qualityUrl = realVideoUrl;
@@ -14108,7 +14113,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             final resume = _cinema && duration > Duration.zero
                 ? MayaCinemaEpisodes.resumePosition(startPosition, duration)
                 : duration > Duration.zero && startPosition >= duration ? Duration.zero : startPosition;
-            await controller.seekTo(resume);
+            // Avoid flushing the already-buffered opening frames on a fresh start.
+            // Resume playback still seeks to the saved position when necessary.
+            if (resume != Duration.zero || videoValue?.position != Duration.zero) {
+              await controller.seekTo(resume);
+            }
             if (!mounted ||
                 attempt != _playbackAttempt ||
                 !identical(_betterPlayerController, controller))
