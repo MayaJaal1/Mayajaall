@@ -74,6 +74,11 @@ class MayaCinemaSession with WidgetsBindingObserver {
   final created = DateTime.now();
   bool get isDisposed=>_disposed;
   bool get isClaimed=>_claimed;
+  /// Reuse a prepared decoder only for the same title and requested audio.
+  bool isReusableFor(Uri target, String audio) =>
+      !_disposed && !_claimed && !_failed && source == target &&
+      audioLanguage == audio &&
+      DateTime.now().difference(created) < const Duration(minutes: 2);
   BetterPlayerController? get previewController=>_disposed||_claimed?null:_controller;
   final status = ValueNotifier('Preparing your video…');
   final _media = Completer<MayaCinemaMedia>();

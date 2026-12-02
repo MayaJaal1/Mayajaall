@@ -6,6 +6,7 @@ name: Build MayaJaal APK
     - fix/playback-v17
     - fix/playback-v18
     - fix/7reels-paging
+    - fix/copy-catalog-links
   workflow_dispatch:
     inputs:
       publish_release:
@@ -659,7 +660,7 @@ jobs:
         path: release-builds/MayaJaal.aab
         if-no-files-found: error
     - name: Publish GitHub Release
-      if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_release
+      if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ env.MAYAJAAL_BUILD_NAME }}-${{ env.MAYAJAAL_BUILD_NUMBER }}
@@ -676,6 +677,8 @@ jobs:
           Signed with the existing MayaJaal release key. Test playback, login, uploads and notifications on a real device before public distribution.
         draft: false
         prerelease: false
+        make_latest: true
+        fail_on_unmatched_files: true
     - name: Show troubleshooting summary on failure
       if: ${{ failure() }}
       shell: bash

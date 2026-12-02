@@ -12,7 +12,94 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   Timer? _refresh;
   StreamSubscription<MayaCatalogPage>? _shelfUpdates;
   List<MayaCatalogTitle> _items=[];
-  void _applyShelf(MayaCatalogPage page){if(mounted&&page.items.isNotEmpty)setState(()=>_items=MayaCatalogDisplay.distinct(page.items));}
+  List<MayaCatalogTitle> _visibleItems=[];
+  int _rankingGeneration=0;
+  Timer? _advanceTimer;
+  MayaCinemaSession? _advanceSession;
+  DateTime? _lastAdvance;
+  bool _advanceBusy=false;
+  final _recentAdvance=<Uri>{};
+
+  bool get _canAdvance => mounted && widget.active &&
+      WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed &&
+      (ModalRoute.of(context)?.isCurrent??false);
+
+  void _scheduleAdvance() {
+    if (_advanceTimer?.isActive??false) return;
+    _advanceTimer=Timer(const Duration(seconds:4), () => unawaited(_advanceLatest()));
+  }
+
+  Future<void> _advanceLatest() async {
+    if (!_canAdvance || _advanceBusy || _items.isEmpty) return;
+    final now=DateTime.now();
+    if (_lastAdvance!=null && now.difference(_lastAdvance!)<const Duration(minutes:2)) return;
+    final owner=MayaJaalAccount.cachedUid;
+    if(owner==null || owner.isEmpty)return;
+    final candidates=_items.take(3).where((t)=>!_recentAdvance.contains(t.uri)).toList();
+    if(candidates.isEmpty){_recentAdvance.clear();return;}
+    final title=candidates.first;
+    _advanceBusy=true;
+    _lastAdvance=now;
+    _recentAdvance.add(title.uri);
+    if(_recentAdvance.length>12){_recentAdvance.clear();_recentAdvance.add(title.uri);}
+    try {
+      final detail=await MayaCatalogRepository.shared.libraryDetail(title.uri);
+      final root=Uri.parse(MayaWatchProgress.family(detail.title.uri));
+      final audio=await MayaWatchProgress.audio(owner,root);
+      final progress=await MayaWatchProgress.last(owner,root);
+      if(!_canAdvance || MayaJaalAccount.cachedUid!=owner)return;
+      final target=progress!=null&&!progress.completed?progress.source:MayaCinemaEpisodes.start(detail.title.uri,detail);
+      if(!MayaCatalogSource.isWatchUri(target))return;
+      final previous=_advanceSession;
+      if(previous!=null && !previous.isClaimed && previous.source!=target)previous.dispose();
+      final session=MayaCinemaSession.prepare(target,audioLanguage:audio);
+      _advanceSession=session;
+      // Only prepare/verify the initial stream. Never start playback or record a view.
+      try { await session.media.timeout(const Duration(seconds:45)); }
+      catch (_) { if(identical(_advanceSession,session) && _canAdvance && !session.isClaimed) {session.dispose();_advanceSession=null;} }
+    }catch(_){}finally{_advanceBusy=false;}
+  }
+  void _applyShelf(MayaCatalogPage page) {
+    if (!mounted || page.items.isEmpty) return;
+    final items=MayaCatalogDisplay.distinct(page.items);
+    setState(() { _items=items; _visibleItems=items; });
+    unawaited(_rankShelf());
+    _scheduleAdvance();
+  }
+  // Preserve the newest eight titles; personalize only the remaining slots.
+  // Watch preferences stay on the device and are scoped to the current account.
+  Future<void> _rankShelf() async {
+    final generation=++_rankingGeneration;
+    final owner=MayaJaalAccount.cachedUid??'guest';
+    final items=List<MayaCatalogTitle>.of(_items);
+    if(items.length<=8 || owner=='guest')return;
+    try {
+      final prefs=await SharedPreferences.getInstance();
+      final raw=jsonDecode(prefs.getString('maya_watch_progress_v1_$owner')??'{}');
+      if(raw is! Map)return;
+      final recent=raw.entries.where((e)=>e.key.toString().startsWith('series:'))
+        .map((e)=>MayaWatchPoint.parse(e.value)).whereType<MayaWatchPoint>()
+        .where((p)=>p.position>=const Duration(seconds:30)).toList()
+        ..sort((a,b)=>b.updated.compareTo(a.updated));
+      final watched=recent.take(20).map((p)=>MayaWatchProgress.family(p.source)).toSet();
+      final kinds=<MayaCatalogKind,int>{};
+      final languages=<String,int>{};
+      for(final item in items.where((t)=>watched.contains(MayaWatchProgress.family(t.uri)))) {
+        kinds.update(item.kind,(n)=>n+1,ifAbsent:()=>1);
+        for(final language in item.languages) { languages.update(language,(n)=>n+1,ifAbsent:()=>1); }
+      }
+      if(kinds.isEmpty)return;
+      int score(MayaCatalogTitle t)=> (kinds[t.kind]??0)*2 + t.languages.fold<int>(0,(n,l)=>n+(languages[l]??0));
+      final remaining=items.skip(8).toList();
+      final ranked=remaining.asMap().entries.toList()..sort((a,b){
+        final order=score(b.value).compareTo(score(a.value));
+        return order!=0?order:a.key.compareTo(b.key);
+      });
+      if(mounted && generation==_rankingGeneration && (MayaJaalAccount.cachedUid??'guest')==owner) {
+        setState(()=>_visibleItems=[...items.take(8),...ranked.map((e)=>e.value)]);
+      }
+    }catch(_){}
+  }
   @override void initState() {
     super.initState();
     _shelfUpdates=MayaCatalogRepository.shared.updates.stream.listen(_applyShelf);
@@ -20,7 +107,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
     _refresh=Timer.periodic(const Duration(seconds:30),(_){if(widget.active&&(ModalRoute.of(context)?.isCurrent??false)&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)_listen(force:true);});
   }
   void _listen({bool force=false}){_feed?.cancel();_feed=MayaCatalogRepository.shared.watchPage(force:force).listen(_applyShelf,onError:(Object _){});}
-  @override void dispose() {_refresh?.cancel();_feed?.cancel();_shelfUpdates?.cancel();super.dispose();}
+  @override void dispose() {_rankingGeneration++;_advanceTimer?.cancel();_refresh?.cancel();_feed?.cancel();_shelfUpdates?.cancel();super.dispose();}
   @override Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     if(_items.isNotEmpty) ...[
       Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
@@ -29,7 +116,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
       ])),
       SizedBox(height:214,child:ListView.separated(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16),
         itemCount:math.min(16,_items.length),separatorBuilder:(_,__)=>const SizedBox(width:12),itemBuilder:(context,index) {
-          final title=_items[(index+(_items.length>widget.startIndex?widget.startIndex:0))%_items.length];
+          final title=_visibleItems[(index+(_visibleItems.length>widget.startIndex?widget.startIndex:0))%_visibleItems.length];
           return SizedBox(width:118,child:InkWell(borderRadius:BorderRadius.circular(13),
             onTap:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaCatalogDetailScreen(source:title.uri,initialTitle:title))),
             child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
