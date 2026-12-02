@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -203,7 +204,9 @@ void main() {
     });
     addTearDown(()=>tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge,null));
     final source=Uri.parse('https://7reels.cc/movie/123/watch');
-    await tester.runAsync(()=>MayaWatchProgress.setAudio('guest',source,'hi'));
+    SharedPreferences.setMockInitialValues({
+      'maya_watch_progress_v1_guest':jsonEncode({'audio:${MayaWatchProgress.family(source)}':'hi'}),
+    });
     final previous=MayaCatalogRepository.renderDocument;
     MayaCatalogRepository.renderDocument=(_) async=>throw const MayaCatalogException('Metadata unavailable');
     addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
