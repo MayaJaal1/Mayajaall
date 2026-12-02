@@ -8200,9 +8200,14 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     } catch (_) {}
   }
 
-  void _shareStreamDirect() {
+  Future<void> _shareStreamDirect() async {
     SoundService.playClick();
     Haptic.light();
+    if (_isCinema) {
+      await _mayaCatalogShareSheet(context, Uri.parse(widget.targetUrl),
+        _videoTitle, allowOriginal: false);
+      return;
+    }
     Share.share('🚀 Watch this stream on MayaJaal:\n${widget.targetUrl}');
   }
 
@@ -14702,6 +14707,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _shareVideoLink() async {
     SoundService.playClick();
     Haptic.light();
+    if (_cinema) {
+      await _mayaCatalogShareSheet(context, Uri.parse(widget.sourcePageUrl),
+        widget.title, allowOriginal: false);
+      return;
+    }
     if (_channelVideo) {
       try {
         final channel = await MayaChannelsApi.request(

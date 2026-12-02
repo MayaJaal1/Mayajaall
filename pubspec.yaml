@@ -1,7 +1,7 @@
 name: mayajaal
 description: Mayajaal App
 publish_to: 'none'
-version: 1.8.4+937
+version: 1.8.5+937
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
