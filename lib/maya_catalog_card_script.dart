@@ -34,7 +34,11 @@ const mayaCatalogCardScript = r'''(()=>{
       }
       return Date.now()-root.started<1800?'':finish(root,false);
     }
-    if(root.returning){if(here!==root.home)return '';root.returning=false;}
+    if(root.returning){
+      if(here!==root.home)return '';
+      if(root.strictHeading && (document.querySelector('h1')?.textContent||'').trim()!==root.heading)return '';
+      root.returning=false;
+    }
     if(root.index>=root.cards.length || Date.now()-root.created>14000){
       const cursor=offset+root.index;
       if(cursor<root.total){if(!root.index)return finish(root,false);root.output.setAttribute('data-maya-next-offset',String(cursor));return finish(root);}
@@ -59,6 +63,6 @@ const mayaCatalogCardScript = r'''(()=>{
   const unique=new Set();
   const all=cards.map(e=>{const img=e.querySelector('img');return {name:img.alt,poster:img.currentSrc||img.src,year:((e.textContent||'').match(/\b(?:19|20)\d{2}\b/)||[''])[0]};}).filter(e=>{const key=e.name+'|'+e.poster;if(unique.has(key))return false;unique.add(key);return true;});
   output.setAttribute('data-maya-total-cards',String(all.length));
-  window.__mayaPublicCards={home:location.href,path:location.pathname,origin:location.origin,created:Date.now(),index:0,waiting:null,returning:false,findingNext:false,done:false,output,total:all.length,cards:all.slice(offset,offset+12)};
+  window.__mayaPublicCards={heading:(document.querySelector('h1')?.textContent||'').trim(),strictHeading:location.hostname==='7reels.cc'&&['/movies','/series','/search'].includes(location.pathname),home:location.href,path:location.pathname,origin:location.origin,created:Date.now(),index:0,waiting:null,returning:false,findingNext:false,done:false,output,total:all.length,cards:all.slice(offset,offset+12)};
   return '';
 })()''';

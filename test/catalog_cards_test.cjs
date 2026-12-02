@@ -3,19 +3,19 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const source=fs.readFileSync('lib/maya_catalog_card_script.dart','utf8').split("r'''")[1].split("'''")[0];
-function fixture({blocked=false,foreign=false,count=1,offset=0,next=false,sameNames=false,stalled=false}={}){
-  let tick=0;
+function fixture({blocked=false,foreign=false,count=1,offset=0,next=false,sameNames=false,stalled=false,returnDelay=0}={}){
+  let tick=0,ready=0;const nextClicks=[];
   const home='https://7reels.cc/movies?sort=recent&page=1';
-  const location={href:home,origin:'https://7reels.cc',pathname:'/movies'};
+  const location={href:home,origin:'https://7reels.cc',hostname:'7reels.cc',pathname:'/movies'};
   const cards=Array.from({length:count},(_,index)=>{
     const img={alt:sameNames?'Same name':count===1?'A public movie':'Movie '+index,src:'https://7reels.cc/poster'+index+'.jpg'};
     return {innerText:'',textContent:'2026',querySelector:()=>img,click(){if(!stalled)location.href=foreign?'https://ads.example/movie/123':'https://7reels.cc/movie/'+(123+index)+'/watch';}};
   });
-  const nextButton={textContent:'Next',disabled:!next,getAttribute:()=>null,click(){location.href='https://7reels.cc/movies?sort=recent&page=9';}};
+  const nextButton={textContent:'Next',disabled:!next,getAttribute:()=>null,click(){nextClicks.push({at:tick,ready});location.href='https://7reels.cc/movies?sort=recent&page=9';}};
   function element(tag){return {tag,children:[],attrs:{},append(child){this.children.push(child);},setAttribute(k,v){this.attrs[k]=v;},get outerHTML(){return '<'+tag+' '+Object.entries(this.attrs).map(([k,v])=>k+'="'+v+'"').join(' ')+'>'+this.children.map(c=>c.outerHTML||c.textContent||'').join('')+'</'+tag+'>';}};}
-  const context={URL,Set,Array,String,Date:{now:()=>tick},location,document:{title:'Movies',body:{innerText:''},querySelector:selector=>selector.startsWith('.cf-')&&blocked?{}:null,querySelectorAll:selector=>selector==='button'?[nextButton]:cards,createElement:element},history:{back(){location.href=home;}}};
+  const context={URL,Set,Array,String,Date:{now:()=>tick},location,document:{title:'Movies',body:{innerText:''},querySelector:selector=>selector==='h1'?{textContent:tick<ready?'Watch view':'Movies'}:selector.startsWith('.cf-')&&blocked?{}:null,querySelectorAll:selector=>selector==='button'?[nextButton]:cards,createElement:element},history:{back(){location.href=home;ready=tick+returnDelay;}}};
   context.window=context;
-  return {context,run(){tick+=250;return vm.runInNewContext(source.replace('const offset = 0;','const offset = '+offset+';'),context);},finish(){let out='';for(let i=0;i<100&&!out;i++)out=this.run();assert.ok(out,'The bounded read must finish.');return context.__mayaPublicCards.output;}};
+  return {context,nextClicks,run(){tick+=250;return vm.runInNewContext(source.replace('const offset = 0;','const offset = '+offset+';'),context);},finish(){let out='';for(let i=0;i<100&&!out;i++)out=this.run();assert.ok(out,'The bounded read must finish.');return context.__mayaPublicCards.output;}};
 }
 test('card ingestion uses actual clicked route, year and poster',()=>{
   const f=fixture();const output=f.finish(),rows=output.children;
@@ -47,4 +47,9 @@ test('a card that does not navigate is retryable rather than silently skipped',(
 test('a source without more cards or an enabled Next button terminates',()=>{
   const output=fixture({count:13,offset:12}).finish();assert.equal(output.attrs['data-maya-complete'],'1');
   assert.equal(output.attrs['data-maya-next-offset'],undefined);assert.equal(output.children.some(a=>a.rel==='next'),false);
+});
+
+test('the last card waits for the catalog heading before clicking source Next',()=>{
+  const f=fixture({count:13,offset:12,next:true,returnDelay:1250});const output=f.finish();
+  assert.equal(output.attrs['data-maya-complete'],'1');assert.equal(f.nextClicks.length,1);assert.ok(f.nextClicks[0].at>=f.nextClicks[0].ready);
 });
