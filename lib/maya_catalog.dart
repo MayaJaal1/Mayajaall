@@ -524,6 +524,8 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
     ('Muse Asia', 'UCGbshtvS9t-8CW11W7TooQg', true),
     ('Ani-One India', 'UC67pLBZ_z4Gd46t6mW7uHjA', true),
     ('Ani-One Asia', 'UC0wNSTMWIL3qaorLx0jie6A', true),
+    ('Pokémon Asia Official Hindi', 'UCm1hOHNgH6x8MF22676CmZA', true),
+    ('Anime Times India', 'UC5v1csFqhgKux_uYFPz8vsA', true),
     ('Korean Film Archive', 'UCvH6u_Qzn5RQdz9W198umDw', false),
     ('Mosfilm', 'UCm5U4zqpahzyNXBv5ZT51Jw', false),
     ('Rajshri', 'UCEKWXRsfUHkan-D_ljU8Asw', false),
@@ -581,7 +583,7 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
             // Reject obvious partial films, sketches and scene compilations.
             if (RegExp(r'\b(scenes?|compilation|sketch|in\s+parts?|movie\s+parts?|best\s+moments|reaction|bloopers?|deleted\s+scene)\b',caseSensitive:false).hasMatch(title)) continue;
             final relevant = channel.$3
-              ? RegExp(r'\b(full\s+episodes?|episode\s*\d+|ep\.?\s*\d+|s\d{1,2}\s*e\d{1,3}|e\d{2,3}|complete\s+(?:binge|season|series)|all\s+episodes)\b', caseSensitive:false).hasMatch(title)
+              ? RegExp(r'\b(full\s+episodes?|episode\s*\d+|ep\.?\s*\d+|s\d{1,2}\s*e\d{1,3}|e\d{2,3}|complete\s+(?:binge|season|series)|all\s+episodes)\b|एपिसोड\s*[0-9०-९]+', caseSensitive:false).hasMatch(title)
               : RegExp(r'\b(full\s+(?:(?:hindi|english|korean|russian|tamil|telugu|malayalam|bengali|marathi|dubbed)\s+){0,2}(?:movie|film)|(?:movie|film)\s+(?:dubbed\s+in\s+)?(?:hindi\s+)?(?:\d{4}\s+)?full|hindi\s+dubbed\s+full\s+movie)\b|полный\s+фильм|장편\s*영화|पूरी\s+फिल्म|फुल\s+मूवी', caseSensitive:false).hasMatch(title);
             if (relevant) found.add((title, channel.$1 + ' · YouTube', id, date));
           }
