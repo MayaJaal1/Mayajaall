@@ -2351,119 +2351,62 @@ class MayaJaalAccount {
   static Future<void> deleteAccount() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
-      throw FirebaseAuthException(
-        code: 'no-user',
-        message: 'No user logged in.',
-      );
+      throw FirebaseAuthException(code: 'no-user', message: 'Sign in first.');
     }
-
     final uid = user.uid;
-    final deviceId = await DeviceIdHelper.get();
-
-    try {
-      // Remove owned channel content and memberships while the sign-in is valid.
-      try {
-        await MayaChannelsApi.request('/account/data', method: 'DELETE');
-      } on HttpException catch (error) {
-        if (error.message != 'Not Found' &&
-            !error.message.startsWith('Install the updated channels service'))
-          rethrow;
+    final tokenInfo = await user.getIdTokenResult();
+    final authTime = tokenInfo.authTime;
+    if (authTime == null ||
+        DateTime.now().difference(authTime).inSeconds >= 240) {
+      final google = GoogleSignIn(serverClientId: webClientId);
+      final account = await google.signIn();
+      if (account == null) {
+        throw FirebaseAuthException(code: 'verification-cancelled', message: 'Google verification was cancelled.');
       }
-      // Remove this account's comments and reactions before deleting its sign-in.
-      try {
-        await MayaCommunityApi.request('/account', method: 'DELETE');
-      } on HttpException catch (error) {
-        if (!error.message.contains('not installed')) rethrow;
+      if (account.email.trim().toLowerCase() != (user.email ?? '').trim().toLowerCase()) {
+        throw FirebaseAuthException(code: 'user-mismatch', message: 'Choose the same Gmail account.');
       }
-      // 1. Wipe user profile node
-      await _rtdb.child('users/$uid').remove();
-
-      // 2. Wipe device binding
-      try {
-        await _rtdb.child('deviceBindings/$deviceId').remove();
-      } catch (_) {}
-
-      // 3. Wipe all video links owned by this user
-      try {
-        final linksSnap =
-            await _rtdb
-                .child('links')
-                .orderByChild('ownerUid')
-                .equalTo(uid)
-                .once();
-        if (linksSnap.snapshot.value != null &&
-            linksSnap.snapshot.value is Map) {
-          final links = linksSnap.snapshot.value as Map;
-          for (final key in links.keys) {
-            await _rtdb.child('links/$key').remove();
-          }
-        }
-      } catch (_) {}
-
-      // 4. Wipe subscriptions (both directions)
-      try {
-        final subsSnap = await _rtdb.child('subscriptions/$uid').once();
-        if (subsSnap.snapshot.value != null && subsSnap.snapshot.value is Map) {
-          final subs = subsSnap.snapshot.value as Map;
-          for (final subscriberUid in subs.keys) {
-            await _rtdb.child('subscriptions/$uid/$subscriberUid').remove();
-          }
-        }
-        await _rtdb.child('userSubs/$uid').remove();
-      } catch (_) {}
-
-      // 5. Wipe likes/unlikes/shares on other people's videos
-      try {
-        final linksSnap = await _rtdb.child('links').once();
-        if (linksSnap.snapshot.value != null &&
-            linksSnap.snapshot.value is Map) {
-          final allLinks = Map<String, dynamic>.from(
-            linksSnap.snapshot.value as Map,
-          );
-          for (final vid in allLinks.keys) {
-            await _rtdb.child('links/$vid/likes/$uid').remove();
-            await _rtdb.child('links/$vid/unlikes/$uid').remove();
-          }
-        }
-      } catch (_) {}
-
-      // 6. Wipe local preferences
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.remove('saved_videos_v1_$uid');
-        await prefs.remove('watch_history_v2_$uid');
-        await prefs.remove('mj_login_attempts');
-        await prefs.remove('mj_device_id');
-        await prefs.remove('liked_${uid}_');
-
-        final keys = prefs.getKeys().toList();
-        for (final k in keys) {
-          if (k.contains(uid)) {
-            await prefs.remove(k);
-          }
-        }
-      } catch (_) {}
-
-      // 7. Delete Firebase Auth account
-      try {
-        await user.delete();
-      } on FirebaseAuthException catch (e) {
-        if (e.code == 'requires-recent-login') {
-          await signOut();
-          throw FirebaseAuthException(
-            code: 'requires-recent-login',
-            message: 'For security reasons, please re-login and try again.',
-          );
-        }
-        rethrow;
-      }
-
-      await signOut();
-    } catch (e) {
-      debugPrint('deleteAccount error: $e');
-      await signOut();
-      rethrow;
+      final credentials = await account.authentication;
+      await user.reauthenticateWithCredential(GoogleAuthProvider.credential(
+        idToken: credentials.idToken, accessToken: credentials.accessToken,
+      ));
     }
+    if (FirebaseAuth.instance.currentUser?.uid != uid) {
+      throw FirebaseAuthException(code: 'user-mismatch', message: 'Account changed. Try again.');
+    }
+    final token = await user.getIdToken(true);
+    if (token == null || token.isEmpty) {
+      throw FirebaseAuthException(code: 'login_required', message: 'Sign in again.');
+    }
+    // The server owns link expiry, shared storage and wallet closure. Never
+    // remove database records or device identity from the client before approval.
+    final response = await http.post(
+      Uri.parse('$kBackendBaseUrl/api/request-account-deletion'),
+      headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+      body: jsonEncode({'confirmation': 'DELETE'}),
+    ).timeout(const Duration(seconds: 110));
+    dynamic data;
+    try { data = jsonDecode(response.body); } catch (_) {}
+    if (response.statusCode != 200 || data is! Map || data['status'] != 'deleted') {
+      final code = data is Map ? data['error']?.toString() ?? 'deletion_not_confirmed' : 'deletion_not_confirmed';
+      const messages = {
+        'unsettled_wallet': 'Settle unpaid wallet funds or pending withdrawals first.',
+        'upload_in_progress': 'Finish your active upload and try again.',
+        'support_review_required': 'Contact support to review account closure.',
+        'recent_google_login_required': 'Google verification expired. Sign in again.',
+        'login_required': 'Sign in again.',
+        'deletion_in_progress': 'Account deletion is already running.',
+      };
+      throw FirebaseAuthException(code: code, message: messages[code] ?? 'Deletion could not be confirmed. Contact support before retrying.');
+    }
+    // Preserve the stable device ID and anti-abuse state across registrations.
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in prefs.getKeys().toList()) {
+        if (key.contains(uid)) await prefs.remove(key);
+      }
+    } catch (_) {}
+    await signOut();
   }
 
   static Future<Map<String, dynamic>?> getProfile(String uid) async {
@@ -7095,16 +7038,6 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
     );
   }
 
-  Future<void> _showDeleteAccountDialog(BuildContext context) async {
-    final deleted = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const MayaDeleteAccountDialog(),
-    );
-    if (deleted != true) return;
-    navigatorKey.currentState?.popUntil((route) => route.isFirst);
-  }
-
   Widget _staggered({required int index, required Widget child}) {
     final start = (index * 0.04).clamp(0.0, 0.5);
     return AnimatedBuilder(
@@ -7647,57 +7580,6 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                           onTap: () {
                             Navigator.pop(context);
                             _logout(context);
-                          },
-                        ),
-                      ),
-                    ),
-                  ),
-                  _staggered(
-                    index: 21,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: AppThemes.kRed.withOpacity(0.1),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: AppThemes.kFireOrange.withOpacity(0.8),
-                            width: 1.5,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppThemes.kRed.withOpacity(0.2),
-                              blurRadius: 10,
-                              spreadRadius: 1,
-                            ),
-                          ],
-                        ),
-                        child: ListTile(
-                          leading: const Icon(
-                            Icons.local_fire_department,
-                            color: AppThemes.kFireOrange,
-                            size: 22,
-                          ),
-                          title: const Text(
-                            'Delete My Account',
-                            style: TextStyle(
-                              color: AppThemes.kRed,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 13,
-                            ),
-                          ),
-                          subtitle: const Text(
-                            'Permanently erase all data & start fresh',
-                            style: TextStyle(
-                              color: Colors.white54,
-                              fontSize: 9.5,
-                            ),
-                          ),
-                          onTap: () {
-                            _showDeleteAccountDialog(context);
                           },
                         ),
                       ),
@@ -12585,6 +12467,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              color: AppThemes.kRed.withOpacity(0.08),
+              border: Border.all(color: AppThemes.kRed.withOpacity(0.55)),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 14, 16, 0),
+                  child: Text('Account Management', style: TextStyle(color: AppThemes.kRed, fontWeight: FontWeight.bold)),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.delete_forever_outlined, color: AppThemes.kRed),
+                  title: const Text('Delete Account', style: TextStyle(color: AppThemes.kRed, fontWeight: FontWeight.bold)),
+                  subtitle: const Text('Permanently close your account', style: TextStyle(color: Colors.white54, fontSize: 11)),
+                  trailing: const Icon(Icons.chevron_right, color: AppThemes.kRed),
+                  onTap: () async {
+                    final deleted = await showDialog<bool>(
+                      context: context, barrierDismissible: false,
+                      builder: (_) => const MayaDeleteAccountDialog(),
+                    );
+                    if (deleted == true) navigatorKey.currentState?.popUntil((route) => route.isFirst);
+                  },
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 24),
@@ -18379,12 +18292,10 @@ class _MayaDeleteAccountDialogState extends State<MayaDeleteAccountDialog> {
       if (mounted) Navigator.of(context).pop(true);
     } on FirebaseAuthException catch (error) {
       _showError(
-        error.code == 'requires-recent-login'
-            ? 'Sign in again, then retry account deletion.'
-            : 'Could not delete your account. Please try again.',
+        error.message ?? 'Could not confirm account deletion.',
       );
     } catch (_) {
-      _showError('Could not delete your account. Please try again.');
+      _showError('Deletion could not be confirmed. Contact support before retrying.');
     }
   }
 
@@ -18409,7 +18320,7 @@ class _MayaDeleteAccountDialogState extends State<MayaDeleteAccountDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'This permanently deletes your MayaJaal account and its associated data. You cannot undo this.',
+                'Your profile and API key will be removed, your own links will expire, and estimated earnings will reset. Financial records may be retained. Settle unpaid funds and finish active uploads first. This cannot be undone.',
               ),
               const SizedBox(height: 12),
               CheckboxListTile(
