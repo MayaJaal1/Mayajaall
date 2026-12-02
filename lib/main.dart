@@ -4417,6 +4417,8 @@ class _MyAppState extends State<MyApp> {
   }
 
   String _buildUrlFromLink(Uri uri) {
+    final referralId = _mayaCatalogShareId(uri);
+    if (referralId != null) return '$kBackendBaseUrl/cinema-share/$referralId';
     if (MayaCatalogSource.isWatchUri(uri)) return uri.toString();
     final channelId = _mayaChannelId(uri);
     if (channelId != null) return '$kBackendBaseUrl/channel/$channelId';
@@ -5571,7 +5573,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             break;
           }
           if (uri != null &&
-              (_isMayaVideoLink(uri) || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri))) {
+              (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri))) {
             _openedShare=true;
             Navigator.of(context).push<void>(
               MaterialPageRoute(
@@ -8917,8 +8919,78 @@ String? _mayaChannelId(Uri uri) {
       : null;
 }
 
+String? _mayaCatalogShareId(Uri? uri) {
+  if (uri == null || uri.userInfo.isNotEmpty || uri.hasFragment) return null;
+  if (uri.scheme == 'https' && uri.port == 443 &&
+      const {'www.mayajaal.online','mayajaal.online'}.contains(uri.host) &&
+      !uri.hasQuery && RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(uri.path)) {
+    return uri.pathSegments.last;
+  }
+  if (uri.scheme == 'mayajaall' && uri.host == 'open' &&
+      (uri.path.isEmpty || uri.path == '/') &&
+      uri.queryParametersAll.length == 1 &&
+      uri.queryParametersAll['catalogReferral']?.length == 1) {
+    final id = uri.queryParameters['catalogReferral'] ?? '';
+    if (RegExp(r'^[a-f0-9]{36}$').hasMatch(id)) return id;
+  }
+  return null;
+}
+
+class _MayaCatalogReferralEntry extends StatefulWidget {
+  const _MayaCatalogReferralEntry({required this.id});
+  final String id;
+  @override
+  State<_MayaCatalogReferralEntry> createState() => _MayaCatalogReferralEntryState();
+}
+
+class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
+  late Future<Uri> _target = _resolve();
+  Future<Uri> _resolve() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw const HttpException('Sign in required.');
+    final token = await user.getIdToken();
+    if (token == null || token.isEmpty) throw const HttpException('Sign in required.');
+    final response = await http.get(Uri.parse('$kBackendBaseUrl/api/catalog-share/' + widget.id),
+      headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'})
+      .timeout(const Duration(seconds: 20));
+    if (FirebaseAuth.instance.currentUser?.uid != user.uid ||
+        response.statusCode != 200) throw const HttpException('Referral unavailable.');
+    final data = jsonDecode(response.body);
+    if (data is! Map || data['success'] != true) throw const HttpException('Referral unavailable.');
+    final raw = data['playbackUrl'];
+    final uri = raw is String ? Uri.tryParse(raw) : null;
+    if (uri == null) throw const HttpException('Referral unavailable.');
+    if (data['earningsEnabled'] == true) {
+      if (!_mayaCatalogReferralLink(uri, hostedOnly: true) ||
+          uri.host != 'www.mayajaal.online' ||
+          uri.queryParameters['ref'] != widget.id) throw const HttpException('Invalid referral.');
+      return uri;
+    }
+    if (!MayaCatalogSource.isWatchUri(uri)) throw const HttpException('This source cannot be played in the app.');
+    return uri;
+  }
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uri>(
+    future: _target,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState == ConnectionState.done && snapshot.hasData) return _mayaLinkScreen(snapshot.data!.toString());
+      return Scaffold(
+        appBar: AppBar(title: const Text('MayaJaal')),
+        body: Center(child: snapshot.hasError
+          ? Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text('Shared video unavailable.'),
+              TextButton(onPressed: () => setState(() => _target = _resolve()), child: const Text('Retry')),
+            ])
+          : const CircularProgressIndicator()),
+      );
+    },
+  );
+}
+
 Widget _mayaLinkScreen(String target) {
   final uri = Uri.tryParse(target);
+  final referralId = _mayaCatalogShareId(uri);
+  if (referralId != null) return _MayaCatalogReferralEntry(id: referralId);
   if (MayaCatalogSource.isWatchUri(uri)) {
     return MayaCatalogDetailScreen(source: uri!);
   }
@@ -12838,6 +12910,7 @@ Duration _mayaSourceDuration(dynamic seconds, [String label = '']) {
 
 Widget _mayaPlaybackEntry(String source) {
   final local = Uri.tryParse(source);
+  if (_mayaCatalogShareId(local) != null) return _mayaLinkScreen(source);
   if (MayaCatalogSource.isWatchUri(local)) {
     return MayaCatalogDetailScreen(source: local!);
   }
