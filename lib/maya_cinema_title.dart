@@ -73,12 +73,13 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
         }
       }
     }
-    if(mounted)setState((){_audio=audio;_continue=last;_progress=progress;});
+    if(mounted)setState((){if(audio.isNotEmpty)_audio=audio;_continue=last;_progress=progress;});
   }
   Future<void> _chooseAudio(String audio) async {
     setState(()=>_audio=audio);
     if (!_loading && !_opening && _detail != null) _prepareEarly(_playTarget());
     await MayaWatchProgress.setAudio(_owner,_root,audio);
+    if(_root!=widget.source)await MayaWatchProgress.setAudio(_owner,widget.source,audio);
     final prefs=await SharedPreferences.getInstance();
     if(audio.isEmpty){await prefs.remove('maya_preferred_audio');}else{await prefs.setString('maya_preferred_audio',audio);}
   }

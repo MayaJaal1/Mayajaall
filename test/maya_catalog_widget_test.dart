@@ -5,6 +5,7 @@ import 'package:http/testing.dart';
 import 'package:mayajaal/main.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mayajaal/maya_watch_progress.dart';
 import 'maya_catalog_test.dart' show cinemaListing, cinemaCard, cinemaResponse, cinemaSeries;
 
 Future<void> waitForCatalog(WidgetTester tester, Finder finder) async {
@@ -190,6 +191,36 @@ void main() {
     expect(opens,greaterThan(0));
     expect(find.byKey(const ValueKey('cinema_title_play')),findsOneWidget);
     expect(find.byType(StreamPreviewScreen),findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('saved Hindi audio survives an exact-identity metadata fallback', (tester) async {
+    String? preparedSource;
+    const bridge=MethodChannel('mayajaal/cinema');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge,(call) async {
+      if(call.method=='open'){preparedSource=(call.arguments as Map)['source'] as String?;throw PlatformException(code:'SOURCE_UNAVAILABLE');}
+      return null;
+    });
+    addTearDown(()=>tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge,null));
+    final source=Uri.parse('https://7reels.cc/movie/123/watch');
+    await MayaWatchProgress.setAudio('guest',source,'hi');
+    final previous=MayaCatalogRepository.renderDocument;
+    MayaCatalogRepository.renderDocument=(_) async=>throw const MayaCatalogException('Metadata unavailable');
+    addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((r) async=>cinemaResponse(
+      r.url.path=='/catalog'?cinemaListing([cinemaCard('sample','Sample',year:'2026')]):
+      '<h1 class="cinejoy-detail-title">Sample</h1><span class="cinejoy-meta-pill">2026</span>'
+      '<span class="cinejoy-badge-audio">Hindi &amp; English</span><div id="playerServerGrid">'
+      '<button class="server-chip" data-url="https://rozgarlelo.modiplay.xyz/player?id=123" data-server-index="0"><span class="server-name">Cineverse</span></button></div>',200)));
+    await tester.pumpWidget(app(MayaCatalogDetailScreen(source:source,repository:repo,
+      initialTitle:MayaCatalogTitle(uri:source,title:'Sample',year:'2026'))));
+    await waitForCatalog(tester,find.byKey(const ValueKey('cinema_title_audio')));
+    for(var i=0;i<60&&preparedSource==null;i++){
+      await tester.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:5)));
+      await tester.pump(const Duration(milliseconds:50));
+    }
+    expect(preparedSource,'https://m1.multimovies.courses/movie/sample');
+    expect(tester.widget<DropdownButton<String>>(find.byKey(const ValueKey('cinema_title_audio'))).value,'hi');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
