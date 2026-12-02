@@ -203,7 +203,7 @@ void main() {
     });
     addTearDown(()=>tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge,null));
     final source=Uri.parse('https://7reels.cc/movie/123/watch');
-    await MayaWatchProgress.setAudio('guest',source,'hi');
+    await tester.runAsync(()=>MayaWatchProgress.setAudio('guest',source,'hi'));
     final previous=MayaCatalogRepository.renderDocument;
     MayaCatalogRepository.renderDocument=(_) async=>throw const MayaCatalogException('Metadata unavailable');
     addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
