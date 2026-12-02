@@ -688,14 +688,25 @@ Future<void> _mayaOpenOfficialCatalog(BuildContext context, Uri uri) async {
 }
 
 
+bool _mayaCatalogReferralLink(Uri? uri, {bool hostedOnly = false}) {
+  if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty ||
+      uri.port != 443 || uri.hasFragment ||
+      !const {'www.mayajaal.online', 'mayajaal.online'}.contains(uri.host)) return false;
+  final hosted = RegExp(r'^/v/[a-f0-9]{8}$').hasMatch(uri.path) &&
+      uri.queryParametersAll.length == 2 &&
+      uri.queryParametersAll['t']?.length == 1 &&
+      uri.queryParametersAll['ref']?.length == 1 &&
+      RegExp(r'^\d{9,12}\.[a-f0-9]{6,64}$', caseSensitive: false).hasMatch(uri.queryParameters['t'] ?? '') &&
+      RegExp(r'^[a-f0-9]{36}$').hasMatch(uri.queryParameters['ref'] ?? '');
+  return hosted || (!hostedOnly && !uri.hasQuery &&
+      RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(uri.path));
+}
+
 Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
   final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
   if (!context.mounted) return;
   final uri = Uri.tryParse(clipboard?.text?.trim() ?? '');
-  if (uri == null || uri.scheme != 'https' ||
-      !const {'www.mayajaal.online', 'mayajaal.online'}.contains(uri.host) ||
-      uri.hasQuery || uri.hasFragment ||
-      !RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(uri.path)) {
+  if (uri == null || !_mayaCatalogReferralLink(uri)) {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
       content: Text('Copy a MayaJaal catalog referral link first.')));
     return;
@@ -707,7 +718,7 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
   final action = await showModalBottomSheet<String>(
     context: context,
     builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
-      const ListTile(title: Text('Share title'), subtitle: Text('Referral links are unique. Earnings are not enabled yet.')),
+      const ListTile(title: Text('Share title'), subtitle: Text('Eligible hosted titles can earn from verified playback only. Other titles do not earn.')),
       ListTile(leading: const Icon(Icons.copy), title: const Text('Copy MayaJaal referral link'),
         onTap: () => Navigator.pop(sheet, 'copy')),
       ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal referral link'),
@@ -736,14 +747,16 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
       throw Exception('Referral service is not available.');
     }
     final link = Uri.tryParse(data['url'].toString());
-    if (link == null || link.scheme != 'https' || link.host != 'www.mayajaal.online' ||
-        !RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(link.path)) {
+    final eligible = data['earningsEnabled'] == true;
+    if (link == null || link.host != 'www.mayajaal.online' ||
+        !_mayaCatalogReferralLink(link, hostedOnly: eligible) ||
+        (!eligible && _mayaCatalogReferralLink(link, hostedOnly: true))) {
       throw Exception('Invalid referral link');
     }
-    if (!context.mounted) return;
+    if (!context.mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
     if (action == 'copy') {
       await Clipboard.setData(ClipboardData(text:link.toString()));
-      if (context.mounted) messenger.showSnackBar(const SnackBar(content:Text('Referral link copied. Earnings are not enabled.')));
+      if (context.mounted) messenger.showSnackBar(SnackBar(content:Text(eligible ? 'Eligible referral copied. Verified views may earn; payouts require approval.' : 'Referral copied. This title does not earn.')));
     } else {
       await Share.share('$title\n$link');
     }
