@@ -714,7 +714,7 @@ Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
   await _mayaCatalogShareSheet(context, uri, 'MayaJaal Cinema', allowOriginal: false);
 }
 
-Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title, {bool allowOriginal = true}) async {
+Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title, {bool allowOriginal = false}) async {
   final action = await showModalBottomSheet<String>(
     context: context,
     builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -723,15 +723,10 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
         onTap: () => Navigator.pop(sheet, 'copy')),
       ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal referral link'),
         onTap: () => Navigator.pop(sheet, 'share')),
-      if (allowOriginal) ListTile(leading: const Icon(Icons.link), title: const Text('Share original link (no earnings)'),
-        onTap: () => Navigator.pop(sheet, 'original')),
     ])),
   );
   if (action == null || !context.mounted) return;
-  if (action == 'original') {
-    await Share.share('$title\n$source');
-    return;
-  }
+  if (action != 'copy' && action != 'share') return;
   final messenger = ScaffoldMessenger.of(context);
   try {
     final user = FirebaseAuth.instance.currentUser;
@@ -763,7 +758,7 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
   } catch (error) {
     if (context.mounted) messenger.showSnackBar(SnackBar(content: Text(
       error.toString().replaceFirst('Exception: ', '').startsWith('This title')
-        ? 'This title is not approved for referral sharing.'
+        ? 'MayaJaal sharing is unavailable for this title. No link was shared.'
         : 'Could not create a MayaJaal referral link. Check your login and try again.')));
   }
 }
