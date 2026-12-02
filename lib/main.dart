@@ -8337,7 +8337,12 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         if (!mounted) return;
         // Metadata is optional. Transfer the session independently of the
         // displayed quality/runtime and leave stream validation to the player.
-        final session = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'');
+        final existing = _previewCinema;
+        // Keep the exact prepared session during navigation, if still usable.
+        final session = existing != null && existing.isReusableFor(
+          Uri.parse(widget.targetUrl), widget.preferredAudio ?? '')
+            ? existing
+            : MayaCinemaSession.prepare(Uri.parse(widget.targetUrl), audioLanguage: widget.preferredAudio ?? '');
         _previewCinema = session;
         await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
           videoUrl: '', title: _videoTitle, uploader: 'Cinema',
@@ -13238,7 +13243,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     await _saveWatchProgress(force:true);
     await _saveCinemaProgress(force: true);
     try {await _directPlayer?.pause();await _betterPlayerController?.pause();} catch (_) {}
-    if(_nextCinema?.source!=episode.uri) {_nextCinema?.dispose();_nextCinema=MayaCinemaSession.prepare(episode.uri,audioLanguage:_chosenAudio??'');}
+    final warmed = _nextCinema;
+    if (warmed == null || !warmed.isReusableFor(episode.uri, _chosenAudio ?? '')) {
+      warmed?.dispose();
+      _nextCinema = MayaCinemaSession.prepare(episode.uri, audioLanguage: _chosenAudio ?? '');
+    }
     final detail=_cinemaSession?.detail;
     final series=(detail?.title.title ?? widget.title).replaceFirst(RegExp(r' · S\d+.*$'),'');
     final name='$series · S${episode.season} E${episode.number} · ${episode.title}';
@@ -13247,7 +13256,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder:(_)=>NativeVideoPlayerScreen(
       videoUrl:'',title:name,uploader:'Cinema',sourcePageUrl:episode.uri.toString(),videoId:id,
       thumbnailUrl:episode.poster.isEmpty?widget.thumbnailUrl:episode.poster,startFullscreen:_isFullscreen,preferredAudio:_chosenAudio,
-      preparedPlayback: MayaCinemaSession.prepare(episode.uri,audioLanguage:_chosenAudio??''),
+      preparedPlayback: _nextCinema,
     )));
   }
   Future<void> _showEpisodes() async {
