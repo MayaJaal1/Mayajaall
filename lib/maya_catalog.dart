@@ -917,19 +917,14 @@ class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
     }catch(_){if(mounted)setState(()=>_error='Film catalog could not load. Retry to continue.');}
     finally{if(mounted)setState(()=>_busy=false);}
   }
+  bool _openingFilm=false;
   Future<void> _open(_MayaOpenFilm film,{required bool download}) async {
-    try{
-      final media=await MayaCinemaProbe.verify(MayaCinemaMedia(url:film.media));
-      if(!mounted)return;
-      if(download){
-        final user=FirebaseAuth.instance.currentUser;
-        if(user==null||!media.downloadable)throw Exception('Unavailable');
-        unawaited(MayaDownloads.start(user.uid,media.url,film.title,thumbnail:film.poster,verifiedFormat:media.format));
-        await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen()));
-      }else{
-        await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>_MayaOpenFilmPlayer(film:film,media:media)));
-      }
-    }catch(_){if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Video source is currently unavailable.')));}
+    if(_openingFilm)return;
+    _openingFilm=true;
+    try {
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder:(_)=>_MayaOpenFilmPlayer(film:film,downloadOnly:download)));
+    } finally { _openingFilm=false; }
   }
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:const Text('Open-license world cinema'),actions:[IconButton(icon:const Icon(Icons.refresh),onPressed:_busy?null:()=>unawaited(_load(refresh:true)))]),
@@ -954,34 +949,150 @@ class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
     ]),
   );
 }
-class _MayaOpenFilmPlayer extends StatefulWidget{
+class _MayaOpenFilmPlayer extends StatefulWidget {
   final _MayaOpenFilm film;
-  final MayaCinemaMedia media;
-  const _MayaOpenFilmPlayer({required this.film,required this.media});
+  final bool downloadOnly;
+  const _MayaOpenFilmPlayer({required this.film,this.downloadOnly=false});
   @override State<_MayaOpenFilmPlayer> createState()=>_MayaOpenFilmPlayerState();
 }
-class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer>{
-  late final VideoPlayerController _controller;
-  bool _ready=false,_failed=false;
+class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBindingObserver {
+  VideoPlayerController? _controller;
+  MayaCinemaMedia? _verified;
+  http.Client? _probeClient;
+  Timer? _clock;
+  int _generation=0,_remaining=10;
+  bool _ready=false,_failed=false,_downloadStarted=false,_foreground=true,_autoStarted=false;
+  String _status='Checking authorized video source…';
+  Duration _resume=Duration.zero;
+  bool _current(int id)=>mounted&&id==_generation;
   @override void initState(){
     super.initState();
-    _controller=VideoPlayerController.networkUrl(widget.media.url);
-    unawaited(_controller.initialize().then((_) {if(mounted)setState(()=>_ready=true);}).catchError((Object _){if(mounted)setState(()=>_failed=true);}));
+    WidgetsBinding.instance.addObserver(this);
+    _foreground=WidgetsBinding.instance.lifecycleState==null||
+      WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
+    _clock=Timer.periodic(const Duration(seconds:1),(_){
+      if(!mounted||!_foreground||!(ModalRoute.of(context)?.isCurrent??true)||_remaining==0)return;
+      setState(()=>_remaining--);
+      if(_remaining==0)unawaited(_maybePlay());
+    });
+    unawaited(_prepare());
   }
-  @override void dispose(){unawaited(_controller.dispose());super.dispose();}
-  @override Widget build(BuildContext context)=>Scaffold(
-    backgroundColor:Colors.black,appBar:AppBar(title:Text(widget.film.title)),
-    body:SafeArea(child:Column(children:[
-      Expanded(child:Center(child:_failed?const Text('This video cannot play on this device.'):
-        !_ready?const CircularProgressIndicator():AspectRatio(aspectRatio:_controller.value.aspectRatio,child:VideoPlayer(_controller)))),
-      if(_ready)ValueListenableBuilder<VideoPlayerValue>(valueListenable:_controller,builder:(_,value,__)=>
-        Column(children:[VideoProgressIndicator(_controller,allowScrubbing:true),
-          IconButton(icon:Icon(value.isPlaying?Icons.pause:Icons.play_arrow),onPressed:()=>value.isPlaying?_controller.pause():_controller.play())])),
-      Text(widget.film.credit+' · '+widget.film.license,textAlign:TextAlign.center),
-      Wrap(children:[
-        TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.page)),child:const Text('Source & credits')),
-        TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.licenseUrl)),child:const Text('License')),
-      ]),
-    ])),
-  );
+  void _message(int id,String value){if(_current(id))setState(()=>_status=value);}
+  Future<void> _prepare() async {
+    final id=++_generation;
+    _probeClient?.close();
+    final old=_controller;
+    _controller=null;
+    if(old!=null){old.removeListener(_playerChanged);unawaited(old.dispose());}
+    setState((){_ready=false;_failed=false;_autoStarted=false;_verified=null;_status='Checking authorized video source…';});
+    for(var attempt=0;attempt<3&&_current(id);attempt++){
+      final client=http.Client();
+      _probeClient=client;
+      try {
+        _message(id,attempt==0?'Verifying video format and availability…':'Reconnecting to video source ('+(attempt+1).toString()+'/3)…');
+        final verified=await MayaCinemaProbe.verify(MayaCinemaMedia(url:widget.film.media),client:client);
+        if(!_current(id))return;
+        setState(()=>_verified=verified);
+        if(widget.downloadOnly){
+          if(!verified.downloadable||FirebaseAuth.instance.currentUser==null){
+            setState((){_failed=true;_status='Sign in and use a downloadable video format.';});return;
+          }
+          await _download();return;
+        }
+        _message(id,'Preparing video and audio decoder…');
+        final controller=VideoPlayerController.networkUrl(verified.url,httpHeaders:verified.headers);
+        _controller=controller;
+        await controller.initialize().timeout(const Duration(seconds:20));
+        if(!_current(id)||!identical(_controller,controller))return;
+        if(_resume>Duration.zero&&_resume<controller.value.duration)await controller.seekTo(_resume);
+        if(!_current(id)||!identical(_controller,controller))return;
+        controller.addListener(_playerChanged);
+        setState((){_ready=true;_status='Video ready';});
+        await _maybePlay();
+        return;
+      }catch(error){
+        if(!_current(id))return;
+        final failed=_controller;
+        _controller=null;
+        if(failed!=null){failed.removeListener(_playerChanged);unawaited(failed.dispose());}
+        final terminal=error is MayaCinemaSourceException&&
+          RegExp(r'HTTP (400|401|403|404|410)\b|invalid stream|supported video address').hasMatch(error.message);
+        if(terminal||attempt==2)break;
+        _message(id,'Source not ready. Retrying…');
+        await Future<void>.delayed(Duration(seconds:attempt+1));
+      }finally{
+        client.close();
+        if(identical(_probeClient,client))_probeClient=null;
+      }
+    }
+    if(_current(id))setState((){_ready=false;_failed=true;_status='Video could not be prepared. Retry or download if available.';});
+  }
+  Future<void> _maybePlay() async {
+    final controller=_controller;
+    if(!mounted||!_foreground||!_ready||_failed||_remaining>0||_autoStarted||
+      !(ModalRoute.of(context)?.isCurrent??true)||controller==null)return;
+    _autoStarted=true;
+    try{await controller.play();}
+    catch(_){if(mounted&&identical(_controller,controller))setState((){_failed=true;_status='Playback failed. Retry to reconnect.';});}
+  }
+  void _playerChanged(){
+    final value=_controller?.value;
+    if(!mounted||value==null)return;
+    if(value.position>Duration.zero)_resume=value.position;
+    if(value.hasError&&!_failed)setState((){_failed=true;_status='Playback interrupted. Retry to resume.';});
+  }
+  Future<void> _download() async {
+    final media=_verified,user=FirebaseAuth.instance.currentUser;
+    if(!mounted||_downloadStarted||media==null||!media.downloadable||user==null)return;
+    setState(()=>_downloadStarted=true);
+    try{
+      await _controller?.pause();
+      if(!mounted)return;
+      unawaited(MayaDownloads.start(user.uid,media.url,widget.film.title,thumbnail:widget.film.poster,verifiedFormat:media.format));
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen()));
+    }finally{
+      if(mounted)setState((){_downloadStarted=false;if(widget.downloadOnly)_status='Download requested. Open Downloads to check progress.';});
+    }
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    _foreground=state==AppLifecycleState.resumed;
+    if(!_foreground){final c=_controller;if(c!=null)unawaited(c.pause().catchError((Object _){}));}
+    else {unawaited(_maybePlay());}
+  }
+  @override void dispose(){
+    _generation++;_clock?.cancel();_probeClient?.close();
+    WidgetsBinding.instance.removeObserver(this);
+    final c=_controller;
+    c?.removeListener(_playerChanged);
+    if(c!=null)unawaited(c.dispose());
+    super.dispose();
+  }
+  @override Widget build(BuildContext context){
+    final c=_controller,playable=_ready&&!_failed&&_remaining==0;
+    return Scaffold(
+      backgroundColor:Colors.black,appBar:AppBar(title:Text(widget.film.title)),
+      body:SafeArea(child:Column(children:[
+        Expanded(child:Center(child:playable&&c!=null?
+          AspectRatio(aspectRatio:c.value.aspectRatio,child:VideoPlayer(c)):
+          Padding(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
+            if(!_failed&&!_downloadStarted&&!widget.downloadOnly)const CircularProgressIndicator(),
+            const SizedBox(height:20),
+            Text(_failed?'Video unavailable':widget.downloadOnly?'Preparing download':_remaining>0?'Preparing video · $_remaining s':'Still checking video source…',style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold),textAlign:TextAlign.center),
+            const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
+            if(_failed)TextButton.icon(onPressed:()=>unawaited(_prepare()),icon:const Icon(Icons.refresh),label:const Text('Retry')),
+            if(!_failed)TextButton(onPressed:()=>Navigator.of(context).pop(),child:const Text('Cancel')),
+          ])))),
+        if(playable&&c!=null)ValueListenableBuilder<VideoPlayerValue>(valueListenable:c,builder:(_,value,__)=>
+          Column(children:[if(value.isBuffering)const LinearProgressIndicator(),VideoProgressIndicator(c,allowScrubbing:true),
+            IconButton(icon:Icon(value.isPlaying?Icons.pause:Icons.play_arrow),onPressed:()=>value.isPlaying?c.pause():c.play())])),
+        if(_verified?.downloadable==true&&FirebaseAuth.instance.currentUser!=null)
+          TextButton.icon(onPressed:_downloadStarted?null:()=>unawaited(_download()),icon:const Icon(Icons.download),label:const Text('Download')),
+        Text(widget.film.credit+' · '+widget.film.license,textAlign:TextAlign.center),
+        Wrap(children:[
+          TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.page)),child:const Text('Source & credits')),
+          TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.licenseUrl)),child:const Text('License')),
+        ]),
+      ])),
+    );
+  }
 }
