@@ -1,5 +1,5 @@
 {
-  "version": "1.8.3+201",
+  "version": "1.8.3",
   "commit": "db4d0015c1980b92af0958084ed76705e48f7906",
   "buildRun": "https://github.com/MayaJaal1/Mayajaall/actions/runs/46884329534",
   "checks": {
@@ -127,5 +127,7 @@
     "Complete MP4 fixture download passed; full external movie downloads were not verified.",
     "Strict metadata fallback and language retention passed fixture/widget tests, not live playback for every failed provider.",
     "Backend referral changes were merged to main but VPS deployment and production eligibility are unverified."
-  ]
+  ],
+  "versionCode": 936,
+  "pubspecVersion": "1.8.3+201"
 }
