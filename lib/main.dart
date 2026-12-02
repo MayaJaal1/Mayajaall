@@ -1326,6 +1326,10 @@ class LegalPolicyDialog {
         'We do not knowingly collect information from children below the applicable age of digital consent. A parent or guardian can request account deletion. We remove child sexual abuse material and cooperate with authorities as required.',
       ),
       (
+        'Creator wallet and verification',
+        'Payment destination details and transaction records are processed to review and fulfil payout requests. Device and account identifiers help enforce qualified-view limits. Notification delivery depends on your settings and linked channels.',
+      ),
+      (
         '10. Changes and contact',
         'We may publish updates to this policy. Continued use after a published revision is subject to the updated policy. Contact the compliance desk for privacy questions.',
       ),
@@ -1380,6 +1384,10 @@ class LegalPolicyDialog {
         'To the extent permitted by law, MayaJaal and its operators are not liable for indirect, incidental, consequential, special or punitive losses arising from interruptions or third-party service failures.',
       ),
       (
+        'Creator earnings and wallet',
+        'A qualifying view requires the official MayaJaal app, verified Google sign-in, a registered matching device, an active shared video link and at least 10 seconds of playback. The same viewer or device cannot count again for the same video within a rolling 24 hours. Self views, clicks, downloads, logins or shares alone do not qualify. Invalid or manipulated traffic is not eligible. Current estimated rates in USD: 1,000 eligible views = 1.50; 2,000 = 4.00; 4,000 = 8.00; 6,000 = 12.00; 8,000 = 16.00; 10,000 = 20.00; 20,000 = 40.00; 50,000 = 100.00; 100,000 = 200.00. Below 2,000 eligible views, the rate is USD 1.50 per 1,000; from 2,000 onward it is USD 2.00 per 1,000, applied to the whole eligible count. Estimated earnings are not a withdrawable balance. Only verified and approved wallet funds qualify for payout. Minimum withdrawal is USD 5 via UPI or bank transfer, subject to verification and processing. Pending requests reserve their amount; completed payouts reduce available funds, not lifetime approved earnings or historical view counts. Payment timing is not guaranteed.',
+      ),
+      (
         '12. Governing law and changes',
         'These terms are governed by the laws of India. MayaJaal may publish revised terms. Contact the compliance desk with questions.',
       ),
@@ -1421,7 +1429,7 @@ class LegalPolicyDialog {
       ),
       (
         '1. Qualified views',
-        'A qualified view requires a genuine signed-in viewer to start playback and watch continuously for at least 10 seconds. Automated loops, refreshes and scripts do not count.',
+        'A qualifying view requires the official MayaJaal app, verified Google sign-in, a registered matching device, an active shared video link and at least 10 seconds of playback. The same viewer or device cannot count again for the same video within a rolling 24 hours. Self views, clicks, downloads, logins or shares alone do not qualify. Invalid or manipulated traffic is not eligible.',
       ),
       (
         '2. Fraud and artificial traffic',
@@ -1438,6 +1446,14 @@ class LegalPolicyDialog {
       (
         '5. Creator ranks',
         'Cyber Rank reflects cumulative verified views. A rank does not guarantee payment.',
+      ),
+      (
+        'Estimated earnings rates (USD)',
+        'Current estimated rates in USD: 1,000 eligible views = 1.50; 2,000 = 4.00; 4,000 = 8.00; 6,000 = 12.00; 8,000 = 16.00; 10,000 = 20.00; 20,000 = 40.00; 50,000 = 100.00; 100,000 = 200.00. Below 2,000 eligible views, the rate is USD 1.50 per 1,000; from 2,000 onward it is USD 2.00 per 1,000, applied to the whole eligible count. Legacy app-login counters require attribution verification and do not guarantee separate payment.',
+      ),
+      (
+        'Verified wallet and withdrawals',
+        'Estimated earnings are not a withdrawable balance. Only verified and approved wallet funds qualify for payout. Minimum withdrawal is USD 5 via UPI or bank transfer, subject to verification and processing. Pending requests reserve their amount; completed payouts reduce available funds, not lifetime approved earnings or historical view counts. Payment timing is not guaranteed.',
       ),
       (
         '6. Independent participation',
@@ -1464,6 +1480,10 @@ class LegalPolicyDialog {
       (
         'Your account and policies',
         'You can revisit watch history and saved videos in the app. Open the menu for Privacy Policy, Terms & Conditions, DMCA & Copyright Policy, Creator Program Terms or Help & Support. Use Delete My Account to request permanent account removal.',
+      ),
+      (
+        'Creator earnings and payment support',
+        'See Creator Program Terms for current rates. Use your verified wallet on the official dashboard to check available funds and request withdrawals of at least USD 5. Never share your UPI PIN, OTP, password or API key with support.',
       ),
       (
         'Get help',
