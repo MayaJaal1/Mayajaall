@@ -159,7 +159,9 @@ void main() {
     final repo = MayaCatalogRepository(persist: false, client: MockClient((_) async => cinemaResponse(cinemaSeries, 200)));
     await tester.pumpWidget(app(MayaCatalogDetailScreen(source: uri, repository: repo)));
     final episodeShare = find.byTooltip('Copy or share episode link');
-    await waitForCatalog(tester, episodeShare);
+    await waitForCatalog(tester, find.byKey(const ValueKey('cinema_title_audio')));
+    await tester.scrollUntilVisible(episodeShare, 300,
+      scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(episodeShare);
     await tester.pumpAndSettle();
     await tester.tap(episodeShare);
