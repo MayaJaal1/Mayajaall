@@ -326,6 +326,8 @@ jobs:
                     android:hardwareAccelerated="true"
                     android:windowSoftInputMode="adjustResize">
 
+                    <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+
                     <meta-data
                         android:name="io.flutter.embedding.android.NormalTheme"
                         android:resource="@style/NormalTheme"/>
@@ -354,6 +356,8 @@ jobs:
                         <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/api/v/"/>
                         <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/s/"/>
                         <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/channel/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/cinema-share/"/>
+                        <data android:scheme="https" android:host="mayajaal.online" android:pathPrefix="/cinema-share/"/>
                         <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/tb/"/>
                         <data android:scheme="https" android:host="mayajaal.online" android:pathPrefix="/channel/"/>
                         <data android:scheme="https" android:host="m.mayajaal.online"/>
