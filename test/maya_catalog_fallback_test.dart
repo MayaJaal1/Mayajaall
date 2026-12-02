@@ -18,6 +18,28 @@ void main(){
     expect(detail?.title.uri.toString(),'https://m1.multimovies.courses/movie/sample');
     expect(detail?.externalId,'123');expect(detail?.servers,isNotEmpty);
   });
+  test('a failed detail page can resolve the actual clicked record by its public ID',() async {
+    final broken=Uri.parse('https://7reels.cc/movie/123/watch');
+    final repo=repository();
+    final previous=MayaCatalogRepository.renderDocument;
+    MayaCatalogRepository.renderDocument=(_) async=>throw const MayaCatalogException('Metadata unavailable');
+    addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
+    final result=await repo.libraryDetail(broken,knownTitle:MayaCatalogTitle(uri:broken,title:'Sample',year:'2026'),audioLanguage:'hi');
+    expect(result.title.uri.path,'/movie/sample');expect(result.externalId,'123');
+  });
+  test('failed metadata cannot turn a wrong identity or audio edition into playback',() async {
+    final broken=Uri.parse('https://7reels.cc/movie/123/watch');
+    final previous=MayaCatalogRepository.renderDocument;
+    MayaCatalogRepository.renderDocument=(_) async=>throw const MayaCatalogException('Metadata unavailable');
+    addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
+    final hint=MayaCatalogTitle(uri:broken,title:'Sample',year:'2026');
+    for(final repo in [repository(id:'999'),repository(audio:'English')]) {
+      await expectLater(repo.libraryDetail(broken,knownTitle:hint,audioLanguage:'hi'),throwsA(isA<MayaCatalogException>()));
+    }
+    await expectLater(repository().libraryDetail(broken,
+      knownTitle:MayaCatalogTitle(uri:Uri.parse('https://7reels.cc/movie/999/watch'),title:'Sample',year:'2026')),
+      throwsA(isA<MayaCatalogException>()));
+  });
   test('matching names and years never override a conflicting public movie ID',() async {
     expect(await repository(id:'999').matchingDetail(original(),source:source),isNull);
   });

@@ -94,7 +94,10 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     setState(() { _loading = true; _error = ''; });
     try {
       final uri = changingSeason?MayaCatalogSource.seasonUri(_root,_season):widget.source;
-      final detail = await _repo.libraryDetail(uri, force: force);
+      await _readProgress();
+      if(!mounted||generation!=_generation)return;
+      final detail = await _repo.libraryDetail(uri, force: force,
+        knownTitle:changingSeason?null:widget.initialTitle,audioLanguage:_audio);
       if (!mounted || generation != _generation) return;
       setState(() { _detail = detail;_resolvedRoot=Uri.parse(MayaWatchProgress.family(detail.title.uri)); _season = detail.selectedSeason; });
       rememberPlace();
