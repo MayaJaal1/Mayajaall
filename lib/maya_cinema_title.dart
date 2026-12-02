@@ -147,7 +147,9 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
             Text('EPISODE ${episode.number}',style:const TextStyle(fontSize:10,letterSpacing:1.1,fontWeight:FontWeight.w800,color:AppThemes.kGreen)),
             const SizedBox(height:4),Text(episode.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:13,fontWeight:FontWeight.w600)),
             if(point!=null)Padding(padding:const EdgeInsets.only(top:4),child:Text(point.completed?'Watched':'Continue · ${_formatCinemaTime(point.resume)}',style:const TextStyle(fontSize:11,color:Colors.white54))),
-          ])),const SizedBox(width:8),const Icon(Icons.play_circle_outline_rounded,color:Colors.white70,size:24),
+          ])),IconButton(tooltip:'Copy or share episode link',icon:const Icon(Icons.more_vert_rounded),
+            onPressed:()=>_mayaCatalogShareSheet(context,episode.uri,'${_title.title} · S${episode.season} E${episode.number} · ${episode.title}')),
+          const Icon(Icons.play_circle_outline_rounded,color:Colors.white70,size:24),
         ]))),
     ));
   }

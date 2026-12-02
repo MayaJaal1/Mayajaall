@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:mayajaal/main.dart';
@@ -144,6 +145,29 @@ void main() {
     await tester.pumpWidget(app(MayaCatalogDetailScreen(source:uri,repository:repo)));
     await waitForCatalog(tester,find.byKey(const ValueKey('cinema_title_audio')));
     expect(tester.widget<DropdownButton<String>>(find.byKey(const ValueKey('cinema_title_audio'))).value,'hi');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('episode link copies its exact source without login or a referral request', (tester) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final uri = Uri.parse('https://m1.multimovies.courses/series/example');
+    final repo = MayaCatalogRepository(persist: false, client: MockClient((_) async => cinemaResponse(cinemaSeries, 200)));
+    await tester.pumpWidget(app(MayaCatalogDetailScreen(source: uri, repository: repo)));
+    final episodeShare = find.byTooltip('Copy or share episode link');
+    await waitForCatalog(tester, episodeShare);
+    await tester.ensureVisible(episodeShare);
+    await tester.pumpAndSettle();
+    await tester.tap(episodeShare);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy video/episode link'));
+    await tester.pumpAndSettle();
+    expect(copied, 'https://m1.multimovies.courses/series/example/season/2/episode/1');
+    expect(find.text('Link copied.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

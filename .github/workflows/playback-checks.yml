@@ -5,6 +5,7 @@ name: Check playback changes without packaging
     - fix/playback-v17
     - fix/playback-v18
     - fix/7reels-paging
+    - fix/copy-catalog-links
   workflow_dispatch: {}
 permissions:
   contents: read

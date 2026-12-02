@@ -707,7 +707,10 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
   final action = await showModalBottomSheet<String>(
     context: context,
     builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
-      const ListTile(title: Text('Share title'), subtitle: Text('Referral links are unique. Earnings are not enabled yet.')),
+      const ListTile(title: Text('Copy or share link')),
+      if (allowOriginal) ListTile(leading: const Icon(Icons.copy_outlined), title: const Text('Copy video/episode link'),
+        subtitle: const Text('Copy this source link directly'),
+        onTap: () => Navigator.pop(sheet, 'copy-original')),
       ListTile(leading: const Icon(Icons.copy), title: const Text('Copy MayaJaal referral link'),
         onTap: () => Navigator.pop(sheet, 'copy')),
       ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal referral link'),
@@ -723,6 +726,11 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
   }
   final messenger = ScaffoldMessenger.of(context);
   try {
+    if (action == 'copy-original') {
+      await Clipboard.setData(ClipboardData(text: source.toString()));
+      if (context.mounted) messenger.showSnackBar(const SnackBar(content: Text('Link copied.')));
+      return;
+    }
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw Exception('Login required');
     final token = await user.getIdToken();
@@ -779,7 +787,11 @@ class _MayaOfficialYouTubeScreenState extends State<_MayaOfficialYouTubeScreen> 
   }
   @override Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.black,
-    appBar: AppBar(title: Text(widget.title)),
+    appBar: AppBar(title: Text(widget.title), actions: [
+      IconButton(tooltip: 'Copy or share link', icon: const Icon(Icons.share_outlined),
+        onPressed: () => _mayaCatalogShareSheet(context,
+          Uri.https('www.youtube.com', '/watch', {'v': widget.id}), widget.title)),
+    ]),
     body: SafeArea(child: Column(children: [
       Expanded(child: WebViewWidget(controller: _player)),
       TextButton.icon(
