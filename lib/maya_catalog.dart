@@ -651,6 +651,26 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
           trailing: const Icon(Icons.open_in_new),
           onTap: () => _mayaOpenOfficialCatalog(context, Uri.parse(source.$3))),
       const SizedBox(height: 20),
+      const Text('Additional catalog discovery', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      const Text('Browse title information. Native playback and distribution permissions have not been verified for these sources.', style: TextStyle(color: Colors.white70)),
+      for (final source in const <(String, String)>[
+        ('FilmyHub', 'https://filmyhub.org/'),
+        ('SayaFilm', 'https://sayafilm.in/'),
+      ])
+        ListTile(
+          leading: const Icon(Icons.video_library_outlined),
+          title: Text(source.$1),
+          subtitle: const Text('Catalog discovery only'),
+          trailing: const Icon(Icons.open_in_new),
+          onTap: () async {
+            try {
+              if (await launchUrl(Uri.parse(source.$2), mode: LaunchMode.inAppBrowserView)) return;
+            } catch (_) {}
+            if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('This catalog is currently unavailable.')));
+          },
+        ),
+      const SizedBox(height: 20),
       Row(children: [
         const Expanded(child: Text('Latest matching official uploads', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
         IconButton(tooltip: 'Refresh uploads', onPressed: _loading ? null : () => unawaited(_load()), icon: const Icon(Icons.refresh)),
