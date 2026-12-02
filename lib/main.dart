@@ -7484,6 +7484,44 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       },
                     ),
                   ),
+                  if (user != null &&
+                      user.emailVerified &&
+                      user.email?.toLowerCase() == 'mayajaalsupport@gmail.com' &&
+                      user.providerData.any((p) => p.providerId == 'google.com'))
+                    _staggered(
+                      index: 14,
+                      child: _snakeItem(
+                        context,
+                        icon: Icons.admin_panel_settings_outlined,
+                        color: AppThemes.kGreen,
+                        title: 'Admin Payouts',
+                        subtitle: 'Manage withdrawal requests securely',
+                        onTap: () async {
+                          final current = FirebaseAuth.instance.currentUser;
+                          if (current == null ||
+                              current.uid != user.uid ||
+                              !current.emailVerified ||
+                              current.email?.toLowerCase() != 'mayajaalsupport@gmail.com' ||
+                              !current.providerData.any((p) => p.providerId == 'google.com')) {
+                            return;
+                          }
+                          // Use the system browser for Firebase Google verification.
+                          // The payout API still independently verifies administrator access.
+                          try {
+                            await launchUrl(
+                              Uri.parse('https://www.mayajaal.online/payout-admin.html'),
+                              mode: LaunchMode.externalApplication,
+                            );
+                          } catch (_) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Could not open Admin Payouts. Try again.')),
+                              );
+                            }
+                          }
+                        },
+                      ),
+                    ),
                   _staggered(
                     index: 14,
                     child: _snakeItem(
