@@ -1,0 +1,327 @@
+// Telegram watch route: no server-side login, no public media proxy,
+// and no playback of unreviewed private drafts.
+import 'dart:async';
+import 'package:better_player/better_player.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'maya_media_tracks.dart';
+import 'maya_telegram_cinema_auth.dart';
+import 'maya_telegram_session.dart';
+import 'maya_telegram_playback.dart';
+
+const mayaTelegramNativeEnabled=bool.fromEnvironment('MAYA_TELEGRAM_NATIVE_ENABLED');
+
+class MayaTelegramWatchScreen extends StatefulWidget {
+  final String uid,id,title,details;
+  final Widget? thumbnail;
+  const MayaTelegramWatchScreen({super.key,required this.uid,required this.id,
+    required this.title,required this.details,this.thumbnail});
+  @override
+  State<MayaTelegramWatchScreen> createState()=>_MayaTelegramWatchScreenState();
+}
+
+class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with WidgetsBindingObserver {
+  final _field=TextEditingController();
+  MayaTelegramSession? _session;
+  MayaTelegramLocalStream? _stream;
+  BetterPlayerController? _player;
+  MayaTelegramPlaybackDescriptor? _descriptor;
+  StreamSubscription<Map<String,dynamic>>? _updates;
+  StreamSubscription<User?>? _account;
+  Timer? _timer,_saveTimer;
+  bool _busy=false,_stopped=false,_foreground=true,_ready=false;
+  int _seconds=10;
+  String _status='Checking approved video…',_error='';
+  bool get _valid=>mounted&&!_stopped&&FirebaseAuth.instance.currentUser?.uid==widget.uid;
+  TelegramCinemaStep get _step=>_session?.auth.step??TelegramCinemaStep.unavailable;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _account=FirebaseAuth.instance.authStateChanges().listen((user){
+      if(user?.uid!=widget.uid&&!_stopped){
+        _stopped=true;
+        unawaited(_cleanup());
+        if(mounted)Navigator.of(context).maybePop();
+      }
+    });
+    _timer=Timer.periodic(const Duration(seconds:1),(_){
+      if(!_valid||!_foreground||_descriptor==null||_seconds<=0)return;
+      setState(()=>_seconds--);
+      if(_seconds==0&&_ready)unawaited(_startPlaying());
+    });
+    unawaited(_loadApproval());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground=state==AppLifecycleState.resumed;
+    if(!_foreground) {
+      unawaited(_savePosition());
+      if(_player!=null)unawaited(_player!.pause());
+    }
+  }
+
+  Future<void> _loadApproval() async {
+    if(!_valid||_busy)return;
+    setState((){_busy=true;_error='';});
+    try {
+      final descriptor=await MayaTelegramPlaybackDescriptor.fetch(widget.id,widget.uid);
+      if(!_valid)return;
+      setState((){_descriptor=descriptor;_status='Connect Telegram to watch this approved video';});
+    } catch (_) {
+      if(_valid)setState(()=>_error='This video is not currently approved for playback.');
+    } finally {if(_valid)setState(()=>_busy=false);}
+  }
+
+  Future<void> _connect() async {
+    if(!_valid||_busy||_descriptor==null||_session!=null)return;
+    setState((){_busy=true;_error='';_status='Connecting to Telegram on this device…';});
+    try {
+      final session=await MayaTelegramSession.openForAccount(widget.uid);
+      if(!_valid){await session.close();return;}
+      _session=session;
+      _updates=session.client.updates.listen((update){
+        if(!_valid||update['@type']!='updateAuthorizationState')return;
+        _field.clear();
+        setState(()=>_status='Telegram connection');
+        if(_step==TelegramCinemaStep.ready&&!_busy&&!_ready)unawaited(_prepare());
+      });
+      if(_valid)setState(()=>_status=_step==TelegramCinemaStep.ready?'Telegram connected':'Sign in to Telegram');
+    } catch (_) {
+      if(_valid)setState(()=>_error='Telegram could not connect securely. Check the app build and connection.');
+    } finally {
+      if(_valid) {
+        setState(()=>_busy=false);
+        if(_step==TelegramCinemaStep.ready&&!_ready)unawaited(_prepare());
+      }
+    }
+  }
+
+  Future<void> _submit() async {
+    if(!_valid||_busy||_session==null)return;
+    final value=_field.text;
+    final auth=_session!.auth;
+    final step=_step;
+    if(value.trim().isEmpty)return;
+    _field.clear();
+    setState((){_busy=true;_error='';});
+    try {
+      switch(step) {
+        case TelegramCinemaStep.phone: await auth.phone(value.trim());break;
+        case TelegramCinemaStep.code: await auth.code(value);break;
+        case TelegramCinemaStep.password: await auth.password(value);break;
+        case TelegramCinemaStep.email: await auth.email(value);break;
+        case TelegramCinemaStep.emailCode: await auth.emailCode(value);break;
+        default: break;
+      }
+      if(_valid) {
+        final state=await _session!.client.request({'@type':'getAuthorizationState'});
+        auth.onAuthorizationState(state);
+      }
+    } catch (_) {
+      if(_valid)setState(()=>_error='Telegram sign-in was unsuccessful. Check your details and try again.');
+    } finally {
+      if(_valid){
+        setState(()=>_busy=false);
+        if(_step==TelegramCinemaStep.ready&&!_ready)unawaited(_prepare());
+      }
+    }
+  }
+
+  Future<void> _join() async {
+    if(!_valid||_busy||_step!=TelegramCinemaStep.ready||_session==null)return;
+    final agreed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Join the video channel?'),
+      content:const Text('You are asking Telegram to join the channel using your Telegram account. This changes your Telegram memberships. Only continue if you agree.'),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Agree and check membership')),
+      ]));
+    if(agreed!=true||!_valid)return;
+    setState((){_busy=true;_error='';});
+    final auth=_session!.auth;
+    try {
+      final descriptor=await MayaTelegramPlaybackDescriptor.fetch(widget.id,widget.uid,joinConsent:true);
+      auth.setJoinConsent(true);
+      await auth.ensureMembership(expectedSupergroupId:descriptor.groupId,expectedChatId:descriptor.chatId,invite:descriptor.invite);
+    } catch (_) {
+      if(_valid)setState(()=>_error='Membership could not be verified. Join the correct channel through the channel owner’s official invitation and retry.');
+      return;
+    } finally {
+      auth.setJoinConsent(false);
+      if(_valid)setState(()=>_busy=false);
+    }
+    if(_valid)await _prepare();
+  }
+
+  Future<void> _prepare() async {
+    if(!_valid||_busy||_ready||_session==null||_step!=TelegramCinemaStep.ready)return;
+    setState((){_busy=true;_error='';_status='Verifying channel membership and exact video…';});
+    MayaTelegramLocalStream? stream;
+    BetterPlayerController? player;
+    try {
+      final descriptor=await MayaTelegramPlaybackDescriptor.fetch(widget.id,widget.uid);
+      if(!_valid)return;
+      stream=await MayaTelegramLocalStream.open(_session!,descriptor,widget.uid);
+      if(!_valid){await stream.close();return;}
+      _stream=stream;
+      _descriptor=descriptor;
+      setState(()=>_status='Buffering video on your device…');
+      player=BetterPlayerController(const BetterPlayerConfiguration(
+        autoPlay:false,autoDispose:false,handleLifecycle:true,
+        fit:BoxFit.contain,allowedScreenSleep:false,
+        controlsConfiguration:BetterPlayerControlsConfiguration(showControls:true),
+      ));
+      _player=player;
+      final initialized=Completer<void>();
+      player.addEventsListener((event){
+        if(event.betterPlayerEventType==BetterPlayerEventType.initialized&&!initialized.isCompleted)initialized.complete();
+        if(event.betterPlayerEventType==BetterPlayerEventType.exception){
+          if(!initialized.isCompleted)initialized.completeError(StateError('Native decoder unavailable'));
+          if(_valid)setState(()=>_error='The video could not be buffered or decoded.');
+        }
+      });
+      unawaited(initialized.future.catchError((Object _){}));
+      await player.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,stream.url.toString()))
+        .timeout(const Duration(seconds:50));
+      await initialized.future.timeout(const Duration(seconds:50));
+      if(!_valid)return;
+      final prefs=await SharedPreferences.getInstance();
+      final ms=prefs.getInt(_positionKey)??0;
+      final duration=player.videoPlayerController?.value.duration;
+      if(ms>3000&&duration!=null&&ms<duration.inMilliseconds-3000) {
+        await player.seekTo(Duration(milliseconds:ms));
+      }
+      if(!_valid)return;
+      setState((){_ready=true;_status='Ready to watch';});
+      _saveTimer=Timer.periodic(const Duration(seconds:10),(_)=>unawaited(_savePosition()));
+      if(_seconds==0&&_foreground)await _startPlaying();
+    } catch (_) {
+      if(identical(_player,player))_player=null;
+      player?.dispose(forceDispose:true);
+      if(identical(_stream,stream))_stream=null;
+      try{await stream?.close();}catch(_){}
+      if(_valid)setState(()=>_error='This video is unavailable, membership is missing, or Telegram did not permit playback.');
+    } finally {
+      if(_valid)setState(()=>_busy=false);
+    }
+  }
+
+  String get _positionKey=>'maya_telegram_resume_'+widget.uid+'_'+widget.id+'_'+(_descriptor?.revision??'');
+  Future<void> _savePosition() async {
+    try {
+      final value=_player?.videoPlayerController?.value;
+      final duration=value?.duration;
+      if(value==null||duration==null||_descriptor==null)return;
+      final position=value.position;
+      final prefs=await SharedPreferences.getInstance();
+      await prefs.setInt(_positionKey,position>=duration-const Duration(seconds:3)?0:position.inMilliseconds);
+    } catch (_) {}
+  }
+
+  Future<void> _startPlaying() async {
+    if(!_valid||!_ready||_seconds!=0||!_foreground)return;
+    try{await _player?.play();}catch(_){if(_valid)setState(()=>_error='Playback could not start.');}
+  }
+
+  Future<void> _audio() async {
+    if(!_valid||_player==null)return;
+    final texture=_player!.videoPlayerController?.textureId;
+    final tracks=await MayaNativeMediaTracks.audio(texture);
+    if(!_valid)return;
+    if(tracks.isEmpty){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('No selectable audio tracks available.')));return;}
+    final selected=await showModalBottomSheet<MayaNativeAudioTrack>(context:context,builder:(ctx)=>SafeArea(child:ListView(shrinkWrap:true,children:[
+      for(final track in tracks)ListTile(title:Text(track.label.isEmpty?track.language:track.label),
+        trailing:track.selected?const Icon(Icons.check):null,onTap:()=>Navigator.pop(ctx,track)),
+    ])));
+    if(selected!=null&&_valid) {
+      try{await MayaNativeMediaTracks.select(texture,selected);}catch(_){}
+    }
+  }
+
+  Future<void> _cleanup() async {
+    _timer?.cancel();_saveTimer?.cancel();
+    try{await _savePosition();}catch(_){}
+    final player=_player;_player=null;
+    player?.dispose(forceDispose:true);
+    final stream=_stream;_stream=null;
+    try{await stream?.close();}catch(_){}
+    await _updates?.cancel();
+    final session=_session;_session=null;
+    try{await session?.close();}catch(_){}
+  }
+
+  @override
+  void dispose() {
+    _stopped=true;
+    WidgetsBinding.instance.removeObserver(this);
+    _field.dispose();
+    unawaited(_account?.cancel());
+    unawaited(_cleanup());
+    super.dispose();
+  }
+
+  String get _fieldLabel=>switch(_step){
+    TelegramCinemaStep.phone=>'Telegram phone number (+country code)',
+    TelegramCinemaStep.code=>'Telegram login code',
+    TelegramCinemaStep.password=>'Telegram two-step password',
+    TelegramCinemaStep.email=>'Telegram verification email',
+    TelegramCinemaStep.emailCode=>'Telegram email code',
+    _=>'Telegram authentication',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final step=_step;
+    final connected=_session!=null;
+    final entering=connected&&const {TelegramCinemaStep.phone,TelegramCinemaStep.code,
+      TelegramCinemaStep.password,TelegramCinemaStep.email,TelegramCinemaStep.emailCode}.contains(step);
+    final showPlayer=_ready&&_seconds==0&&_player!=null;
+    return Scaffold(
+      appBar:AppBar(title:const Text('MayaJaal · Telegram Cinema'),actions:[
+        if(showPlayer)IconButton(icon:const Icon(Icons.audiotrack),tooltip:'Audio language',onPressed:_audio),
+      ]),
+      body:SafeArea(child:ListView(padding:const EdgeInsets.all(18),children:[
+        if(showPlayer)AspectRatio(aspectRatio:16/9,child:BetterPlayer(controller:_player!))
+        else if(widget.thumbnail!=null)SizedBox(height:160,child:Center(child:widget.thumbnail))
+        else const SizedBox(height:120,child:Icon(Icons.movie_outlined,size:70)),
+        const SizedBox(height:16),
+        Text(widget.title,style:Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height:6),Text(widget.details),
+        if(!showPlayer)...[
+          const SizedBox(height:20),
+          if(_seconds>0)Text('Preview · '+_seconds.toString()+' seconds',style:Theme.of(context).textTheme.titleMedium),
+          if(_seconds>0)LinearProgressIndicator(value:(10-_seconds)/10),
+          const SizedBox(height:12),Text(_status),
+          if(_busy)const LinearProgressIndicator(),
+          if(_descriptor==null&&!_busy)FilledButton(onPressed:_loadApproval,child:const Text('Retry approval')),
+          if(_descriptor!=null&&!connected&&!_busy)...[
+            const SizedBox(height:12),
+            const Text('Use your Telegram account. Your phone number, login code and password are sent only by the on-device Telegram client, not to MayaJaal servers.'),
+            const SizedBox(height:12),
+            FilledButton(onPressed:_connect,child:const Text('Connect Telegram & Watch')),
+          ],
+          if(entering)...[
+            const SizedBox(height:12),
+            TextField(controller:_field,enabled:!_busy,autocorrect:false,enableSuggestions:false,
+              obscureText:step==TelegramCinemaStep.password||step==TelegramCinemaStep.code||step==TelegramCinemaStep.emailCode,
+              keyboardType:step==TelegramCinemaStep.phone?TextInputType.phone:
+                step==TelegramCinemaStep.email?TextInputType.emailAddress:TextInputType.text,
+              decoration:InputDecoration(labelText:_fieldLabel),onSubmitted:(_)=>unawaited(_submit())),
+            FilledButton(onPressed:_busy?null:_submit,child:const Text('Continue with Telegram')),
+          ],
+          if(connected&&step==TelegramCinemaStep.ready&&!_busy&&!_ready)...[
+            FilledButton(onPressed:_prepare,child:const Text('Retry video')),
+            TextButton(onPressed:_join,child:const Text('Check or join channel')),
+          ],
+          if(_ready&&_seconds==0)FilledButton(onPressed:_startPlaying,child:const Text('Play')),
+        ],
+        if(_error.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),
+          child:Text(_error,style:TextStyle(color:Theme.of(context).colorScheme.error))),
+      ])),
+    );
+  }
+}

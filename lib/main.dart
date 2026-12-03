@@ -45,6 +45,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:webview_flutter/webview_flutter.dart';
 import 'maya_catalog_data.dart';
 import 'maya_catalog_player_script.dart';
+import 'maya_telegram_watch.dart';
 
 part 'maya_catalog.dart';
 part 'maya_cinema_title.dart';

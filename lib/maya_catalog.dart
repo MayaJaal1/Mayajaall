@@ -1330,8 +1330,20 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
                 child: Icon(Icons.movie_outlined)),
           title: Text(group == null ? row['title'] as String : _episodeLabel(row)),
           subtitle: Text(row['draft'] == true ? 'Private draft · ' + _details(row) : _details(row)),
-          trailing: const Icon(Icons.info_outline),
-          onTap: () => showModalBottomSheet<void>(
+          trailing: Icon(row['draft'] == true || !mayaTelegramNativeEnabled
+            ? Icons.info_outline : Icons.play_circle_outline),
+          onTap: () async {
+            if(row['draft'] != true && mayaTelegramNativeEnabled && _catalogUid != null) {
+              await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
+                MayaTelegramWatchScreen(uid:_catalogUid!,id:row['id'] as String,
+                  title:row['title'] as String,details:_details(row),
+                  thumbnail:row['thumbnailAvailable']==true?_MayaOwnerCatalogThumb(
+                    uid:_catalogUid!,id:row['id'] as String,
+                    version:row['thumbnailVersion']?.toString()??'0',ownerPreview:false):null)));
+              return;
+            }
+            if(!mounted)return;
+            await showModalBottomSheet<void>(
             context: context,
             builder: (ctx) => SafeArea(child: Padding(
               padding: const EdgeInsets.all(20),
@@ -1348,11 +1360,14 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
                     Text(row['sourceTitle'] as String, style: Theme.of(ctx).textTheme.bodySmall),
                   ],
                   const SizedBox(height: 16),
-                  const Text('Catalog preview only. Native playback is not available yet.'),
+                  Text(row['draft']==true
+                    ? 'Private draft: review distribution rights before publishing.'
+                    : 'Native playback is not enabled in this build.'),
                 ],
               )),
             )),
-          ),
+          );
+          },
         ),
       ));
       previousGroup = group;
