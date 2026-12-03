@@ -5621,10 +5621,13 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
         children: [
           HomeScreen(onMenuTap: () => _scaffoldKey.currentState?.openDrawer(), adsActive: _currentIndex == 0 && !_adsDrawerOpen),
           const ChannelScreen(),
-          const MayaJaalBrowserScreen(
-            initialUrl: 'https://web.telegram.org/k/',
-            showAppBar: false,
-          ),
+          if (_currentIndex == 2 && FirebaseAuth.instance.currentUser != null)
+            MayaTelegramNativeScreen(
+              key: ValueKey('telegram-native-' + FirebaseAuth.instance.currentUser!.uid),
+              uid: FirebaseAuth.instance.currentUser!.uid,
+            )
+          else
+            const SizedBox.shrink(),
           if (_currentIndex == 3)
             const LiveAdventuresScreen()
           else
