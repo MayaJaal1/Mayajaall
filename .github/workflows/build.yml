@@ -44,12 +44,12 @@ jobs:
     - name: Verify native Telegram application configuration
       shell: bash
       env:
-        TELEGRAM_APP_ID: ${{ vars.MAYA_TELEGRAM_API_ID }}
-        TELEGRAM_APP_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH }}
+        TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_API_ID || vars.MAYA_TELEGRAM_API_ID || secrets.MAYA_TELEGRAM_API_ID }}
+        TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_API_HASH || secrets.MAYA_TELEGRAM_API_HASH }}
       run: |
         set -euo pipefail
-        [[ "$TELEGRAM_APP_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Set repository variable MAYA_TELEGRAM_API_ID before building native Telegram login."; exit 1; }
-        [[ "$TELEGRAM_APP_HASH" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "::error::Set repository secret MAYA_TELEGRAM_API_HASH before building native Telegram login."; exit 1; }
+        [[ "$TELEGRAM_APP_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Set repository secret TELEGRAM_API_ID (numeric application ID) before building native Telegram login."; exit 1; }
+        [[ "$TELEGRAM_APP_HASH" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "::error::Set repository secret TELEGRAM_API_HASH (32 hexadecimal characters) before building native Telegram login."; exit 1; }
         echo "Native Telegram application configuration is present."
     - name: Verify required files
       shell: bash
@@ -594,8 +594,8 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
-        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID }}
-        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH }}
+        MAYA_TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID || vars.MAYA_TELEGRAM_API_ID || secrets.MAYA_TELEGRAM_API_ID }}
+        MAYA_TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH || secrets.MAYA_TELEGRAM_API_HASH }}
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
@@ -642,8 +642,8 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
-        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID }}
-        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH }}
+        MAYA_TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID || vars.MAYA_TELEGRAM_API_ID || secrets.MAYA_TELEGRAM_API_ID }}
+        MAYA_TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH || secrets.MAYA_TELEGRAM_API_HASH }}
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
