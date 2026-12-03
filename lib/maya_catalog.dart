@@ -1294,52 +1294,6 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     ].join(' · ');
   }
 
-  bool _openingPublishedVideo = false;
-
-  Future<void> _playPublished(Map<String, dynamic> row) async {
-    if (_openingPublishedVideo || row['draft'] == true ||
-        row['playbackAvailable'] != true) return;
-    _openingPublishedVideo = true;
-    final user = FirebaseAuth.instance.currentUser;
-    try {
-      final token = await user?.getIdToken();
-      if (token == null) throw StateError('Sign in required');
-      final endpoint = Uri.https('www.mayajaal.online',
-          '/api/telegram-cinema/catalog', {'playback': row['id'] as String});
-      final response = await http.get(endpoint, headers: {
-        'Authorization': 'Bearer $token', 'Accept': 'application/json',
-      }).timeout(const Duration(seconds: 18));
-      if (!mounted || FirebaseAuth.instance.currentUser?.uid != user?.uid) return;
-      if (response.statusCode != 200 || response.bodyBytes.length > 16384) {
-        throw StateError('Hosted video unavailable');
-      }
-      final data = jsonDecode(response.body);
-      final url = data is Map && data['success'] == true &&
-          data['playbackUrl'] is String
-          ? Uri.tryParse(data['playbackUrl'] as String) : null;
-      if (url == null || url.scheme != 'https' ||
-          url.host != 'www.mayajaal.online' || url.hasPort ||
-          url.userInfo.isNotEmpty || url.hasFragment ||
-          !RegExp(r'^/v/[a-f0-9]{8}$').hasMatch(url.path) ||
-          url.queryParametersAll.length != 1 ||
-          url.queryParametersAll['t']?.length != 1 ||
-          !RegExp(r'^\d{9,12}\.[a-f0-9]{6,64}$').hasMatch(url.queryParameters['t'] ?? '')) {
-        throw StateError('Invalid playback link');
-      }
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute(builder: (_) => _mayaLinkScreen(url.toString())),
-      );
-    } catch (_) {
-      if (mounted && FirebaseAuth.instance.currentUser?.uid == user?.uid) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Video unavailable. Refresh the catalog or try again later.'),
-        ));
-      }
-    } finally {
-      _openingPublishedVideo = false;
-    }
-  }
-
   Uri? _telegramPost(Map<String, dynamic> row) {
     final raw = row['telegramMessageUrl'];
     final url = raw is String ? Uri.tryParse(raw) : null;
@@ -1352,7 +1306,13 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   void _openTelegramNative(Map<String, dynamic> row) {
     final url = _telegramPost(row);
     final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (url == null || uid == null || uid != _catalogUid) return;
+    if (uid == null || uid != _catalogUid) return;
+    if (url == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('This video has no Telegram post link yet. Refresh after the catalog server update.'),
+      ));
+      return;
+    }
     Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
       MayaTelegramNativeScreen(messageUrl: url.toString(),
         title: row['title'] as String, uid: uid)));
@@ -1394,49 +1354,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
                 child: Icon(Icons.movie_outlined)),
           title: Text(group == null ? row['title'] as String : _episodeLabel(row)),
           subtitle: Text(row['draft'] == true ? 'Private draft · ' + _details(row) : _details(row)),
-          trailing: Icon(_telegramPost(row) != null
-              ? Icons.play_circle_fill : Icons.info_outline),
-          onTap: _telegramPost(row) != null
-              ? () => _openTelegramNative(row)
-              : () => showModalBottomSheet<void>(
-            context: context,
-            builder: (ctx) => SafeArea(child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: SingleChildScrollView(child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(row['title'] as String, style: Theme.of(ctx).textTheme.titleLarge),
-                  const SizedBox(height: 8),
-                  Text(_episodeLabel(row)),
-                  Text(_details(row)),
-                  if (row['draft'] == true && row['sourceTitle'] is String) ...[
-                    const SizedBox(height: 12),
-                    Text(row['sourceTitle'] as String, style: Theme.of(ctx).textTheme.bodySmall),
-                  ],
-                  const SizedBox(height: 16),
-                  Text(row['draft'] == true
-                      ? 'Private draft. Native Telegram playback is not connected yet.'
-                      : 'Native playback source is not connected yet.'),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    icon: const Icon(Icons.login),
-                    label: const Text('Open Telegram Web / Sign in'),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      if (!mounted) return;
-                      Navigator.of(context).push<void>(
-                        MaterialPageRoute(builder: (_) => const MayaJaalBrowserScreen(
-                          initialUrl: 'https://web.telegram.org/k/',
-                        )),
-                      );
-                    },
-                  ),
-                  const Text('Telegram Web uses your own account. Private channel access is controlled by Telegram. This opens Telegram Web, not the native video player.'),
-                ],
-              )),
-            )),
-          ),
+          trailing: const Icon(Icons.play_circle_outline, color: AppThemes.kGreen, size: 30),
+          onTap: () => _openTelegramNative(row),
         ),
       ));
       previousGroup = group;
@@ -1448,15 +1367,16 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
-    appBar: AppBar(title: const Text('Telegram Cinema'), actions: [
+    appBar: AppBar(title: const MayaBrandTitle(section: 'Cinema'), actions: [
       IconButton(
-        tooltip: 'Sign in to Telegram Web',
-        icon: const Icon(Icons.login),
-        onPressed: () => Navigator.of(context).push<void>(
-          MaterialPageRoute(builder: (_) => const MayaJaalBrowserScreen(
-            initialUrl: 'https://web.telegram.org/k/',
-          )),
-        ),
+        tooltip: 'Connect Telegram',
+        icon: const Icon(Icons.login_rounded),
+        onPressed: () {
+          final uid = FirebaseAuth.instance.currentUser?.uid;
+          if (uid == null || uid != _catalogUid) return;
+          Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
+            MayaTelegramNativeScreen(uid: uid)));
+        },
       ),
       IconButton(tooltip: 'Refresh catalog', icon: const Icon(Icons.refresh),
         onPressed: () => unawaited(_load())),
@@ -1476,7 +1396,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       ),
       if (_ownerAvailable) SwitchListTile(
         title: const Text('My channel — private preview'),
-        subtitle: const Text('Imported metadata; not public playback'),
+        subtitle: const Text('Only you can see these unpublished entries'),
         value: _ownerPreview,
         onChanged: (value) {
           setState(() { _viewChosen = true; _ownerPreview = value; _category = 'all'; });
