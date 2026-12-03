@@ -16,8 +16,9 @@ const mayaTelegramNativeEnabled=bool.fromEnvironment('MAYA_TELEGRAM_NATIVE_ENABL
 class MayaTelegramWatchScreen extends StatefulWidget {
   final String uid,id,title,details;
   final Widget? thumbnail;
+  final Future<void> Function()? onPlaybackStarted;
   const MayaTelegramWatchScreen({super.key,required this.uid,required this.id,
-    required this.title,required this.details,this.thumbnail});
+    required this.title,required this.details,this.thumbnail,this.onPlaybackStarted});
   @override
   State<MayaTelegramWatchScreen> createState()=>_MayaTelegramWatchScreenState();
 }
@@ -39,6 +40,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
   int _watchMs=0;
   Future<String?>? _firstAd;
   bool _firstAdRequested=false;
+  bool _recorded=false,_playRequested=false;
   bool _busy=false,_stopped=false,_foreground=true,_ready=false;
   Future<void>? _cleanupFuture;
   int _seconds=10;
@@ -60,7 +62,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
     _timer=Timer.periodic(const Duration(seconds:1),(_){
       if(!_valid||!_foreground||_descriptor==null||_seconds<=0)return;
       setState(()=>_seconds--);
-      if(_seconds==0&&_ready)unawaited(_startPlaying());
+      // The countdown unlocks the visible Play button; it never starts content.
     });
     _adTicker=Timer.periodic(const Duration(milliseconds:350),(_)=>_watchAdTick());
     unawaited(_loadApproval());
@@ -69,7 +71,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground=state==AppLifecycleState.resumed;
-    if(_foreground&&_seconds==0&&_ready)unawaited(_startPlaying());
+    if(_foreground&&_seconds==0&&_ready&&_playRequested&&_adRunning==false)unawaited(_startPlaying());
     if(!_foreground) {
       unawaited(_savePosition());
       if(_player!=null)unawaited(_player!.pause());
@@ -210,7 +212,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
       if(!_valid)return;
       setState((){_ready=true;_status='Ready to watch';});
       _saveTimer=Timer.periodic(const Duration(seconds:10),(_)=>unawaited(_savePosition()));
-      if(_seconds==0&&_foreground)await _startPlaying();
+      // Playback remains a deliberate user action.
     } catch (_) {
       if(identical(_player,player)&&player!=null){_player=null;player.dispose(forceDispose:true);}
       if(identical(_stream,stream))_stream=null;
@@ -235,6 +237,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
 
   Future<void> _startPlaying() async {
     if(!_valid||!_ready||_seconds!=0||!_foreground)return;
+    if(!_playRequested)setState(()=>_playRequested=true);
     try{await _player?.play();}catch(_){if(_valid)setState(()=>_error='Playback could not start.');}
   }
 
@@ -249,6 +252,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
         !(ModalRoute.of(context)?.isCurrent??false)||elapsed<=0||elapsed>1200||
         position-previous<=0||position-previous>elapsed*3+350)return;
     _watchMs+=elapsed;
+    if(!_recorded&&_watchMs>=1000){_recorded=true;final record=widget.onPlaybackStarted;if(record!=null)unawaited(record().catchError((Object _){}));}
     if(_watchMs>=2000&&_watchMs<10000&&!_firstAdRequested&&MayaAds.canShow){
       _firstAdRequested=true;_firstAd=MayaAds.preloadFirstVideo(context);
     }
@@ -331,18 +335,29 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
     final connected=_session!=null;
     final entering=connected&&const {TelegramCinemaStep.phone,TelegramCinemaStep.code,
       TelegramCinemaStep.password,TelegramCinemaStep.email,TelegramCinemaStep.emailCode}.contains(step);
-    final showPlayer=_ready&&_seconds==0&&_player!=null;
+    final showPlayer=_ready&&_seconds==0&&_player!=null&&_playRequested;
     return Scaffold(
       appBar:AppBar(title:const Text('MayaJaal Premiere'),actions:[
         if(showPlayer)IconButton(icon:const Icon(Icons.audiotrack),tooltip:'Audio language',onPressed:_audio),
       ]),
       body:SafeArea(child:ListView(padding:const EdgeInsets.all(18),children:[
-        if(showPlayer)AspectRatio(aspectRatio:16/9,child:BetterPlayer(controller:_player!))
-        else if(widget.thumbnail!=null)SizedBox(height:160,child:Center(child:widget.thumbnail))
-        else const SizedBox(height:120,child:Icon(Icons.movie_outlined,size:70)),
+        AspectRatio(aspectRatio:16/9,child:ClipRRect(borderRadius:BorderRadius.circular(15),child:Stack(fit:StackFit.expand,children:[
+          const ColoredBox(color:Color(0xff101614)),
+          if(showPlayer)BetterPlayer(controller:_player!)
+          else ...[
+            if(widget.thumbnail!=null)Center(child:widget.thumbnail)
+            else const Center(child:Icon(Icons.movie_outlined,size:70)),
+            const DecoratedBox(decoration:BoxDecoration(gradient:LinearGradient(begin:Alignment.topCenter,end:Alignment.bottomCenter,colors:[Colors.black26,Colors.black54]))),
+            if(_descriptor!=null&&_seconds>0)Center(child:SizedBox(width:90,height:90,child:Stack(fit:StackFit.expand,children:[
+              CircularProgressIndicator(value:(10-_seconds)/10,color:Colors.redAccent,backgroundColor:Colors.white24,strokeWidth:3),
+              Center(child:Text('$_seconds',style:const TextStyle(color:Colors.white,fontSize:32,fontWeight:FontWeight.w800))),
+            ]))),
+            if(_ready&&_seconds==0)Center(child:SizedBox(width:210,child:_PremierePlayButton(onPressed:_startPlaying))),
+          ],
+        ]))),
         const MayaAdSlot(key:ValueKey('premiere_watch_banner')),
         const SizedBox(height:16),
-        Text(widget.title,style:Theme.of(context).textTheme.titleLarge),
+        Text(_descriptor?.title??widget.title,style:Theme.of(context).textTheme.titleLarge),
         const SizedBox(height:6),Text(widget.details),
         if(!showPlayer)...[
           const SizedBox(height:20),
@@ -370,11 +385,30 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
             FilledButton(onPressed:_prepare,child:const Text('Retry video')),
             TextButton(onPressed:_join,child:const Text('Check or join channel')),
           ],
-          if(_ready&&_seconds==0)FilledButton(onPressed:_startPlaying,child:const Text('Play')),
         ],
         if(_error.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),
           child:Text(_error,style:TextStyle(color:Theme.of(context).colorScheme.error))),
       ])),
     );
   }
+}
+
+
+class _PremierePlayButton extends StatefulWidget {
+  final VoidCallback onPressed;
+  const _PremierePlayButton({required this.onPressed});
+  @override State<_PremierePlayButton> createState()=>_PremierePlayButtonState();
+}
+class _PremierePlayButtonState extends State<_PremierePlayButton> with SingleTickerProviderStateMixin {
+  late final _turn=AnimationController(vsync:this,duration:const Duration(seconds:3))..repeat();
+  @override void dispose(){_turn.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>AnimatedBuilder(animation:_turn,builder:(_,child)=>DecoratedBox(
+    decoration:BoxDecoration(borderRadius:BorderRadius.circular(18),gradient:SweepGradient(
+      transform:GradientRotation(MediaQuery.disableAnimationsOf(context)?0:_turn.value*6.283185307),
+      colors:const [Color(0xff31090c),Colors.redAccent,Colors.white,Color(0xff31090c)],
+      stops:const [0,.72,.78,1])),
+    child:Padding(padding:const EdgeInsets.all(2.5),child:child)),
+    child:FilledButton.icon(style:FilledButton.styleFrom(backgroundColor:Colors.black,foregroundColor:Colors.white,
+      minimumSize:const Size(200,54),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(15))),
+      onPressed:widget.onPressed,icon:const Icon(Icons.play_arrow_rounded),label:const Text('PLAY VIDEO',style:TextStyle(fontWeight:FontWeight.w800,letterSpacing:1))));
 }
