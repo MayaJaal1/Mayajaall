@@ -204,8 +204,8 @@ class _TelegramRangeStream {
 
 class MayaTelegramNativeScreen extends StatefulWidget {
   final String messageUrl, title, uid;
-  const MayaTelegramNativeScreen({super.key, required this.messageUrl,
-    required this.title, required this.uid});
+  const MayaTelegramNativeScreen({super.key, this.messageUrl='',
+    this.title='Telegram', required this.uid});
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
@@ -221,6 +221,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   _TelegramRangeStream? _range;
   VideoPlayerController? _player;
   String _state='',_status='Connecting to Telegram…';
+  final _search=TextEditingController();
+  List<Map<String,dynamic>> _chats=[],_messages=[];
+  int? _chatId;
+  String _chatTitle='',_videoTitle='';
+  bool _browseBusy=false;
+  bool get _browse=>widget.messageUrl.isEmpty;
   bool _busy=false,_ownsSession=false,_opening=false,_stopped=false;
   int _seconds=10;
   Timer? _clock;
@@ -284,7 +290,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           'system_version':'','application_version':'MayaJaal',
         });
       }else if(state=='authorizationStateReady'){
-        await _openVideo();
+        if(_browse) { await _loadChats(); } else { await _openVideo(); }
       }else{
         if(_valid)setState(()=>_status='Sign in directly to Telegram on this device.');
       }
@@ -319,17 +325,97 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     finally{if(_valid)setState(()=>_busy=false);}
   }
 
-  Future<void> _openVideo() async {
+  Future<void> _loadChats() async {
+    if(!_valid||_browseBusy)return;
+    setState((){_browseBusy=true;_status='';_chatId=null;_messages=[];});
+    try{
+      try { await _td.request('loadChats',{'chat_list':{'@type':'chatListMain'},'limit':100}); } catch(_) {}
+      final result=await _td.request('getChats',{'chat_list':{'@type':'chatListMain'},'limit':100});
+      final ids=result['chat_ids'];
+      final chats=<Map<String,dynamic>>[];
+      if(ids is List){
+        for(final id in ids.whereType<int>()){
+          if(!_valid)return;
+          try{chats.add(await _td.request('getChat',{'chat_id':id}));}catch(_){}
+        }
+      }
+      if(_valid)setState(()=>_chats=chats);
+    }catch(_){if(_valid)setState(()=>_status='Unable to load chats. Use refresh to retry.');}
+    finally{if(_valid)setState(()=>_browseBusy=false);}
+  }
+  Future<void> _loadMessages(Map<String,dynamic> chat) async {
+    if(!_valid||_browseBusy||chat['id'] is! int)return;
+    final id=chat['id'] as int;
+    setState((){_browseBusy=true;_chatId=id;_chatTitle=chat['title']?.toString()??'Chat';_messages=[];_status='';});
+    try{
+      final data=await _td.request('getChatHistory',{'chat_id':id,'from_message_id':0,'offset':0,'limit':50,'only_local':false});
+      if(!_valid||_chatId!=id)return;
+      final messages=data['messages'];
+      if(messages is List)setState(()=>_messages=messages.whereType<Map<String,dynamic>>().toList());
+    }catch(_){if(_valid)setState(()=>_status='Messages unavailable. Check your Telegram access.');}
+    finally{if(_valid)setState(()=>_browseBusy=false);}
+  }
+  String _messageText(Map<String,dynamic> message){
+    final content=message['content'];
+    if(content is! Map)return '';
+    final text=content['text']??content['caption'];
+    return text is Map ? (text['text']?.toString()??'') : '';
+  }
+  bool _isVideo(Map<String,dynamic> message){
+    final content=message['content'];
+    if(content is! Map)return false;
+    return content['@type']=='messageVideo' ||
+        (content['@type']=='messageDocument' && content['document'] is Map &&
+          (content['document']['mime_type']?.toString()??'').startsWith('video/'));
+  }
+  Future<void> _closeVideo() async {
+    _clock?.cancel();
+    final player=_player;_player=null;
+    player?.removeListener(_redraw);
+    final range=_range;_range=null;
+    try{await player?.dispose();}finally{await range?.close();}
+    if(_valid)setState((){_opening=false;_seconds=10;_status='';});
+  }
+  Widget _browser(){
+    final query=_search.text.trim().toLowerCase();
+    final chats=_chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)).toList();
+    return Column(children:[
+      if(_browseBusy)const LinearProgressIndicator(),
+      if(_chatId==null)
+        Padding(padding:const EdgeInsets.all(12),child:TextField(controller:_search,
+          onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Search your Telegram chats'))),
+      if(_chatId!=null)ListTile(leading:IconButton(icon:const Icon(Icons.arrow_back),onPressed:_browseBusy?null:()=>unawaited(_loadChats())),title:Text(_chatTitle)),
+      if(_status.isNotEmpty)Padding(padding:const EdgeInsets.all(12),child:Text(_status)),
+      Expanded(child:_chatId==null?ListView.builder(itemCount:chats.length,itemBuilder:(context,index){
+        final chat=chats[index];
+        return Card(margin:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:ListTile(
+          leading:const CircleAvatar(child:Icon(Icons.forum_outlined)),
+          title:Text(chat['title']?.toString()??'Chat'),
+          trailing:const Icon(Icons.chevron_right),
+          onTap:_browseBusy?null:()=>unawaited(_loadMessages(chat))));
+      }):ListView.builder(itemCount:_messages.length,itemBuilder:(context,index){
+        final message=_messages[index];final video=_isVideo(message);
+        final text=_messageText(message);
+        return Card(margin:const EdgeInsets.symmetric(horizontal:12,vertical:5),child:ListTile(
+          leading:Icon(video?Icons.play_circle_outline:Icons.chat_bubble_outline),
+          title:Text(text.isEmpty?(video?'Video':'Telegram message'):text),
+          subtitle:video?const Text('Play in MayaJaal'):null,
+          onTap:video&&message['can_be_saved']==true?()=>unawaited(_openVideo(message)):null));
+      })),
+    ]);
+  }
+  Future<void> _openVideo([Map<String,dynamic>? selected]) async {
     if(_opening||!_valid)return;
     _opening=true;
     try{
       setState(()=>_status='Checking your channel access…');
-      final info=await _td.request('getMessageLinkInfo',{'url':widget.messageUrl});
+      final info=selected==null?await _td.request('getMessageLinkInfo',{'url':widget.messageUrl}):null;
       if(!_valid)return;
-      final message=info['message'];
+      final message=selected??info?['message'];
       if(message is! Map)throw StateError('Message unavailable');
       // Do not export protected or paid media through a custom HTTP bridge.
       if(message['can_be_saved']!=true)throw StateError('Protected media');
+      _videoTitle=message is Map<String,dynamic>?_messageText(message):'';
       final content=message['content'];
       if(content is! Map)throw StateError('Not a video');
       final media=content['@type']=='messageVideo'?content['video']:
@@ -364,7 +450,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   void _redraw(){if(_valid)setState((){});}
   @override void dispose(){
     _stopped=true;
-    _clock?.cancel();_input.dispose();
+    _clock?.cancel();_input.dispose();_search.dispose();
     unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());
     final player=_player;player?.removeListener(_redraw);
     unawaited(()async{
@@ -381,16 +467,20 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final email=_state=='authorizationStateWaitEmailAddress';
     final input=phone||password||email||const ['authorizationStateWaitCode','authorizationStateWaitEmailCode'].contains(_state);
     return Scaffold(
-      appBar:AppBar(title:Text(widget.title)),
-      body:SafeArea(child:ready?Column(children:[
+      appBar:AppBar(title:Text(_opening&&_videoTitle.isNotEmpty?_videoTitle:widget.title),actions:[
+        if(_browse&&_opening)IconButton(tooltip:'Close video',icon:const Icon(Icons.close),onPressed:()=>unawaited(_closeVideo())),
+        if(_browse&&!_opening&&_state=='authorizationStateReady')IconButton(tooltip:'Refresh',icon:const Icon(Icons.refresh),onPressed:_browseBusy?null:()=>unawaited(_chatId==null?_loadChats():_loadMessages({'id':_chatId,'title':_chatTitle}))),
+      ]),
+      body:SafeArea(child:_browse&&!_opening&&_state=='authorizationStateReady'?_browser():ready?Column(children:[
         Expanded(child:Center(child:AspectRatio(aspectRatio:player.value.aspectRatio,child:VideoPlayer(player)))),
         VideoProgressIndicator(player,allowScrubbing:true,padding:const EdgeInsets.all(12)),
         IconButton(icon:Icon(player.value.isPlaying?Icons.pause_circle:Icons.play_circle),iconSize:48,
           onPressed:()=>player.value.isPlaying?player.pause():player.play()),
       ]):Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(
         mainAxisSize:MainAxisSize.min,children:[
-          const Icon(Icons.lock_outline,size:40),
-          const SizedBox(height:16),Text(_status,textAlign:TextAlign.center),
+          Container(width:76,height:76,decoration:BoxDecoration(color:Theme.of(context).colorScheme.primaryContainer,borderRadius:BorderRadius.circular(24)),child:Icon(Icons.send_rounded,size:36,color:Theme.of(context).colorScheme.onPrimaryContainer)),
+          const SizedBox(height:20),Text('MayaJaal · Telegram',style:Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
           if(_opening&&_seconds>0)Text('Starting in '+_seconds.toString()+' seconds'),
           if(input)...[
             const SizedBox(height:16),
@@ -398,7 +488,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               autocorrect:false,enableSuggestions:false,
               keyboardType:phone?TextInputType.phone:email?TextInputType.emailAddress:TextInputType.text,
               decoration:InputDecoration(labelText:phone?'Telegram phone number (+ country code)':password?'Telegram two-step password':email?'Telegram email address':'Telegram verification code')),
-            const SizedBox(height:12),FilledButton(onPressed:_busy?null:_submit,child:const Text('Continue securely')),
+            const SizedBox(height:16),SizedBox(width:double.infinity,child:FilledButton(onPressed:_busy?null:_submit,child:Text(_busy?'Connecting…':phone?'Request verification code':'Verify and continue'))),
+            if(_state=='authorizationStateWaitCode')const Padding(padding:EdgeInsets.only(top:12),child:Text('Telegram decides where to deliver the code: an existing Telegram session, email or another supported method.',textAlign:TextAlign.center)),
           ],
           const SizedBox(height:12),
           const Text('Telegram authentication stays on your device. Channel access is checked by Telegram.',textAlign:TextAlign.center),
