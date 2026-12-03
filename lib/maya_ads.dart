@@ -77,7 +77,7 @@ class MayaAds {
       adFreeUntil = DateTime.fromMillisecondsSinceEpoch(p.getInt(_adFreeKey) ?? 0);
       _loaded = true;
       _scheduleExpiry();
-      if _startPermitted await _configure(true);
+      if (_startPermitted) await _configure(true);
     } catch (e) { debugPrint('MayaAds init: $e'); }
     finally { changes.value++; }
   }
