@@ -13,7 +13,7 @@ name: Build MayaJaal APK
         type: boolean
         default: false
       ads_enabled:
-        description: Enable approved Start.io and InMobi placements (provider approval required)
+        description: Enable approved Start.io placements (provider approval required)
         type: boolean
         default: true
 permissions:
@@ -31,9 +31,9 @@ jobs:
       shell: bash
       env:
         ADS_REQUESTED: ${{ github.event_name == 'push' || inputs.ads_enabled }}
-        ADS_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' }}
+        ADS_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
         START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
-        INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' }}
+        INMOBI_APPROVED: 'false'
       run: |
         set -euo pipefail
         if [[ "$ADS_REQUESTED" == "true" && "$ADS_APPROVED" != "true" ]]; then
@@ -196,8 +196,8 @@ jobs:
       shell: bash
       env:
         MAYA_START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_INMOBI_APPROVED: 'false'
+        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         # This workflow owns these generated Gradle files. Keep one DSL per generated file.
@@ -590,8 +590,8 @@ jobs:
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_INMOBI_APPROVED: 'false'
+        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         args=(--release --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
@@ -640,8 +640,8 @@ jobs:
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_INMOBI_APPROVED: 'false'
+        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         args=(--release --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
