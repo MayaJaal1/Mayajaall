@@ -21,6 +21,38 @@ class MainActivity : FlutterActivity() {
     private var shareChannel: MethodChannel? = null
     private var mayaAdsBridge: MayaAdsBridge? = null
     private var mayaCinema: MayaCinemaResolver? = null
+    private var pipChannel: MethodChannel? = null
+    private var pipArmed = false
+    private var pipRatio = android.util.Rational(16, 9)
+    private fun pipSupported() = Build.VERSION.SDK_INT >= 26 &&
+        packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun configurePip(armed: Boolean, ratio: Double) {
+        pipArmed = armed && pipSupported()
+        pipRatio = android.util.Rational((ratio.coerceIn(0.5, 2.0) * 1000).toInt(), 1000)
+        if (Build.VERSION.SDK_INT >= 26 && pipSupported() && !isInPictureInPictureMode) {
+            try {
+                val params = android.app.PictureInPictureParams.Builder().setAspectRatio(pipRatio)
+                if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(pipArmed)
+                setPictureInPictureParams(params.build())
+            } catch (_: Exception) { pipArmed = false }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in 26..30 && pipArmed && pipSupported()) {
+            try {
+                enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(pipRatio).build())
+            } catch (_: Exception) { pipArmed = false }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, configuration: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(inPip, configuration)
+        pipChannel?.invokeMethod("changed", inPip)
+    }
+
     companion object {
         private val downloadIo = Executors.newSingleThreadExecutor()
     }
@@ -28,6 +60,17 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         captureShare(intent)
+        pipChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/pip")
+        pipChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "configure" -> {
+                    configurePip(call.argument<Boolean>("enabled") == true, call.argument<Double>("ratio") ?: 1.777)
+                    result.success(pipArmed)
+                }
+                "active" -> result.success(Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode)
+                else -> result.notImplemented()
+            }
+        }
         val ads = MayaAdsBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         mayaAdsBridge = ads
         val cinema = MayaCinemaResolver(this, flutterEngine.dartExecutor.binaryMessenger)
@@ -87,6 +130,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        configurePip(false, 1.777)
+        pipChannel?.setMethodCallHandler(null)
+        pipChannel = null
         mayaCinema?.destroy()
         mayaCinema = null
         mayaAdsBridge?.destroy()
