@@ -5,6 +5,7 @@ name: Build MayaJaal APK
     - main
     - fix/playback-v17
     - fix/playback-v18
+    - telegram-native-playback
   workflow_dispatch:
     inputs:
       publish_release:
@@ -584,6 +585,8 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
+        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID }}
+        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH }}
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
@@ -600,7 +603,7 @@ jobs:
           if [[ "$MAYA_STARTIO_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_CONTEXTUAL_APPROVED=true); fi
         fi
         # Omit blank values so String.fromEnvironment defaults in Dart still work.
-        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API; do
+        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API MAYA_TELEGRAM_API_ID MAYA_TELEGRAM_API_HASH; do
           value="${!name}"
           if [[ -n "$value" ]]; then args+=("--dart-define=$name=$value"); fi
         done
@@ -632,6 +635,8 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
+        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID }}
+        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH }}
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
@@ -648,7 +653,7 @@ jobs:
           if [[ "$MAYA_STARTIO_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_CONTEXTUAL_APPROVED=true); fi
         fi
         # Omit blank values so String.fromEnvironment defaults in Dart still work.
-        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API; do
+        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API MAYA_TELEGRAM_API_ID MAYA_TELEGRAM_API_HASH; do
           value="${!name}"
           if [[ -n "$value" ]]; then args+=("--dart-define=$name=$value"); fi
         done
