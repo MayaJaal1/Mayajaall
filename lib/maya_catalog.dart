@@ -1137,6 +1137,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   final _rows = <Map<String, dynamic>>[];
   String _category = 'all', _error = '';
   bool _loading = true;
+  bool _ownerAvailable = false, _ownerPreview = false;
+  Timer? _autoRefresh;
   int _generation = 0;
   int? _nextPage;
   Timer? _debounce;
@@ -1145,12 +1147,17 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   void initState() {
     super.initState();
     unawaited(_load());
+    _autoRefresh = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && _ownerPreview && !_loading && _search.text.isEmpty &&
+          _rows.length <= 60) unawaited(_load());
+    });
   }
 
   @override
   void dispose() {
     _generation++;
     _debounce?.cancel();
+    _autoRefresh?.cancel();
     _search.dispose();
     super.dispose();
   }
@@ -1173,6 +1180,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       if (token == null) throw StateError('Sign in required');
       final uri = Uri.https('www.mayajaal.online', '/api/telegram-cinema/catalog', {
         'category': _category, 'q': _search.text.trim(), 'page': '$page',
+        if (_ownerPreview) 'view': 'owner',
       });
       final response = await http.get(uri, headers: {
         'Authorization': 'Bearer $token', 'Accept': 'application/json',
@@ -1192,6 +1200,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         row['id'] is String && row['title'] is String)
         .map((row) => Map<String, dynamic>.from(row)).toList();
       setState(() {
+        _ownerAvailable = data['ownerPreviewAvailable'] == true;
         final ids = _rows.map((row) => row['id']).toSet();
         _rows.addAll(rows.where((row) => ids.add(row['id'])));
         final next = data['nextPage'];
@@ -1265,7 +1274,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         child: ListTile(
           leading: Icon(group != null ? Icons.video_library_outlined : Icons.movie_outlined),
           title: Text(group == null ? row['title'] as String : _episodeLabel(row)),
-          subtitle: Text(_details(row)),
+          subtitle: Text(row['draft'] == true ? 'Private draft · ' + _details(row) : _details(row)),
           trailing: const Icon(Icons.info_outline),
           onTap: () => ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Telegram native playback is not available yet.'))),
@@ -1297,7 +1306,16 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
             });
           }),
       ),
-      SingleChildScrollView(scrollDirection: Axis.horizontal,
+      if (_ownerAvailable) SwitchListTile(
+        title: const Text('My channel — private preview'),
+        subtitle: const Text('Imported metadata; not public playback'),
+        value: _ownerPreview,
+        onChanged: (value) {
+          setState(() { _ownerPreview = value; _category = 'all'; });
+          unawaited(_load());
+        },
+      ),
+      if (!_ownerPreview) SingleChildScrollView(scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(children: [
           for (final item in const [('all','All'),('movies','Movies'),
@@ -1317,8 +1335,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         child: ListView(physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(12), children: [
           if (_rows.isEmpty && !_loading && _error.isEmpty)
-            const Padding(padding: EdgeInsets.all(24),
-              child: Text('No approved videos have been published yet.')),
+            Padding(padding: const EdgeInsets.all(24),
+              child: Text(_ownerPreview ? 'No imported videos yet.' : 'No approved videos have been published yet.')),
           ..._catalogCards(context),
           if (_nextPage != null)
             TextButton(onPressed: _loading ? null : () => unawaited(_load(more: true)),
