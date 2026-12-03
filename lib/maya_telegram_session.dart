@@ -13,6 +13,8 @@ class MayaTelegramSession {
   final MayaTdJson client;
   final TelegramCinemaAuth auth;
   bool _initialized=false;
+  Directory? _directory;
+  Directory get directory => _directory ?? (throw StateError('Telegram session unavailable'));
   StreamSubscription<Map<String,dynamic>>? _subscription;
 
   static const _storage=MethodChannel('mayajaal/telegram_storage');
@@ -56,6 +58,7 @@ class MayaTelegramSession {
       'application_version':appVersion,
     });
     if(result['@type']!='ok')throw StateError('Telegram session initialization failed');
+    _directory=directory;
     _initialized=true;
   }
 }
