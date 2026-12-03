@@ -1438,11 +1438,128 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   );
 }
 
+// Home uses published catalog records only; private previews remain owner-only.
+class _MayaPremiereShelf extends StatefulWidget {
+  final bool active;
+  const _MayaPremiereShelf({this.active=true});
+  @override State<_MayaPremiereShelf> createState()=>_MayaPremiereShelfState();
+}
+class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBindingObserver {
+  final _scroll=ScrollController();
+  List<Map<String,dynamic>> _items=[];
+  StreamSubscription<User?>? _auth;
+  Timer? _refresh,_motion;
+  String? _uid;
+  bool _busy=false,_foreground=true,_touching=false,_reduce=false;
+  int _generation=0;
+  int _direction=1;
+  @override void initState(){
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _uid=FirebaseAuth.instance.currentUser?.uid;
+    _auth=FirebaseAuth.instance.authStateChanges().listen((user){
+      if(!mounted||user?.uid==_uid)return;
+      _generation++;_busy=false;
+      setState((){_uid=user?.uid;_items=[];});
+      unawaited(_load());
+    });
+    unawaited(_load());
+    _refresh=Timer.periodic(const Duration(seconds:30),(_){
+      if(widget.active&&_foreground)unawaited(_load());
+    });
+    _motion=Timer.periodic(const Duration(milliseconds:40),(_){
+      if(!mounted||!widget.active||!_foreground||_touching||_reduce||
+          !(ModalRoute.of(context)?.isCurrent??false)||!_scroll.hasClients)return;
+      final p=_scroll.position;
+      if(!p.hasContentDimensions||p.maxScrollExtent<=0||p.isScrollingNotifier.value)return;
+      if(p.pixels>=p.maxScrollExtent-.5)_direction=-1;
+      if(p.pixels<=.5)_direction=1;
+      _scroll.jumpTo((p.pixels+_direction*1.1).clamp(0.0,p.maxScrollExtent).toDouble());
+    });
+  }
+  @override void didChangeDependencies(){super.didChangeDependencies();_reduce=MediaQuery.of(context).disableAnimations;}
+  @override void didUpdateWidget(covariant _MayaPremiereShelf oldWidget){
+    super.didUpdateWidget(oldWidget);if(widget.active&&!oldWidget.active)unawaited(_load());
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){_foreground=state==AppLifecycleState.resumed;if(_foreground&&widget.active)unawaited(_load());}
+  Future<void> _load()async{
+    if(_busy||!mounted||_uid==null)return;
+    final generation=++_generation,uid=_uid;
+    _busy=true;
+    try{
+      final user=FirebaseAuth.instance.currentUser;
+      final token=await user?.getIdToken();
+      if(token==null||user?.uid!=uid)return;
+      final uri=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'category':'all','page':'1'});
+      final response=await http.get(uri,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
+      if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
+      if(response.statusCode==401||response.statusCode==403){setState(()=>_items=[]);return;}
+      if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
+      final data=jsonDecode(response.body);
+      if(data is! Map||data['success']!=true||data['items'] is! List)return;
+      final seen=<String>{};
+      final rows=(data['items'] as List).whereType<Map>().where((row)=>row['draft']!=true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String))
+        .map((row)=>Map<String,dynamic>.from(row)).toList();
+      int time(Map<String,dynamic> row)=>row['publishedAt'] is num?(row['publishedAt'] as num).toInt():0;
+      rows.sort((a,b)=>time(b).compareTo(time(a)));
+      setState(()=>_items=rows.take(12).toList());
+    }catch(_){}finally{if(generation==_generation)_busy=false;}
+  }
+  void _open([Map<String,dynamic>? row]){
+    final uid=FirebaseAuth.instance.currentUser?.uid;
+    if(row!=null&&uid!=null&&uid==_uid){
+      final raw=row['telegramMessageUrl'];
+      final url=raw is String?Uri.tryParse(raw):null;
+      if(url!=null&&url.scheme=='https'&&url.host=='t.me'&&!url.hasPort&&url.userInfo.isEmpty&&!url.hasQuery&&!url.hasFragment&&RegExp(r'^/c/[1-9]\d{0,15}/[1-9]\d{0,15}$').hasMatch(url.path)){
+        Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(messageUrl:url.toString(),title:row['title'] as String,uid:uid)));
+        return;
+      }
+    }
+    Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const _MayaTelegramCinemaCatalog()));
+  }
+  @override void dispose(){_generation++;_motion?.cancel();_refresh?.cancel();unawaited(_auth?.cancel());_scroll.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  @override Widget build(BuildContext context){
+    if(_uid!=FirebaseAuth.instance.currentUser?.uid)return const SizedBox.shrink();
+    return Padding(padding:const EdgeInsets.fromLTRB(0,8,0,12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
+        const Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text('MayaJaal Premiere',style:TextStyle(fontSize:19,fontWeight:FontWeight.w800,letterSpacing:-.4)),
+          SizedBox(height:3),Text('Latest channel releases',style:TextStyle(fontSize:12,color:Colors.white54)),
+        ])),
+        TextButton(onPressed:()=>_open(),child:const Text('View all')),
+      ])),
+      const SizedBox(height:10),
+      if(_items.isEmpty) Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:InkWell(onTap:()=>_open(),borderRadius:BorderRadius.circular(13),child:Container(
+        padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(13),border:Border.all(color:AppThemes.kBorder)),
+        child:const Row(children:[Icon(Icons.auto_awesome_outlined,color:AppThemes.kGreen),SizedBox(width:12),Expanded(child:Text('Explore Premiere',style:TextStyle(fontWeight:FontWeight.w600))),Icon(Icons.chevron_right_rounded)])))),
+      if(_items.isNotEmpty) SizedBox(height:214,child:Listener(
+        onPointerDown:(_)=>_touching=true,onPointerUp:(_)=>_touching=false,onPointerCancel:(_)=>_touching=false,
+        child:ListView.separated(controller:_scroll,scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16),
+          itemCount:_items.length,separatorBuilder:(_,__)=>const SizedBox(width:12),itemBuilder:(context,index){
+            final row=_items[index];final id=row['id'] as String;final version=row['thumbnailVersion']?.toString()??'0';
+            return SizedBox(width:118,child:InkWell(onTap:()=>_open(row),borderRadius:BorderRadius.circular(13),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:118,height:161,child:Stack(fit:StackFit.expand,children:[
+                const ColoredBox(color:AppThemes.kCardBg),
+                if(row['thumbnailAvailable']==true&&_uid!=null)
+                  _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_uid,id,version])),uid:_uid!,id:id,version:version,ownerPreview:false,width:118,height:161,fit:BoxFit.contain)
+                else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:30)),
+                const Positioned(bottom:8,right:8,child:Icon(Icons.play_circle_fill,color:Colors.white,size:27,shadows:[Shadow(color:Colors.black,blurRadius:8)])),
+              ]))),
+              const SizedBox(height:7),Text(row['title'] as String,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
+            ])));
+          }),
+      )),
+    ]));
+  }
+}
+
 class _MayaOwnerCatalogThumb extends StatefulWidget {
   const _MayaOwnerCatalogThumb({super.key, required this.uid,
-    required this.id, required this.version, required this.ownerPreview});
+    required this.id, required this.version, required this.ownerPreview,this.width=86,this.height=56,this.fit=BoxFit.contain});
   final String uid, id, version;
   final bool ownerPreview;
+  final double width,height;
+  final BoxFit fit;
   @override
   State<_MayaOwnerCatalogThumb> createState() => _MayaOwnerCatalogThumbState();
 }
@@ -1487,7 +1604,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
   }
   @override
   Widget build(BuildContext context) => SizedBox(
-    width: 86, height: 56,
+    width: widget.width, height: widget.height,
     child: ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: FutureBuilder<Uint8List?>(
@@ -1497,7 +1614,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
           if (data == null || FirebaseAuth.instance.currentUser?.uid != widget.uid) {
             return const Icon(Icons.movie_outlined);
           }
-          return Image.memory(data, fit: BoxFit.contain,
+          return Image.memory(data, fit: widget.fit,
             errorBuilder: (_, __, ___) => const Icon(Icons.movie_outlined));
         },
       ),
