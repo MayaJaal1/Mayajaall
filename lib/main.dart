@@ -7949,6 +7949,26 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _resolveError = '';
 
 
+  Widget _previewDetailFact(IconData icon, String label, String value, {bool verified = false}) =>
+    Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Container(width: 34, height: 34, decoration: BoxDecoration(
+        color: AppThemes.kGreen.withOpacity(.09), borderRadius: BorderRadius.circular(10)),
+        child: Icon(icon, size: 17, color: AppThemes.kGreen)),
+      const SizedBox(width: 9),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label, style: const TextStyle(fontFamily: 'Roboto', fontSize: 12,
+          color: Colors.white60, fontWeight: FontWeight.w500)),
+        const SizedBox(height: 4),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Flexible(child: Text(value.trim().isEmpty ? 'Not available' : value,
+            maxLines: 3, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontFamily: 'Roboto', fontSize: 14,
+              color: Colors.white, height: 1.3, fontWeight: FontWeight.w600))),
+          if (verified) ...[const SizedBox(width: 4), const Icon(Icons.verified_rounded, size: 15, color: AppThemes.kGreen)],
+        ]),
+      ])),
+    ]);
+
   @override
   void initState() {
     super.initState();
@@ -8628,249 +8648,51 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   const SizedBox(height: 14),
 
                   Container(
-                    padding: const EdgeInsets.all(12),
+                    width: double.infinity,
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
                     decoration: BoxDecoration(
                       color: AppThemes.kCardBg,
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(18),
                       border: Border.all(color: AppThemes.kBorder),
                     ),
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: Colors.black,
-                                border: Border.all(color: AppThemes.kBorder),
-                              ),
-                              child: const Icon(
-                                Icons.video_collection_outlined,
-                                color: AppThemes.kGreen,
-                                size: 18,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'FILE NAME',
-                                    style: TextStyle(
-                                      color: Colors.white.withOpacity(0.4),
-                                      fontSize: 8.5,
-                                      letterSpacing: 0.8,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 1),
-                                  Text(
-                                    _videoTitle,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: Divider(color: Colors.white10, height: 1),
-                        ),
-
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(8),
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: Colors.black,
-                                      border: Border.all(
-                                        color: AppThemes.kBorder,
-                                      ),
-                                    ),
-                                    child: const Icon(
-                                      Icons.person_outline,
-                                      color: AppThemes.kGreen,
-                                      size: 18,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'UPLOADER',
-                                          style: TextStyle(
-                                            color: Colors.white.withOpacity(
-                                              0.4,
-                                            ),
-                                            fontSize: 8.5,
-                                            letterSpacing: 0.8,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Row(
-                                          children: [
-                                            Flexible(
-                                              child: Text(
-                                                _uploaderName,
-                                                style: const TextStyle(
-                                                  color: AppThemes.kGreen,
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                            if (_isOwnerVerified) ...[
-                                              const SizedBox(width: 4),
-                                              const Icon(
-                                                Icons.verified,
-                                                color: AppThemes.kGreen,
-                                                size: 13,
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-
-                            Container(
-                              height: 35,
-                              width: 1,
-                              color: Colors.white10,
-                              margin: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                              ),
-                            ),
-
-                            Expanded(
-                              child: Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(8),
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: Colors.black,
-                                      border: Border.all(
-                                        color: AppThemes.kBorder,
-                                      ),
-                                    ),
-                                    child: const Icon(
-                                      Icons.sd_storage_outlined,
-                                      color: AppThemes.kNeonCyan,
-                                      size: 18,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          _isCinema ? 'QUALITY / DURATION' : 'FILE SIZE',
-                                          style: TextStyle(
-                                            color: Colors.white.withOpacity(
-                                              0.4,
-                                            ),
-                                            fontSize: 8.5,
-                                            letterSpacing: 0.8,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          _videoSize.isNotEmpty
-                                              ? _videoSize
-                                              : _isCinema?'Auto quality':'Size pending',
-                                          style: const TextStyle(
-                                            color: AppThemes.kNeonCyan,
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-
-                        if (_videoAge.isNotEmpty) ...[
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Divider(color: Colors.white10, height: 1),
-                          ),
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: Colors.black,
-                                  border: Border.all(color: AppThemes.kBorder),
-                                ),
-                                child: const Icon(
-                                  Icons.calendar_today_outlined,
-                                  color: AppThemes.kGold,
-                                  size: 18,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'UPLOADED',
-                                      style: TextStyle(
-                                        color: Colors.white.withOpacity(0.4),
-                                        fontSize: 8.5,
-                                        letterSpacing: 0.8,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 1),
-                                    Text(
-                                      _videoAge,
-                                      style: const TextStyle(
-                                        color: AppThemes.kGold,
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const Row(children: [
+                        Icon(Icons.movie_filter_outlined, color: AppThemes.kGreen, size: 18),
+                        SizedBox(width: 8),
+                        Text('Video details', style: TextStyle(fontFamily: 'Roboto', fontSize: 15,
+                          fontWeight: FontWeight.w700, letterSpacing: .1)),
+                      ]),
+                      const SizedBox(height: 14),
+                      const Text('File name', style: TextStyle(fontFamily: 'Roboto', fontSize: 12,
+                        fontWeight: FontWeight.w500, color: Colors.white60)),
+                      const SizedBox(height: 5),
+                      Text(_videoTitle, maxLines: 3, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontFamily: 'Roboto', fontSize: 16,
+                          fontWeight: FontWeight.w700, height: 1.35, color: Colors.white)),
+                      const SizedBox(height: 14),
+                      const Divider(height: 1, color: Colors.white12),
+                      const SizedBox(height: 14),
+                      LayoutBuilder(builder: (context, constraints) {
+                        final wide = constraints.maxWidth >= 280 && MediaQuery.textScalerOf(context).scale(1) <= 1.3;
+                        final uploader = _previewDetailFact(Icons.person_outline_rounded, 'Uploaded by',
+                          _uploaderName, verified: _isOwnerVerified);
+                        final size = _previewDetailFact(Icons.sd_storage_outlined,
+                          _isCinema ? 'Quality / duration' : 'File size',
+                          _videoSize.isNotEmpty ? _videoSize : 'Not available');
+                        if (!wide) return Column(children: [uploader, const SizedBox(height: 14), size]);
+                        return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Expanded(child: uploader),
+                          const SizedBox(width: 14),
+                          Expanded(child: size),
+                        ]);
+                      }),
+                      if (_videoAge.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        const Divider(height: 1, color: Colors.white12),
+                        const SizedBox(height: 14),
+                        _previewDetailFact(Icons.calendar_today_outlined, 'Uploaded', _videoAge),
                       ],
-                    ),
+                    ]),
                   ),
                   const SizedBox(height: 14),
                   SizedBox(
