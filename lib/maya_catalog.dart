@@ -1212,6 +1212,71 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     return (n ~/ 3600).toString() + 'h ' + ((n % 3600) ~/ 60).toString() + 'm';
   }
 
+  String? _seriesKey(Map<String, dynamic> row) {
+    final name = row['seriesTitle'];
+    if (name is! String || name.trim().isEmpty ||
+        !const {'series', 'anime'}.contains(row['category'])) return null;
+    return jsonEncode([row['category'], name.trim().toLowerCase(), row['year'] ?? 0]);
+  }
+
+  String _episodeLabel(Map<String, dynamic> row) {
+    final first = row['episodeStart'];
+    final last = row['episodeEnd'];
+    if (first is! int) return row['title'] as String;
+    if (last is int && last > first) return 'Episodes $first–$last (combined)';
+    return 'Episode $first';
+  }
+
+  String _details(Map<String, dynamic> row) {
+    final bytes = row['size'];
+    final size = bytes is num && bytes > 0
+        ? (bytes / (1024 * 1024)).toStringAsFixed(1) + ' MiB' : '';
+    final quality = row['quality'];
+    return [
+      if (quality is String && quality.isNotEmpty) quality,
+      _duration(row['duration']),
+      if (size.isNotEmpty) size,
+    ].join(' · ');
+  }
+
+  List<Widget> _catalogCards(BuildContext context) {
+    final widgets = <Widget>[];
+    String? previousGroup;
+    int? previousSeason;
+    for (final row in _rows) {
+      final group = _seriesKey(row);
+      final season = row['season'] is int ? row['season'] as int : null;
+      if (group != null && previousGroup != group) {
+        widgets.add(Padding(
+          padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+          child: Text(row['seriesTitle'] as String,
+            style: Theme.of(context).textTheme.titleLarge),
+        ));
+      }
+      if (group != null && (group != previousGroup || season != previousSeason)) {
+        widgets.add(Padding(
+          padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
+          child: Text(season == null ? 'Season unspecified' : 'Season $season',
+            style: Theme.of(context).textTheme.titleSmall),
+        ));
+      }
+      widgets.add(Card(
+        key: ValueKey(row['id']),
+        child: ListTile(
+          leading: Icon(group != null ? Icons.video_library_outlined : Icons.movie_outlined),
+          title: Text(group == null ? row['title'] as String : _episodeLabel(row)),
+          subtitle: Text(_details(row)),
+          trailing: const Icon(Icons.info_outline),
+          onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Telegram native playback is not available yet.'))),
+        ),
+      ));
+      previousGroup = group;
+      previousSeason = season;
+    }
+    return widgets;
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
@@ -1254,15 +1319,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
           if (_rows.isEmpty && !_loading && _error.isEmpty)
             const Padding(padding: EdgeInsets.all(24),
               child: Text('No approved videos have been published yet.')),
-          for (final row in _rows)
-            Card(child: ListTile(
-              leading: const Icon(Icons.movie_outlined),
-              title: Text(row['title'] as String),
-              subtitle: Text(row['category'].toString() + ' · ' + _duration(row['duration'])),
-              trailing: const Icon(Icons.info_outline),
-              onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Telegram native playback is not available yet.'))),
-            )),
+          ..._catalogCards(context),
           if (_nextPage != null)
             TextButton(onPressed: _loading ? null : () => unawaited(_load(more: true)),
               child: const Text('Load more')),
