@@ -12952,6 +12952,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool _recordedPlayback = false;
   int _adPlayMs = 0;
   bool _playbackHealthRecorded = false;
+  bool _playbackFailureRecorded = false;
+  int _playbackEvidenceMs = 0;
   bool _adPreloadRequested = false;
   final MayaVideoAdSchedule _adSchedule = MayaVideoAdSchedule();
   final Stopwatch _adClock = Stopwatch()..start();
@@ -13275,6 +13277,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _queueAdResume();
         _syncPipEligibility();
       }
+      if (mounted && _cinema && _hasError && !_playbackFailureRecorded) {
+        _playbackFailureRecorded = true;
+        _playbackHealthRecorded = false;
+        _playbackEvidenceMs = 0;
+        final source = Uri.tryParse(widget.sourcePageUrl);
+        if (source != null) {
+          unawaited(MayaPlaybackHealth.record(source,false).catchError((Object _){}));
+        }
+      }
       if (mounted && _isInitialized) {
         if (_playing) unawaited(_saveCinemaProgress());
         _watchEpisodeEnd();
@@ -13304,7 +13315,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             advance > 0 &&
             advance <= elapsed * 3 + 350) {
           _adPlayMs += elapsed;
-          if (_cinema && !_playbackHealthRecorded && _adPlayMs >= 2000) {
+          if (_cinema) _playbackEvidenceMs += elapsed;
+          if (_cinema && !_playbackHealthRecorded && _playbackEvidenceMs >= 2000) {
             _playbackHealthRecorded = true;
             unawaited(MayaPlaybackHealth.record(Uri.parse(widget.sourcePageUrl),true).catchError((Object _){}));
           }
@@ -13897,6 +13909,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _pendingPlay = playWhenReady;
     unawaited(_mayaKeepAwake(false));
     final attempt = ++_playbackAttempt;
+    _playbackFailureRecorded = false;
+    _playbackHealthRecorded = false;
+    _playbackEvidenceMs = 0;
+    _lastAdPosition = null;
     final previousPreparation = _cinemaPreparation;
     if (previousPreparation != null && !previousPreparation.isCompleted) previousPreparation.complete(null);
     _cinemaPreparation = null;
