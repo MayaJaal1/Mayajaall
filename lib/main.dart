@@ -1304,7 +1304,7 @@ class LegalPolicyDialog {
       ),
       (
         'In-app advertising and privacy',
-        'MayaJaal is supported by advertising from Start.io and InMobi, where enabled. Ad SDKs may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. Limited ads may be delivered automatically where permitted for the audience and region. Where permission is required, the relevant SDK remains disabled until an appropriate choice is made. Manage or withdraw your data choice in App Settings > Privacy preferences. Advertising clicks are optional and never required for playback, downloads or creator earnings.',
+        'MayaJaal is supported by advertising from Start.io, where enabled. Ad SDKs may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. Limited ads may be delivered automatically where permitted for the audience and region. Where permission is required, the relevant SDK remains disabled until an appropriate choice is made. Manage or withdraw your data choice in App Settings > Privacy preferences. Advertising clicks are optional and never required for playback, downloads or creator earnings.',
       ),
       (
         '5. Content and sharing',
@@ -6387,7 +6387,7 @@ class _HomeScreenState extends State<HomeScreen>
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
-                  vertical: 8,
+                  vertical: 3,
                 ),
                 child: Container(
                   decoration: BoxDecoration(
@@ -6399,7 +6399,7 @@ class _HomeScreenState extends State<HomeScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.only(left: 14, top: 10),
+                        padding: const EdgeInsets.only(left: 10, top: 5),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
@@ -6434,9 +6434,9 @@ class _HomeScreenState extends State<HomeScreen>
                           ),
                         ),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 3),
                       Padding(
-                        padding: const EdgeInsets.all(10),
+                        padding: const EdgeInsets.fromLTRB(6, 2, 6, 6),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
@@ -6543,21 +6543,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
-                child: Card(
-                  color: AppThemes.kCardBg,
-                  child: ListTile(
-                    leading: const Icon(Icons.video_library_outlined, color: AppThemes.kGreen),
-                    title: const Text('Telegram Cinema'),
-                    subtitle: const Text('Channel catalog and private owner preview'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => Navigator.of(context).push<void>(
-                      MaterialPageRoute(builder: (_) => const _MayaTelegramCinemaCatalog()),
-                    ),
-                  ),
-                ),
-              ),
+              _MayaChannelSpotlight(active:widget.adsActive),
 
               MayaCinemaHomeShelf(active:widget.adsActive),
 
@@ -7940,8 +7926,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool _isTeraBox = false;
   bool _isCinema = false;
   MayaCinemaSession? _previewCinema;
-  bool _previewAdRequested = false;
-  Future<String?>? _previewAd;
   bool _previewForeground = true;
   final MayaPreviewClock _previewClock = MayaPreviewClock();
 
@@ -8125,10 +8109,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         _countdown = _previewClock.remaining;
         if (_previewClock.ready) { timer.cancel(); _isReadyToPlay = true; }
       });
-      if (!_previewAdRequested && _countdown <= 8) {
-        _previewAdRequested = true;
-        _previewAd = MayaAds.preloadFirstVideo(context);
-      }
       // The timer unlocks Play; only a user tap starts playback.
     });
   }
@@ -8300,10 +8280,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     if (_isCinema) {
       setState(() => _loadingPlayback = true);
       try {
-        if (_previewAd != null) {
-          await MayaAds.videoTransition(context, placement: 'cinema preview complete',
-            prepared: _previewAd!.timeout(const Duration(milliseconds: 500), onTimeout: () => null));
-        }
         if (!mounted) return;
         // Metadata is optional. Transfer the session independently of the
         // displayed quality/runtime and leave stream validation to the player.
@@ -8397,10 +8373,16 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     );
   }
 
-  Widget _buildProfessionalCountdown()=>Positioned(top:10,right:10,child:Container(
-    padding:const EdgeInsets.symmetric(horizontal:10,vertical:7),
-    decoration:BoxDecoration(color:Colors.black87,borderRadius:BorderRadius.circular(20),border:Border.all(color:AppThemes.kRed.withOpacity(.65))),
-    child:Row(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.timer_outlined,size:15,color:Colors.white70),const SizedBox(width:5),Text('$_countdown s',style:const TextStyle(color:Colors.white,fontWeight:FontWeight.w700))]),
+  Widget _buildProfessionalCountdown()=>Center(child:Container(
+    width:100,height:100,padding:const EdgeInsets.all(9),
+    decoration:BoxDecoration(color:Colors.black87,shape:BoxShape.circle,border:Border.all(color:AppThemes.kRed.withOpacity(.65))),
+    child:Stack(fit:StackFit.expand,children:[
+      CircularProgressIndicator(value:(10-_countdown)/10,strokeWidth:3,backgroundColor:Colors.white12,color:AppThemes.kRed),
+      Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Text('$_countdown',style:const TextStyle(fontSize:30,fontWeight:FontWeight.w800,color:Colors.white)),
+        const Text('READY IN',style:TextStyle(fontSize:9,letterSpacing:1.2,color:Colors.white70)),
+      ])),
+    ]),
   ));
 
   Widget _buildRedSnakePlayButton()=>MayaSnakePlayButton(key:const ValueKey('preview_manual_play'),onPressed:_launchNativePlayer,loading:_loadingPlayback);
@@ -8570,10 +8552,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                               ),
                             if(_isResolving)const Positioned(bottom:12,left:12,right:12,child:Text('Loading video details…',style:TextStyle(color:Colors.white70,fontSize:11))),
                             if(_resolveError.isNotEmpty)Positioned(bottom:12,left:12,right:12,child:Text(_resolveError,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:11))),
-                            if (!_isReadyToPlay &&
-                                !_isResolving &&
-                                _resolveError.isEmpty)
+                            if (!_isReadyToPlay && !_isResolving && _resolveError.isEmpty)
                               _buildProfessionalCountdown(),
+                            if (_isReadyToPlay && (_isCinema || (!_isResolving && _resolveError.isEmpty)))
+                              Center(child: SizedBox(width: 210, child: _buildRedSnakePlayButton())),
                             Positioned(
                               top: 6,
                               left: 6,
@@ -8608,31 +8590,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   const SizedBox(height: 12),
 
                   const MayaAdSlot(key: ValueKey('waiting_above_play')),
-                  const SizedBox(height: 16),
-                  if (_isReadyToPlay && (_isCinema || (!_isResolving && _resolveError.isEmpty)))
-                    _buildRedSnakePlayButton()
-                  else if (!_isResolving && _resolveError.isEmpty)
-                    Container(
-                      width: double.infinity,
-                      height: 58,
-                      decoration: BoxDecoration(
-                        color: Colors.white10,
-                        borderRadius: BorderRadius.circular(29),
-                      ),
-                      child: Center(
-                        child: Text(
-                          'PLEASE WAIT $_countdown SEC...',
-                          style: const TextStyle(
-                            color: Colors.white54,
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.5,
-                          ),
-                        ),
-                      ),
-                    ),
-
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 8),
                   const MayaAdSlot(key: ValueKey('waiting_below_play')),
                   const SizedBox(height: 14),
 
@@ -8666,7 +8624,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'FILE NAME',
+                                    'VIDEO TITLE',
                                     style: TextStyle(
                                       color: Colors.white.withOpacity(0.4),
                                       fontSize: 8.5,
@@ -13418,7 +13376,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               _adPlayMs < 10000 &&
               _firstVideoPreload == null &&
               MayaAds.canShow &&
-              (MayaAds.startEnabled || MayaAds.inmobiEnabled)) {
+              MayaAds.startEnabled) {
             _firstVideoPreload = MayaAds.preloadFirstVideo(context);
           }
           if (MayaAds.scheduledVideoAvailable) {
