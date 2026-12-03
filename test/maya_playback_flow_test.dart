@@ -64,7 +64,14 @@ void main() {
     expect(schedule.add(1), 10);
     expect(schedule.add(1), isNull);
     expect(schedule.add(49999), 60);
-    expect(schedule.add(540000), 600);
+    expect(schedule.add(240000), 300);
+    expect(schedule.add(600000), 900);
+    expect(schedule.add(900000), 1800);
+    expect(schedule.add(1800000), 3600);
+    expect(schedule.add(3600000), 7200);
+    expect(schedule.add(7200000), 14400);
+    expect(schedule.add(3600000), 18000);
+    expect(schedule.add(12000000), 30000);
     expect(schedule.add(1), isNull);
   });
 }
