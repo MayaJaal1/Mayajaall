@@ -1340,6 +1340,24 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     }
   }
 
+  Uri? _telegramPost(Map<String, dynamic> row) {
+    final raw = row['telegramMessageUrl'];
+    final url = raw is String ? Uri.tryParse(raw) : null;
+    if (url == null || url.scheme != 'https' || url.host != 't.me' ||
+        url.hasPort || url.userInfo.isNotEmpty || url.hasQuery || url.hasFragment ||
+        !RegExp(r'^/c/[1-9]\d{0,15}/[1-9]\d{0,15}$').hasMatch(url.path)) return null;
+    return url;
+  }
+
+  void _openTelegramNative(Map<String, dynamic> row) {
+    final url = _telegramPost(row);
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (url == null || uid == null || uid != _catalogUid) return;
+    Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
+      MayaTelegramNativeScreen(messageUrl: url.toString(),
+        title: row['title'] as String, uid: uid)));
+  }
+
   List<Widget> _catalogCards(BuildContext context) {
     final widgets = <Widget>[];
     String? previousGroup;
@@ -1376,10 +1394,10 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
                 child: Icon(Icons.movie_outlined)),
           title: Text(group == null ? row['title'] as String : _episodeLabel(row)),
           subtitle: Text(row['draft'] == true ? 'Private draft · ' + _details(row) : _details(row)),
-          trailing: Icon(row['draft'] != true && row['playbackAvailable'] == true
+          trailing: Icon(_telegramPost(row) != null
               ? Icons.play_circle_fill : Icons.info_outline),
-          onTap: row['draft'] != true && row['playbackAvailable'] == true
-              ? () => unawaited(_playPublished(row))
+          onTap: _telegramPost(row) != null
+              ? () => _openTelegramNative(row)
               : () => showModalBottomSheet<void>(
             context: context,
             builder: (ctx) => SafeArea(child: Padding(
