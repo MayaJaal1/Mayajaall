@@ -27,6 +27,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MayaTelegramStorage.register(this, flutterEngine.dartExecutor.binaryMessenger)
         captureShare(intent)
         val ads = MayaAdsBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         mayaAdsBridge = ads
