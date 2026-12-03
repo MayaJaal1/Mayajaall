@@ -65,7 +65,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with WidgetsB
   void _applyShelf(MayaCatalogPage page) {
     if (!mounted || page.items.isEmpty) return;
     _sourceItems=MayaCatalogDisplay.distinct(page.items);
-    final items=_sourceItems.where((t)=>!widget.readyOnly||MayaPlaybackHealth.rank(t.uri)>0).toList();
+    final items=_sourceItems.where((t)=>!widget.readyOnly||MayaPlaybackHealth.rank(t.uri)==2).toList();
     setState(() { _items=items; _visibleItems=items; });
     unawaited(_rankShelf());
     _scheduleAdvance();
@@ -108,7 +108,12 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with WidgetsB
     super.initState();WidgetsBinding.instance.addObserver(this);MayaPlaybackHealth.changes.addListener(_healthChanged);unawaited(MayaPlaybackHealth.load().then((_)=>_healthChanged()));
     _shelfUpdates=MayaCatalogRepository.shared.updates.stream.listen(_applyShelf);
     _listen();
-    _refresh=Timer.periodic(const Duration(seconds:30),(_){if(widget.active&&(ModalRoute.of(context)?.isCurrent??false)&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)_listen(force:true);});
+    _refresh=Timer.periodic(const Duration(seconds:30),(_){
+      if(!widget.active||(ModalRoute.of(context)?.isCurrent??false)==false||
+          WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
+      if(widget.readyOnly){_healthChanged();return;}
+      _listen(force:true);
+    });
   }
   void _healthChanged(){if(mounted&&widget.readyOnly&&_sourceItems.isNotEmpty)_applyShelf(MayaCatalogPage(items:_sourceItems,page:1));}
   void _listen({bool force=false}){_feed?.cancel();_feed=MayaCatalogRepository.shared.watchPage(force:force).listen(_applyShelf,onError:(Object _){});}
