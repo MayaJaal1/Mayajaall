@@ -615,23 +615,63 @@ jobs:
           if [[ -n "$value" ]]; then args+=("--dart-define=$name=$value"); fi
         done
         flutter build apk "${args[@]}"
+        mkdir -p release-builds
+        cp build/app/outputs/flutter-apk/app-release.apk release-builds/MayaJaal.apk
+        # Keep the universal APK for compatibility; offer a smaller phone-specific APK.
+        flutter build apk --target-platform=android-arm64 --split-per-abi "${args[@]}"
+        cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release-builds/MayaJaal-arm64.apk
       shell: bash
     - name: Verify and stage APK
       shell: bash
       run: |
         set -euo pipefail
-        apk="build/app/outputs/flutter-apk/app-release.apk"
-        test -s "$apk" || { echo "::error::APK output missing."; exit 1; }
-        mkdir -p release-builds
-        cp "$apk" release-builds/MayaJaal.apk
+        test -s release-builds/MayaJaal.apk || { echo "::error::Universal APK missing."; exit 1; }
+        test -s release-builds/MayaJaal-arm64.apk || { echo "::error::ARM64 APK missing."; exit 1; }
         signer=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner -type f | sort -V | tail -n 1)
         test -n "$signer" || { echo "::error::apksigner missing from Android SDK."; exit 1; }
         "$signer" verify --verbose release-builds/MayaJaal.apk
+        "$signer" verify --verbose release-builds/MayaJaal-arm64.apk
+        python3 - <<'PYSIZE'
+        import pathlib, zipfile, os
+        from collections import defaultdict
+        lines=['## APK size audit','']
+        for apk in pathlib.Path('release-builds').glob('*.apk'):
+            lines.append(f'### {apk.name}: {apk.stat().st_size/1_000_000:.2f} MB')
+            with zipfile.ZipFile(apk) as z:
+                groups=defaultdict(int)
+                for f in z.infolist():
+                    parts=f.filename.split('/')
+                    if len(parts)>2 and parts[0]=='lib':
+                        groups['/'.join(parts[:2])]+=f.compress_size
+                if apk.name.endswith('-arm64.apk') and set(groups)!={'lib/arm64-v8a'}:
+                    raise SystemExit('Unexpected native ABI contents in ARM64 APK')
+                for name,size in sorted(groups.items()):
+                    lines.append(f'- {name}: {size/1_000_000:.2f} MB')
+                lines.append('Largest packaged files:')
+                for f in sorted(z.infolist(),key=lambda f:f.compress_size,reverse=True)[:10]:
+                    lines.append(f'- {f.filename}: {f.compress_size/1_000_000:.2f} MB')
+        output='\n'.join(lines)+'\n'
+        print(output)
+        with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write(output)
+        pathlib.Path('release-builds/apk-size-audit.txt').write_text(output)
+        PYSIZE
     - name: Upload APK artifact
       uses: actions/upload-artifact@v4
       with:
         name: MayaJaal-APK
         path: release-builds/MayaJaal.apk
+        if-no-files-found: error
+    - name: Upload smaller ARM64 APK
+      uses: actions/upload-artifact@v4
+      with:
+        name: MayaJaal-APK-ARM64
+        path: release-builds/MayaJaal-arm64.apk
+        if-no-files-found: error
+    - name: Upload APK size audit
+      uses: actions/upload-artifact@v4
+      with:
+        name: MayaJaal-APK-Size-Audit
+        path: release-builds/apk-size-audit.txt
         if-no-files-found: error
     - name: Build release AAB
       env:
@@ -688,6 +728,7 @@ jobs:
         token: ${{ secrets.PAT_TOKEN }}
         files: |
           release-builds/MayaJaal.apk
+          release-builds/MayaJaal-arm64.apk
           release-builds/MayaJaal.aab
         body: |
           MayaJaal Android Release.
