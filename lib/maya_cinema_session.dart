@@ -9,6 +9,7 @@ import 'maya_catalog_player_script.dart';
 import 'maya_cinema_links.dart';
 import 'maya_cinema_media.dart';
 import 'maya_cinema_observer.dart';
+import 'maya_cinema_readiness.dart';
 
 /// One preparation job survives the countdown-to-player route change.
 /// Android retains the source session and the player is buffered before handoff.
@@ -250,10 +251,12 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (event.betterPlayerEventType == BetterPlayerEventType.exception) ready.completeError(const MayaCinemaSourceException('The selected source could not be buffered.'));
     });
     unawaited(ready.future.catchError((Object _) {}));
-    await controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
-      headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null)).timeout(const Duration(seconds:20));
-    await ready.future.timeout(const Duration(seconds:20));
-    if (!_disposed) status.value = 'Ready to play';
+    await MayaCinemaReadiness.wait(
+      controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
+        headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null)),
+      ready.future,
+    );
+    if (!_disposed && identical(_controller, controller)) status.value = 'Ready to play';
   }
   Future<BetterPlayerController?> takeController() async {
     await media;
