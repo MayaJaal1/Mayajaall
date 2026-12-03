@@ -44,6 +44,7 @@ import 'package:photo_manager_image_provider/photo_manager_image_provider.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:webview_flutter/webview_flutter.dart';
 import 'maya_catalog_data.dart';
+import 'maya_telegram_native.dart';
 import 'maya_catalog_player_script.dart';
 
 part 'maya_catalog.dart';
