@@ -64,7 +64,9 @@ void main() {
     expect(schedule.add(1), 10);
     expect(schedule.add(1), isNull);
     expect(schedule.add(49999), 60);
-    expect(schedule.add(540000), 600);
+    expect(schedule.add(240000), 300);
+    expect(schedule.add(600000), 900);
+    expect(MayaVideoAdSchedule.seconds,[10,60,300,900,1800,3600,7200,14400,18000,30000]);
     expect(schedule.add(1), isNull);
   });
 }
