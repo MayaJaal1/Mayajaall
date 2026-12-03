@@ -16994,6 +16994,12 @@ class MayaDownloads {
       if (received==0 || extension==null || expected>=0 && received!=expected) {
         throw const FormatException('Incomplete download.');
       }
+      final prefix = await partial.openRead(0, math.min(received, 4096))
+          .fold<List<int>>(<int>[], (bytes, chunk) => bytes..addAll(chunk));
+      final actualFormat = MayaCinemaProbe.downloadFormat(prefix, uri: source);
+      extension = '.$actualFormat';
+      mime = actualFormat == 'mkv' ? 'video/x-matroska'
+          : actualFormat == 'webm' ? 'video/webm' : 'video/mp4';
       final filename = name.toLowerCase().endsWith(extension) ? name : '$name$extension';
       final completed = await partial.rename('${folder.path}/${id}_$filename');
       // Publish only a fully received file. A failed public export must not

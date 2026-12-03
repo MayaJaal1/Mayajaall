@@ -315,7 +315,7 @@ public final class MayaCinemaResolver {
         void readDocument(){
             if(disposed || stopped || documentReply==null)return;
             if(!prepare.isEmpty())web.evaluateJavascript(prepare,null);
-            String selector=titleDocument?"main h1,h1.entry-title,h1.font-display,h1.font-bebas,.data h1,.videodetails h1":"a[href*=\\\"/movie/\\\"] img,a[href*=\\\"/tv/\\\"] img,a[href*=\\\"/watch/\\\"] img,a[href*=\\\"/m/\\\"] img,a[href*=\\\"/movies/\\\"] img,a[href*=\\\"/series/\\\"] img";
+            String selector=titleDocument?"h1,main h1,h1.entry-title,h1.font-display,h1.font-bebas,.data h1,.videodetails h1":"a[href*=\\\"/movie/\\\"] img,a[href*=\\\"/tv/\\\"] img,a[href*=\\\"/watch/\\\"] img,a[href*=\\\"/m/\\\"] img,a[href*=\\\"/movies/\\\"] img,a[href*=\\\"/series/\\\"] img";
             String js="(()=>{if(((location.hostname==='nightflix.st' && location.pathname.startsWith('/watch/tv/')) || (location.hostname==='7reels.cc' && location.pathname.startsWith('/tv/'))) && document.documentElement.getAttribute('data-maya-episode-ready')!=='1')return '';const ready=document.querySelector('"+selector+"');"+
                 "if(!ready || document.querySelector('.cf-turnstile,.g-recaptcha,.h-captcha,input[name=cf-turnstile-response]') || /just a moment|attention required.*cloudflare/i.test(document.title) || /sorry,? you have been blocked/i.test(document.body?.innerText||''))return '';const copy=document.documentElement.cloneNode(true);copy.querySelectorAll('script,style,noscript,nav,header,footer').forEach(e=>e.remove());return copy.outerHTML.slice(0,1800000);})()";
             if(!titleDocument && !catalogScript.isEmpty())js=catalogScript;
