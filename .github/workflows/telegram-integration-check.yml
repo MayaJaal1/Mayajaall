@@ -30,7 +30,7 @@ jobs:
     - name: Checkout exact staging source
       uses: actions/checkout@v4
       with:
-        ref: f37076548c4dad73d472f0037eac4027e468d288
+        ref: f3e074a657643a993422f67d3697f43235be3892
         persist-credentials: false
     - name: Verify native workflow identity
       shell: bash
@@ -231,8 +231,7 @@ jobs:
       shell: bash
       env:
         MAYA_START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_NATIVE_ADS: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_run') && vars.MAYA_STARTIO_APPROVED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && vars.MAYA_STARTIO_APPROVED == 'true') }}
       run: |
         set -euo pipefail
         # This workflow owns these generated Gradle files. Keep one DSL per generated file.
@@ -247,18 +246,16 @@ jobs:
 
         mkdir -p android/app/src/main/java/com/mayajaal/online
         rm -f android/app/src/main/java/com/mayajaal/online/MayaAdsTrialActivity.java android/app/src/main/java/com/mayajaal/online/MayaVastTrialActivity.java
-        ads_enabled=false; start_enabled=false; inmobi_enabled=false
+        ads_enabled=false; start_enabled=false
         if [[ "$MAYA_NATIVE_ADS" == "true" ]]; then ads_enabled=true; fi
         if [[ "$ads_enabled" == "true" ]]; then
           if [[ "$MAYA_START_APPROVED" == "true" ]]; then start_enabled=true; fi
-          if [[ "$MAYA_INMOBI_APPROVED" == "true" ]]; then inmobi_enabled=true; fi
         fi
         cat > android/app/src/main/java/com/mayajaal/online/MayaAdsMode.java <<EOFMODE
         package com.mayajaal.online;
         public final class MayaAdsMode {
             public static final boolean ENABLED = $ads_enabled;
             public static final boolean START = $start_enabled;
-            public static final boolean INMOBI = $inmobi_enabled;
             private MayaAdsMode() {}
         }
         EOFMODE
@@ -507,7 +504,6 @@ jobs:
             implementation 'com.google.android.exoplayer:exoplayer-hls:2.19.1'
             implementation 'com.google.android.exoplayer:exoplayer-core:2.19.1'
             implementation 'com.google.android.exoplayer:extension-okhttp:2.19.1'
-            implementation 'com.inmobi.monetization:inmobi-ads-kotlin:11.5.1'
             implementation 'com.startapp:inapp-sdk:5.4.0'
             implementation 'androidx.media3:media3-exoplayer:1.4.1'
             implementation 'androidx.media3:media3-exoplayer-ima:1.4.1'
@@ -608,8 +604,8 @@ jobs:
         disable-animations: true
         emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
         script: |
-          flutter test integration_test/cinema_pipeline_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=f37076548c4dad73d472f0037eac4027e468d288
-          flutter test integration_test/audio_tracks_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=f37076548c4dad73d472f0037eac4027e468d288
+          flutter test integration_test/cinema_pipeline_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=f3e074a657643a993422f67d3697f43235be3892
+          flutter test integration_test/audio_tracks_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=f3e074a657643a993422f67d3697f43235be3892
           flutter test integration_test/telegram_native_test.dart -d emulator-5554
     - name: Build signed Telegram candidate APK
       env:
@@ -622,19 +618,15 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
-        MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_ADS_ENABLED: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_run') && vars.MAYA_STARTIO_APPROVED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && vars.MAYA_STARTIO_APPROVED == 'true') }}
       run: |
         set -euo pipefail
         args=(--release --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_ENABLED=true); fi
-        if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADS_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_CONTEXTUAL_APPROVED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then
           if [[ "$MAYA_STARTIO_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_ENABLED=true); fi
-          if [[ "$MAYA_INMOBI_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_INMOBI_ENABLED=true); fi
           if [[ "$MAYA_STARTIO_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_CONTEXTUAL_APPROVED=true); fi
         fi
         # Omit blank values so String.fromEnvironment defaults in Dart still work.
