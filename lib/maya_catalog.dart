@@ -1166,7 +1166,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     });
     unawaited(_load());
     _autoRefresh = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted && _ownerPreview && !_loading && _search.text.isEmpty &&
+      if (mounted && !_loading && _search.text.isEmpty &&
           _rows.length <= 60) unawaited(_load(quiet: true));
     });
   }
@@ -1249,7 +1249,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         _loading = false;
         _catalogStatus = _ownerPreview
             ? 'Private preview connected · ' + (data['total'] ?? _rows.length).toString() + ' imported records'
-            : (_ownerAvailable ? 'Published catalog · ' : 'Published catalog (owner preview not enabled for this login) · ') + _rows.length.toString() + ' loaded';
+            : 'Published catalog · ' + _rows.length.toString() + ' loaded';
       });
     } catch (_) {
       if (!mounted || generation != _generation) return;
@@ -1318,10 +1318,11 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       widgets.add(Card(
         key: ValueKey(row['id']),
         child: ListTile(
-          leading: row['draft'] == true && row['thumbnailAvailable'] == true &&
+          leading: row['thumbnailAvailable'] == true &&
               _catalogUid != null
             ? _MayaOwnerCatalogThumb(
-                key: ValueKey(jsonEncode([_catalogUid,row['id'],row['thumbnailVersion']])),
+                key: ValueKey(jsonEncode([_catalogUid,row['id'],row['draft'],row['thumbnailVersion']])),
+                ownerPreview: row['draft'] == true,
                 uid: _catalogUid!,
                 id: row['id'] as String,
                 version: row['thumbnailVersion']?.toString() ?? '0')
@@ -1426,8 +1427,9 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
 
 class _MayaOwnerCatalogThumb extends StatefulWidget {
   const _MayaOwnerCatalogThumb({super.key, required this.uid,
-    required this.id, required this.version});
+    required this.id, required this.version, required this.ownerPreview});
   final String uid, id, version;
+  final bool ownerPreview;
   @override
   State<_MayaOwnerCatalogThumb> createState() => _MayaOwnerCatalogThumbState();
 }
@@ -1444,7 +1446,8 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
           FirebaseAuth.instance.currentUser?.uid != widget.uid) return null;
       final request = http.Request('GET', Uri.https('www.mayajaal.online',
           '/api/telegram-cinema/catalog', {
-        'view': 'owner', 'thumbnail': widget.id, 'v': widget.version,
+        if (widget.ownerPreview) 'view': 'owner',
+        'thumbnail': widget.id, 'v': widget.version,
       }))..followRedirects = false;
       request.headers['Authorization'] = 'Bearer $token';
       final result = await _client.send(request).timeout(const Duration(seconds: 20));
