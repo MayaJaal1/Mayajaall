@@ -6546,21 +6546,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
-                child: Card(
-                  color: AppThemes.kCardBg,
-                  child: ListTile(
-                    leading: const Icon(Icons.video_library_outlined, color: AppThemes.kGreen),
-                    title: const Text('Telegram Cinema'),
-                    subtitle: const Text('Channel catalog and private owner preview'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => Navigator.of(context).push<void>(
-                      MaterialPageRoute(builder: (_) => const _MayaTelegramCinemaCatalog()),
-                    ),
-                  ),
-                ),
-              ),
+              _MayaPremiereShelf(active:widget.adsActive),
 
               MayaCinemaHomeShelf(active:widget.adsActive),
 
