@@ -1456,7 +1456,6 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
   String? _uid;
   bool _busy=false,_foreground=true,_touching=false,_reduce=false;
   int _generation=0;
-  int _direction=1;
   @override void initState(){
     super.initState();
     WidgetsBinding.instance.addObserver(this);
@@ -1476,9 +1475,13 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
           !(ModalRoute.of(context)?.isCurrent??false)||!_scroll.hasClients)return;
       final p=_scroll.position;
       if(!p.hasContentDimensions||p.maxScrollExtent<=0||p.isScrollingNotifier.value)return;
-      if(p.pixels>=p.maxScrollExtent-.5)_direction=-1;
-      if(p.pixels<=.5)_direction=1;
-      _scroll.jumpTo((p.pixels+_direction*1.1).clamp(0.0,p.maxScrollExtent).toDouble());
+      if(_items.length<2)return;
+      final cycle=_items.length*72.0;
+      // Decreasing the scroll offset moves posters from left to right.
+      // Repeated identical cycles make the wrap visually continuous.
+      if(p.maxScrollExtent<cycle*2)return;
+      final x=p.pixels<=1.0?cycle+p.pixels-1.0:p.pixels-1.0;
+      _scroll.jumpTo(x.clamp(0.0,p.maxScrollExtent).toDouble());
     });
   }
   @override void didChangeDependencies(){super.didChangeDependencies();_reduce=MediaQuery.of(context).disableAnimations;}
@@ -1524,36 +1527,45 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
   @override void dispose(){_generation++;_motion?.cancel();_refresh?.cancel();unawaited(_auth?.cancel());_scroll.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
   @override Widget build(BuildContext context){
     if(_uid!=FirebaseAuth.instance.currentUser?.uid)return const SizedBox.shrink();
-    return Padding(padding:const EdgeInsets.fromLTRB(0,8,0,12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
-        const Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text('MayaJaal Premiere',style:TextStyle(fontSize:19,fontWeight:FontWeight.w800,letterSpacing:-.4)),
-          SizedBox(height:3),Text('Latest channel releases',style:TextStyle(fontSize:12,color:Colors.white54)),
-        ])),
-        TextButton(onPressed:()=>_open(),child:const Text('View all')),
+    return Padding(padding:const EdgeInsets.fromLTRB(14,8,14,12),child:Material(
+      color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(16),
+      clipBehavior:Clip.antiAlias,
+      child:SizedBox(height:82,child:Column(children:[
+        SizedBox(height:29,child:InkWell(onTap:()=>_open(),child:Padding(
+          padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[
+            const Icon(Icons.auto_awesome_rounded,color:AppThemes.kGreen,size:15),
+            const SizedBox(width:7),
+            const Expanded(child:Text('MayaJaal Premiere',maxLines:1,overflow:TextOverflow.ellipsis,
+              style:TextStyle(fontSize:14,fontWeight:FontWeight.w800,letterSpacing:-.2))),
+            const Text('View all',style:TextStyle(fontSize:11,color:AppThemes.kDimGreen)),
+            const SizedBox(width:4),const Icon(Icons.chevron_right_rounded,size:16,color:AppThemes.kDimGreen),
+          ]),
+        ))),
+        if(_items.isEmpty) Expanded(child:InkWell(onTap:()=>_open(),child:const Center(
+          child:Text('Explore channel releases',style:TextStyle(fontSize:12,color:Colors.white60))))),
+        if(_items.isNotEmpty) Expanded(child:LayoutBuilder(builder:(context,box){
+          final repeat=_items.length<2?1:(box.maxWidth/(_items.length*72)).ceil()+4;
+          return Listener(
+            onPointerDown:(_)=>_touching=true,onPointerUp:(_)=>_touching=false,onPointerCancel:(_)=>_touching=false,
+            child:ListView.builder(controller:_scroll,scrollDirection:Axis.horizontal,
+              padding:const EdgeInsets.only(left:10,right:10,bottom:7),itemExtent:72,
+              itemCount:_items.length*repeat,itemBuilder:(context,index){
+                final row=_items[index%_items.length];final id=row['id'] as String;final version=row['thumbnailVersion']?.toString()??'0';
+                return Padding(padding:const EdgeInsets.only(right:8),child:Tooltip(message:row['title'] as String,child:InkWell(
+                  onTap:()=>_open(row),borderRadius:BorderRadius.circular(8),
+                  child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(fit:StackFit.expand,children:[
+                    const ColoredBox(color:AppThemes.kBg),
+                    if(row['thumbnailAvailable']==true&&_uid!=null)
+                      _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_uid,id,version,index])),uid:_uid!,id:id,version:version,ownerPreview:false,width:64,height:46,fit:BoxFit.contain)
+                    else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:20)),
+                    const Positioned(bottom:3,right:3,child:Icon(Icons.play_circle_fill,color:Colors.white,size:15,shadows:[Shadow(color:Colors.black,blurRadius:5)])),
+                  ])),
+                )));
+              }),
+          );
+        })),
       ])),
-      const SizedBox(height:10),
-      if(_items.isEmpty) Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:InkWell(onTap:()=>_open(),borderRadius:BorderRadius.circular(13),child:Container(
-        padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(13),border:Border.all(color:AppThemes.kBorder)),
-        child:const Row(children:[Icon(Icons.auto_awesome_outlined,color:AppThemes.kGreen),SizedBox(width:12),Expanded(child:Text('Explore Premiere',style:TextStyle(fontWeight:FontWeight.w600))),Icon(Icons.chevron_right_rounded)])))),
-      if(_items.isNotEmpty) SizedBox(height:214,child:Listener(
-        onPointerDown:(_)=>_touching=true,onPointerUp:(_)=>_touching=false,onPointerCancel:(_)=>_touching=false,
-        child:ListView.separated(controller:_scroll,scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16),
-          itemCount:_items.length,separatorBuilder:(_,__)=>const SizedBox(width:12),itemBuilder:(context,index){
-            final row=_items[index];final id=row['id'] as String;final version=row['thumbnailVersion']?.toString()??'0';
-            return SizedBox(width:118,child:InkWell(onTap:()=>_open(row),borderRadius:BorderRadius.circular(13),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-              ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:118,height:161,child:Stack(fit:StackFit.expand,children:[
-                const ColoredBox(color:AppThemes.kCardBg),
-                if(row['thumbnailAvailable']==true&&_uid!=null)
-                  _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_uid,id,version])),uid:_uid!,id:id,version:version,ownerPreview:false,width:118,height:161,fit:BoxFit.contain)
-                else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:30)),
-                const Positioned(bottom:8,right:8,child:Icon(Icons.play_circle_fill,color:Colors.white,size:27,shadows:[Shadow(color:Colors.black,blurRadius:8)])),
-              ]))),
-              const SizedBox(height:7),Text(row['title'] as String,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
-            ])));
-          }),
-      )),
-    ]));
+    ));
   }
 }
 
