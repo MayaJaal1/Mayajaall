@@ -458,6 +458,17 @@ jobs:
                 versionCode flutter.versionCode
                 versionName flutter.versionName
                 multiDexEnabled true
+                if (System.getenv('MAYA_ARM64_ONLY') == 'true') {
+                    ndk { abiFilters 'arm64-v8a' }
+                }
+            }
+
+            if (System.getenv('MAYA_ARM64_ONLY') == 'true') {
+                packagingOptions {
+                    jniLibs {
+                        excludes += ['lib/armeabi-v7a/**', 'lib/armeabi/**', 'lib/x86/**', 'lib/x86_64/**', 'lib/mips/**', 'lib/mips64/**']
+                    }
+                }
             }
 
             signingConfigs {
@@ -619,7 +630,7 @@ jobs:
         mkdir -p release-builds
         cp build/app/outputs/flutter-apk/app-release.apk release-builds/MayaJaal.apk
         # Keep the universal APK for compatibility; offer a smaller phone-specific APK.
-        flutter build apk --target-platform=android-arm64 "${args[@]}"
+        MAYA_ARM64_ONLY=true flutter build apk --target-platform=android-arm64 "${args[@]}"
         cp build/app/outputs/flutter-apk/app-release.apk release-builds/MayaJaal-arm64.apk
       shell: bash
     - name: Verify and stage APK
@@ -650,8 +661,14 @@ jobs:
                     parts=f.filename.split('/')
                     if len(parts)>2 and parts[0]=='lib':
                         groups['/'.join(parts[:2])]+=f.compress_size
-                if apk.name.endswith('-arm64.apk') and set(groups)!={'lib/arm64-v8a'}:
-                    raise SystemExit('Unexpected native ABI contents in ARM64 APK')
+                if apk.name.endswith('-arm64.apk'):
+                    native_abis={f.filename.split('/')[1] for f in z.infolist()
+                                 if f.filename.startswith('lib/') and f.filename.endswith('.so')}
+                    if native_abis!={'arm64-v8a'}:
+                        raise SystemExit('Unexpected native ABI contents in ARM64 APK: '+str(sorted(native_abis)))
+                    for required in ['lib/arm64-v8a/libapp.so','lib/arm64-v8a/libflutter.so']:
+                        if required not in z.namelist():
+                            raise SystemExit('Missing required native library: '+required)
                 for name,size in sorted(groups.items()):
                     lines.append(f'- {name}: {size/1_000_000:.2f} MB')
                 lines.append('Largest packaged files:')
