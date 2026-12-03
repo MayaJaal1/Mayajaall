@@ -214,7 +214,7 @@ class MayaCinemaHero extends StatelessWidget {
   final bool active;
   final MayaCatalogRepository? repository;
   const MayaCinemaHero({super.key,this.active=true,this.repository});
-  @override Widget build(BuildContext context)=>SizedBox(height:210,width:double.infinity,child:Stack(alignment:Alignment.center,children:[
+  @override Widget build(BuildContext context)=>SizedBox(height:182,width:double.infinity,child:Stack(alignment:Alignment.center,children:[
     Positioned.fill(child:MayaCinemaOrbit(active:active,repository:repository)),
     Center(child:Container(key:const ValueKey('home_orbit_logo'),width:110,height:110,
       decoration:BoxDecoration(shape:BoxShape.circle,color:Colors.black.withOpacity(.55),border:Border.all(color:AppThemes.kGreen.withOpacity(.35))),
