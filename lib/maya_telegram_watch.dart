@@ -16,7 +16,7 @@ const mayaTelegramNativeEnabled=bool.fromEnvironment('MAYA_TELEGRAM_NATIVE_ENABL
 class MayaTelegramWatchScreen extends StatefulWidget {
   final String uid,id,title,details;
   final Widget? thumbnail;
-  final Future<void> Function()? onPlaybackStarted;
+  final Future<void> Function(String)? onPlaybackStarted;
   const MayaTelegramWatchScreen({super.key,required this.uid,required this.id,
     required this.title,required this.details,this.thumbnail,this.onPlaybackStarted});
   @override
@@ -252,7 +252,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
         !(ModalRoute.of(context)?.isCurrent??false)||elapsed<=0||elapsed>1200||
         position-previous<=0||position-previous>elapsed*3+350)return;
     _watchMs+=elapsed;
-    if(!_recorded&&_watchMs>=1000){_recorded=true;final record=widget.onPlaybackStarted;if(record!=null)unawaited(record().catchError((Object _){}));}
+    if(!_recorded&&_watchMs>=1000){_recorded=true;final record=widget.onPlaybackStarted;if(record!=null)unawaited(record(_descriptor?.title??widget.title).catchError((Object _){}));}
     if(_watchMs>=2000&&_watchMs<10000&&!_firstAdRequested&&MayaAds.canShow){
       _firstAdRequested=true;_firstAd=MayaAds.preloadFirstVideo(context);
     }
