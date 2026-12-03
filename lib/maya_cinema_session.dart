@@ -121,11 +121,27 @@ class MayaCinemaSession with WidgetsBindingObserver {
   Future<void> _attempt(MayaCatalogDetail data) async {
       final choices = orderedServers(data.title.uri,data.servers,lastWorking:_workingServers[data.title.uri.host]);
       if (!data.browserPlayback || data.servers.any((s) => s.direct)) {
-        final file = await MayaCinemaLinkResolver.resolve([
-          ...choices.where((s) => s.direct).map((s) => s.uri), ...data.downloads.take(4).map((d) => d.uri),
-        ], source: data.title.uri);
-        if (_disposed) return;
-        if (file != null) { await _resolved(file); return; }
+        final candidates = [
+          ...choices.where((s) => s.direct).map((s) => s.uri),
+          ...data.downloads.take(4).map((d) => d.uri),
+        ];
+        final rejected = <String>{};
+        for (var attempt = 0; attempt < 3 && !_disposed; attempt++) {
+          final file = await MayaCinemaLinkResolver.resolve(candidates,
+            source: data.title.uri, rejectedMedia: rejected);
+          if (_disposed) return;
+          if (file == null) break;
+          try {
+            await _resolved(file);
+            return;
+          } catch (_) {
+            // A valid file header does not guarantee that Android can decode it.
+            // Try another mirror instead of ending preparation at this point.
+            rejected.add(file.url.toString());
+            resolved = null;
+            if (!_disposed) status.value = 'Trying another video source…';
+          }
+        }
         if (!data.browserPlayback) throw const MayaCinemaSourceException('A playable file is not available for this title right now.');
       }
       Object? failure;
