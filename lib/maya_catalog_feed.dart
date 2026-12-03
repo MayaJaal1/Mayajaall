@@ -38,6 +38,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   int _searchScore(MayaCatalogTitle title,String query) => MayaCatalogSearch.score(
     query,title.title,metadata:'${title.year} ${title.languages.join(' ')} ${title.languages.map((l)=>MayaContentLanguage.aliases[l]?.join(' ')??'').join(' ')}');
   List<MayaCatalogTitle> _rankSearch(List<MayaCatalogTitle> titles,String query) {
+    if(query.trim().isEmpty)return titles; // Keep new arrivals separate from readiness-ranked searches.
     final indexed=titles.asMap().entries.toList();
     indexed.sort((a,b){final health=MayaPlaybackHealth.rank(b.value.uri).compareTo(MayaPlaybackHealth.rank(a.value.uri));if(health!=0)return health;final order=_searchScore(b.value,query).compareTo(_searchScore(a.value,query));return order==0?a.key.compareTo(b.key):order;});
     return indexed.map((entry)=>entry.value).toList();
