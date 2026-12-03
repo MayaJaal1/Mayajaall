@@ -7,7 +7,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:handy_tdlib_next/handy_tdlib_next.dart';
+import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -83,7 +83,7 @@ class _TdSession {
     Duration timeout = const Duration(seconds: 35),
   ]) async {
     if (_disposed) throw StateError('Telegram session closed');
-    final out = await _commands.future;
+    final out = await _commands.future.timeout(const Duration(seconds:15));
     final key = ++_serial;
     final pending = Completer<Map<String, dynamic>>();
     _pending[key] = pending;
