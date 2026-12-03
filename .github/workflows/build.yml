@@ -7,6 +7,7 @@ name: Build MayaJaal APK
     - fix/playback-v18
     - fix/7reels-paging
     - fix/copy-catalog-links
+    - telegram-native-playback
   workflow_dispatch:
     inputs:
       publish_release:
@@ -14,6 +15,7 @@ name: Build MayaJaal APK
         type: boolean
         default: false
       ads_enabled:
+        description: Enable approved Start.io placements (provider approval required)
         type: boolean
         default: true
 permissions:
@@ -153,7 +155,23 @@ jobs:
         if [[ -z "$manager" ]]; then manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"; fi
         test -x "$manager" || { echo "::error::sdkmanager was not found on this runner."; exit 1; }
         "$manager" --sdk_root="$sdk_root" --licenses < <(yes) >/dev/null
-        "$manager" --sdk_root="$sdk_root" --install "platforms;android-36" "build-tools;35.0.0" "ndk;27.0.12077973"
+        # Network-truncated SDK archives have caused otherwise valid builds
+        # to fail. Retry installation, but never proceed with a missing SDK.
+        installed=false
+        for attempt in 1 2 3; do
+          if "$manager" --sdk_root="$sdk_root" --install "platforms;android-36" "build-tools;35.0.0" "ndk;27.0.12077973"; then
+            if [[ -s "$sdk_root/platforms/android-36/android.jar" && -s "$sdk_root/build-tools/35.0.0/source.properties" && -s "$sdk_root/ndk/27.0.12077973/source.properties" ]]; then
+              installed=true
+              break
+            fi
+          fi
+          echo "::warning::Android SDK installation attempt $attempt did not complete"
+          if [[ -d "$sdk_root/ndk/27.0.12077973" && ! -s "$sdk_root/ndk/27.0.12077973/source.properties" ]]; then
+            rm -rf "$sdk_root/ndk/27.0.12077973"
+          fi
+          if [[ "$attempt" != 3 ]]; then sleep $((attempt * 10)); fi
+        done
+        [[ "$installed" == true ]] || { echo "::error::Android SDK could not be installed and verified"; exit 1; }
         python3 - <<'PYGRADLE'
         import os,pathlib
         props=pathlib.Path('android/gradle/wrapper/gradle-wrapper.properties')
@@ -566,6 +584,8 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
+        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID }}
+        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH }}
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
@@ -580,7 +600,7 @@ jobs:
           if [[ "$MAYA_STARTIO_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_CONTEXTUAL_APPROVED=true); fi
         fi
         # Omit blank values so String.fromEnvironment defaults in Dart still work.
-        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API; do
+        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API MAYA_TELEGRAM_API_ID MAYA_TELEGRAM_API_HASH; do
           value="${!name}"
           if [[ -n "$value" ]]; then args+=("--dart-define=$name=$value"); fi
         done
@@ -612,6 +632,8 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
+        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID }}
+        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH }}
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
@@ -626,7 +648,7 @@ jobs:
           if [[ "$MAYA_STARTIO_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_CONTEXTUAL_APPROVED=true); fi
         fi
         # Omit blank values so String.fromEnvironment defaults in Dart still work.
-        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API; do
+        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API MAYA_TELEGRAM_API_ID MAYA_TELEGRAM_API_HASH; do
           value="${!name}"
           if [[ -n "$value" ]]; then args+=("--dart-define=$name=$value"); fi
         done

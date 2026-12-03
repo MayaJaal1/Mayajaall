@@ -314,25 +314,27 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
                 textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60)),
             )),
           ),
-          for (var start = 0; start < _items.length; start += 12) ...[
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            sliver: SliverLayoutBuilder(builder: (context, constraints) {
-              final count = (constraints.crossAxisExtent / 145).floor().clamp(2, 6).toInt();
-              return SliverGrid(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: count, crossAxisSpacing: 12, mainAxisSpacing: 18,
-                  childAspectRatio: .56,
-                ),
-                delegate: SliverChildBuilderDelegate(
-                  (context, i) => _CinemaPoster(item: _items[start+i], repository: widget.repository),
-                  childCount: math.min(12, _items.length-start),
-                ),
-              );
-            }),
-          ),
-            if(start==0 && widget.query.isNotEmpty) SliverToBoxAdapter(child:MayaSpotlightSearch(query:widget.query)),
-            if(start+12<_items.length) SliverToBoxAdapter(child:MayaAdSlot(key:ValueKey('catalog_between_$start'))),
+          for (var offset = 0; offset < _items.length; offset += 12) ...[
+            if (offset > 0) SliverToBoxAdapter(child: MayaAdSlot(
+              key: ValueKey('catalog_feed_banner_'+offset.toString()), placement: 'catalog between titles')),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverLayoutBuilder(builder: (context, constraints) {
+                final count = (constraints.crossAxisExtent / 145).floor().clamp(2, 6).toInt();
+                final base=offset;
+                return SliverGrid(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: count, crossAxisSpacing: 12, mainAxisSpacing: 18,
+                    childAspectRatio: .56,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (context, i) => _CinemaPoster(item: _items[base+i], repository: widget.repository),
+                    childCount: math.min(12,_items.length-base),
+                  ),
+                );
+              }),
+            ),
+            if(offset==0 && widget.query.isNotEmpty) SliverToBoxAdapter(child:MayaSpotlightSearch(query:widget.query)),
           ],
           SliverToBoxAdapter(child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 22),
@@ -1354,78 +1356,99 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     ].join(' · ');
   }
 
+  Uri? _telegramPost(Map<String, dynamic> row) {
+    final raw = row['telegramMessageUrl'];
+    final url = raw is String ? Uri.tryParse(raw) : null;
+    if (url == null || url.scheme != 'https' || url.host != 't.me' ||
+        url.hasPort || url.userInfo.isNotEmpty || url.hasQuery || url.hasFragment ||
+        !RegExp(r'^/c/[1-9]\d{0,15}/[1-9]\d{0,15}$').hasMatch(url.path)) return null;
+    return url;
+  }
+
+  void _openTelegramNative(Map<String, dynamic> row) {
+    final url = _telegramPost(row);
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid != _catalogUid) return;
+    if (url == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('This video has no Telegram post link yet. Refresh after the catalog server update.'),
+      ));
+      return;
+    }
+    Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
+      MayaTelegramNativeScreen(messageUrl: url.toString(),
+        title: row['title'] as String, uid: uid)));
+  }
+
   List<Widget> _catalogCards(BuildContext context) {
-    final widgets = <Widget>[];
+    final widgets=<Widget>[];
+    final cards=<Widget>[];
     String? previousGroup;
     int? previousSeason;
-    for (final row in _rows) {
-      final group = _seriesKey(row);
-      final season = row['season'] is int ? row['season'] as int : null;
-      if (group != null && previousGroup != group) {
-        widgets.add(Padding(
-          padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
-          child: Text(row['seriesTitle'] as String,
-            style: Theme.of(context).textTheme.titleLarge),
-        ));
-      }
-      if (group != null && (group != previousGroup || season != previousSeason)) {
-        widgets.add(Padding(
-          padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
-          child: Text(season == null ? 'Season unspecified' : 'Season $season',
-            style: Theme.of(context).textTheme.titleSmall),
-        ));
-      }
-      widgets.add(Card(
-        key: ValueKey(row['id']),
-        child: ListTile(
-          leading: row['thumbnailAvailable'] == true &&
-              _catalogUid != null
-            ? _MayaOwnerCatalogThumb(
-                key: ValueKey(jsonEncode([_catalogUid,row['id'],row['draft'],row['thumbnailVersion']])),
-                ownerPreview: row['draft'] == true,
-                uid: _catalogUid!,
-                id: row['id'] as String,
-                version: row['thumbnailVersion']?.toString() ?? '0')
-            : const SizedBox(width: 86, height: 56,
-                child: Icon(Icons.movie_outlined)),
-          title: Text(group == null ? row['title'] as String : _episodeLabel(row)),
-          subtitle: Text(row['draft'] == true ? 'Private draft · ' + _details(row) : _details(row)),
-          trailing: const Icon(Icons.info_outline),
-          onTap: () => showModalBottomSheet<void>(
-            context: context,
-            builder: (ctx) => SafeArea(child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: SingleChildScrollView(child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(row['title'] as String, style: Theme.of(ctx).textTheme.titleLarge),
-                  const SizedBox(height: 8),
-                  Text(_episodeLabel(row)),
-                  Text(_details(row)),
-                  if (row['draft'] == true && row['sourceTitle'] is String) ...[
-                    const SizedBox(height: 12),
-                    Text(row['sourceTitle'] as String, style: Theme.of(ctx).textTheme.bodySmall),
-                  ],
-                  const SizedBox(height: 16),
-                  const Text('Catalog preview only. Native playback is not available yet.'),
-                ],
-              )),
-            )),
-          ),
-        ),
-      ));
-      if (widgets.length % 6 == 0) widgets.add(MayaAdSlot(key:ValueKey('spotlight_ad_${row['id']}')));
-      previousGroup = group;
-      previousSeason = season;
+    var publicCards=0;
+    void flush(){
+      if(cards.isEmpty)return;
+      widgets.add(Wrap(spacing:12,runSpacing:16,children:List<Widget>.of(cards)));
+      cards.clear();
     }
+    final available=MediaQuery.sizeOf(context).width-24;
+    final width=available<248?((available-12)/2).clamp(72.0,118.0).toDouble():118.0;
+    final height=width*161/118;
+    for(final row in _rows){
+      final group=_seriesKey(row);
+      final season=row['season'] is int?row['season'] as int:null;
+      if(group!=previousGroup||(group!=null&&season!=previousSeason)){
+        flush();
+        if(group!=null&&group!=previousGroup)widgets.add(Padding(
+          padding:const EdgeInsets.fromLTRB(4,18,4,8),
+          child:Text(row['seriesTitle'] as String,style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800))));
+        if(group!=null)widgets.add(Padding(padding:const EdgeInsets.fromLTRB(4,4,4,10),
+          child:Text(season==null?'Season unspecified':'Season '+season.toString(),style:const TextStyle(color:Colors.white60,fontSize:13))));
+      }
+      final id=row['id'] as String,version=row['thumbnailVersion']?.toString()??'0';
+      cards.add(SizedBox(key:ValueKey(id),width:width,child:InkWell(
+        onTap:()=>_openTelegramNative(row),borderRadius:BorderRadius.circular(13),
+        child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:width,height:height,child:Stack(fit:StackFit.expand,children:[
+            const ColoredBox(color:AppThemes.kCardBg),
+            if(row['thumbnailAvailable']==true&&_catalogUid!=null)
+              _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_catalogUid,id,row['draft'],version])),
+                uid:_catalogUid!,id:id,version:version,ownerPreview:row['draft']==true,width:width,height:height)
+            else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:32)),
+            const Positioned(right:8,bottom:8,child:Icon(Icons.play_circle_fill,color:Colors.white,size:27,shadows:[Shadow(color:Colors.black,blurRadius:8)])),
+          ]))),
+          const SizedBox(height:7),
+          Text(group==null?row['title'] as String:_episodeLabel(row),maxLines:2,overflow:TextOverflow.ellipsis,
+            style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
+          const SizedBox(height:4),
+          Text(_details(row),maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:10,color:Colors.white54)),
+          if(row['draft']==true)const Text('Private preview',style:TextStyle(fontSize:10,color:AppThemes.kDimGreen)),
+        ]),
+      )));
+      if(row['draft']!=true && ++publicCards % 12 == 0) {
+        flush();
+        widgets.add(MayaAdSlot(key:ValueKey('premiere_between_$publicCards'),placement:'Premiere between titles'));
+      }
+      previousGroup=group;previousSeason=season;
+    }
+    flush();
     return widgets;
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
-    appBar: AppBar(title: const Text('MayaJaal Spotlight'), actions: [
+    appBar: AppBar(title: const MayaBrandTitle(section: 'Premiere'), actions: [
+      IconButton(
+        tooltip: 'Connect Telegram',
+        icon: const Icon(Icons.login_rounded),
+        onPressed: () {
+          final uid = FirebaseAuth.instance.currentUser?.uid;
+          if (uid == null || uid != _catalogUid) return;
+          Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
+            MayaTelegramNativeScreen(uid: uid)));
+        },
+      ),
       IconButton(tooltip: 'Refresh catalog', icon: const Icon(Icons.refresh),
         onPressed: () => unawaited(_load())),
     ]),
@@ -1476,6 +1499,133 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       )),
     ]),
   );
+}
+
+// Home uses published catalog records only; private previews remain owner-only.
+class _MayaPremiereShelf extends StatefulWidget {
+  final bool active;
+  const _MayaPremiereShelf({this.active=true});
+  @override State<_MayaPremiereShelf> createState()=>_MayaPremiereShelfState();
+}
+class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBindingObserver {
+  final _scroll=ScrollController();
+  List<Map<String,dynamic>> _items=[];
+  StreamSubscription<User?>? _auth;
+  Timer? _refresh,_motion;
+  String? _uid;
+  bool _busy=false,_foreground=true,_touching=false,_reduce=false;
+  int _generation=0;
+  @override void initState(){
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _uid=FirebaseAuth.instance.currentUser?.uid;
+    _auth=FirebaseAuth.instance.authStateChanges().listen((user){
+      if(!mounted||user?.uid==_uid)return;
+      _generation++;_busy=false;
+      setState((){_uid=user?.uid;_items=[];});
+      unawaited(_load());
+    });
+    unawaited(_load());
+    _refresh=Timer.periodic(const Duration(seconds:30),(_){
+      if(widget.active&&_foreground)unawaited(_load());
+    });
+    _motion=Timer.periodic(const Duration(milliseconds:40),(_){
+      if(!mounted||!widget.active||!_foreground||_touching||_reduce||
+          !(ModalRoute.of(context)?.isCurrent??false)||!_scroll.hasClients)return;
+      final p=_scroll.position;
+      if(!p.hasContentDimensions||p.maxScrollExtent<=0||p.isScrollingNotifier.value)return;
+      if(_items.length<2)return;
+      final cycle=_items.length*72.0;
+      // Decreasing the scroll offset moves posters from left to right.
+      // Repeated identical cycles make the wrap visually continuous.
+      if(p.maxScrollExtent<cycle*2)return;
+      final x=p.pixels<=1.0?cycle+p.pixels-1.0:p.pixels-1.0;
+      _scroll.jumpTo(x.clamp(0.0,p.maxScrollExtent).toDouble());
+    });
+  }
+  @override void didChangeDependencies(){super.didChangeDependencies();_reduce=MediaQuery.of(context).disableAnimations;}
+  @override void didUpdateWidget(covariant _MayaPremiereShelf oldWidget){
+    super.didUpdateWidget(oldWidget);if(widget.active&&!oldWidget.active)unawaited(_load());
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){_foreground=state==AppLifecycleState.resumed;if(_foreground&&widget.active)unawaited(_load());}
+  Future<void> _load()async{
+    if(_busy||!mounted||_uid==null)return;
+    final generation=++_generation,uid=_uid;
+    _busy=true;
+    try{
+      final user=FirebaseAuth.instance.currentUser;
+      final token=await user?.getIdToken();
+      if(token==null||user?.uid!=uid)return;
+      final uri=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'category':'all','page':'1'});
+      final response=await http.get(uri,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
+      if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
+      if(response.statusCode==401||response.statusCode==403){setState(()=>_items=[]);return;}
+      if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
+      final data=jsonDecode(response.body);
+      if(data is! Map||data['success']!=true||data['items'] is! List)return;
+      final seen=<String>{};
+      final rows=(data['items'] as List).whereType<Map>().where((row)=>row['draft']!=true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String))
+        .map((row)=>Map<String,dynamic>.from(row)).toList();
+      int time(Map<String,dynamic> row)=>row['publishedAt'] is num?(row['publishedAt'] as num).toInt():0;
+      rows.sort((a,b)=>time(b).compareTo(time(a)));
+      setState(()=>_items=rows.take(12).toList());
+    }catch(_){}finally{if(generation==_generation)_busy=false;}
+  }
+  void _open([Map<String,dynamic>? row]){
+    final uid=FirebaseAuth.instance.currentUser?.uid;
+    if(row!=null&&uid!=null&&uid==_uid){
+      final raw=row['telegramMessageUrl'];
+      final url=raw is String?Uri.tryParse(raw):null;
+      if(url!=null&&url.scheme=='https'&&url.host=='t.me'&&!url.hasPort&&url.userInfo.isEmpty&&!url.hasQuery&&!url.hasFragment&&RegExp(r'^/c/[1-9]\d{0,15}/[1-9]\d{0,15}$').hasMatch(url.path)){
+        Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(messageUrl:url.toString(),title:row['title'] as String,uid:uid)));
+        return;
+      }
+    }
+    Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const _MayaTelegramCinemaCatalog()));
+  }
+  @override void dispose(){_generation++;_motion?.cancel();_refresh?.cancel();unawaited(_auth?.cancel());_scroll.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  @override Widget build(BuildContext context){
+    if(_uid!=FirebaseAuth.instance.currentUser?.uid)return const SizedBox.shrink();
+    return Padding(padding:const EdgeInsets.fromLTRB(14,8,14,12),child:Material(
+      color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(16),
+      clipBehavior:Clip.antiAlias,
+      child:SizedBox(height:82,child:Column(children:[
+        SizedBox(height:29,child:InkWell(onTap:()=>_open(),child:Padding(
+          padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[
+            const Icon(Icons.auto_awesome_rounded,color:AppThemes.kGreen,size:15),
+            const SizedBox(width:7),
+            const Expanded(child:Text('MayaJaal Premiere',maxLines:1,overflow:TextOverflow.ellipsis,
+              style:TextStyle(fontSize:14,fontWeight:FontWeight.w800,letterSpacing:-.2))),
+            const Text('View all',style:TextStyle(fontSize:11,color:AppThemes.kDimGreen)),
+            const SizedBox(width:4),const Icon(Icons.chevron_right_rounded,size:16,color:AppThemes.kDimGreen),
+          ]),
+        ))),
+        if(_items.isEmpty) Expanded(child:InkWell(onTap:()=>_open(),child:const Center(
+          child:Text('Explore channel releases',style:TextStyle(fontSize:12,color:Colors.white60))))),
+        if(_items.isNotEmpty) Expanded(child:LayoutBuilder(builder:(context,box){
+          final repeat=_items.length<2?1:(box.maxWidth/(_items.length*72)).ceil()+4;
+          return Listener(
+            onPointerDown:(_)=>_touching=true,onPointerUp:(_)=>_touching=false,onPointerCancel:(_)=>_touching=false,
+            child:ListView.builder(controller:_scroll,scrollDirection:Axis.horizontal,
+              padding:const EdgeInsets.only(left:10,right:10,bottom:7),itemExtent:72,
+              itemCount:_items.length*repeat,itemBuilder:(context,index){
+                final row=_items[index%_items.length];final id=row['id'] as String;final version=row['thumbnailVersion']?.toString()??'0';
+                return Padding(padding:const EdgeInsets.only(right:8),child:Tooltip(message:row['title'] as String,child:InkWell(
+                  onTap:()=>_open(row),borderRadius:BorderRadius.circular(8),
+                  child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(fit:StackFit.expand,children:[
+                    const ColoredBox(color:AppThemes.kBg),
+                    if(row['thumbnailAvailable']==true&&_uid!=null)
+                      _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_uid,id,version,index])),uid:_uid!,id:id,version:version,ownerPreview:false,width:64,height:46,fit:BoxFit.contain)
+                    else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:20)),
+                    const Positioned(bottom:3,right:3,child:Icon(Icons.play_circle_fill,color:Colors.white,size:15,shadows:[Shadow(color:Colors.black,blurRadius:5)])),
+                  ])),
+                )));
+              }),
+          );
+        })),
+      ])),
+    ));
+  }
 }
 
 class _MayaOwnerCatalogThumb extends StatefulWidget {

@@ -48,6 +48,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'maya_catalog_data.dart';
 import 'maya_catalog_watch_clock.dart';
 import 'maya_device_identity.dart';
+import 'maya_telegram_native.dart';
 import 'maya_catalog_player_script.dart';
 
 part 'maya_catalog.dart';
@@ -5635,10 +5636,13 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
         children: [
           HomeScreen(onMenuTap: () => _scaffoldKey.currentState?.openDrawer(), adsActive: _currentIndex == 0 && !_adsDrawerOpen),
           const ChannelScreen(),
-          const MayaJaalBrowserScreen(
-            initialUrl: 'https://web.telegram.org/k/',
-            showAppBar: false,
-          ),
+          if (_currentIndex == 2 && FirebaseAuth.instance.currentUser != null)
+            MayaTelegramNativeScreen(
+              key: ValueKey('telegram-native-' + FirebaseAuth.instance.currentUser!.uid),
+              uid: FirebaseAuth.instance.currentUser!.uid,
+            )
+          else
+            const SizedBox.shrink(),
           if (_currentIndex == 3)
             const LiveAdventuresScreen()
           else
@@ -6557,7 +6561,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
-              MayaSpotlightShelf(active: widget.adsActive),
+              _MayaPremiereShelf(active:widget.adsActive),
 
               MayaCinemaHomeShelf(active:widget.adsActive, title:'Ready to watch', readyOnly:true),
               MayaCinemaHomeShelf(active:widget.adsActive),
@@ -6600,6 +6604,8 @@ class _HomeScreenState extends State<HomeScreen>
               ),
 
               MayaCatalogShelf(active:widget.adsActive),
+
+              MayaAdSlot(key: const ValueKey('home_after_catalog'), placement: 'Home catalog footer', active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
 
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -12952,6 +12958,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final Map<String, String> playbackHeaders;
   final String playbackFormat;
   final bool startFullscreen;
+  final bool privateTelegram;
   final bool restorePaused;
   final MayaCinemaSession? preparedPlayback;
   final String? catalogReferral;
@@ -12972,6 +12979,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.playbackHeaders = const {},
     this.playbackFormat = '',
     this.startFullscreen = false,
+    this.privateTelegram = false,
     this.restorePaused=false,
     this.preparedPlayback,
     this.catalogReferral,
@@ -12985,7 +12993,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
 
 class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen>, MayaResumeRoute<NativeVideoPlayerScreen> {
-  @override Map<String,dynamic> get resumePlace=>{'type':'player','catalogReferral':widget.catalogReferral,'source':widget.sourcePageUrl,'title':widget.title,'poster':widget.thumbnailUrl,'uploader':widget.uploader,'videoId':widget.videoId,'audio':_chosenAudio??widget.preferredAudio,'tab':mayaResumeObserver.tab};
+  @override Map<String,dynamic> get resumePlace=>widget.privateTelegram?{'type':'tab','tab':mayaResumeObserver.tab}:{'type':'player','catalogReferral':widget.catalogReferral,'source':widget.sourcePageUrl,'title':widget.title,'poster':widget.thumbnailUrl,'uploader':widget.uploader,'videoId':widget.videoId,'audio':_chosenAudio??widget.preferredAudio,'tab':mayaResumeObserver.tab};
   BetterPlayerController? _betterPlayerController;
   VideoPlayerController? _directPlayer;
   int _playbackAttempt = 0;
@@ -12995,7 +13003,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool? _audioPresent;
   bool _audioRecoveryTried=false;
   Future<void> _saveWatchProgress({bool force=false}) async {
-    if(!_isInitialized || widget.sourcePageUrl.isEmpty || _duration<=Duration.zero)return;
+    if(widget.privateTelegram || !_isInitialized || widget.sourcePageUrl.isEmpty || _duration<=Duration.zero)return;
     final now=DateTime.now();
     if(!force && now.difference(_watchSavedAt)<const Duration(seconds:5))return;
     _watchSavedAt=now;
@@ -13335,8 +13343,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WatchHistory.changes.addListener(_recentHistoryChanged);
-    MayaAds.beginVideo();
-    unawaited(MayaAds.load());
+    if (!widget.privateTelegram) {
+      MayaAds.beginVideo();
+      unawaited(MayaAds.load());
+    }
     _activeVariants = widget.variants;
     _cinemaSession = widget.preparedPlayback;
     if (_cinema && RegExp(r'^[a-f0-9]{36}$').hasMatch(widget.catalogReferral ?? '')) {
@@ -13354,12 +13364,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     if (_cinema) unawaited(_loadNextEpisode());
     if (widget.startFullscreen) WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)_toggleSmartFullscreen();});
-    if (!_channelVideo) _loadUserPrefs();
-    unawaited(_loadCommunity());
+    if (!widget.privateTelegram && !_channelVideo) _loadUserPrefs();
+    if (!widget.privateTelegram) unawaited(_loadCommunity());
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => unawaited(_startInitialPlayback()),
     );
-    if (!_social && !_channelVideo && !_cinema) {
+    if (widget.privateTelegram) {
+      _relatedLoading = false;
+    } else if (!_social && !_channelVideo && !_cinema) {
       _startStatsListeners();
       _fetchOwner().then((_) => _loadRelatedVideos());
       _fetchVideoMeta();
@@ -13379,6 +13391,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _lastAdTick = tick;
         _lastAdPosition = position;
         final active =
+            !widget.privateTelegram &&
             !_resumeAdBusy &&
             _resumeAdPosition == null &&
             !_downloadOpening &&
@@ -13456,6 +13469,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _startInitialPlayback() async {
+    if(widget.privateTelegram){if(mounted&&_playbackAttempt==0)await _initVideo();return;}
     final source=Uri.tryParse(widget.sourcePageUrl);
     final point=source==null?null:await MayaWatchProgress.episode(_watchOwner,source);
     if(_chosenAudio==null && source!=null)_chosenAudio=await MayaWatchProgress.audio(_watchOwner,source);
@@ -13486,6 +13500,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _recordStarted() async {
     if (_recordedPlayback) return;
     _recordedPlayback = true;
+    if (widget.privateTelegram) return;
     if (_channelVideo) {
       unawaited(
         MayaChannelsApi.request(
@@ -13552,6 +13567,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _captureThumbnail() async {
+    if(widget.privateTelegram)return;
     try {
       await Future.delayed(const Duration(seconds: 2));
       final cached = await WatchHistory.getCachedThumbnail(widget.sourcePageUrl);
@@ -13578,7 +13594,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
 
   Future<void> _reportViewToBackend() async {
-    if (_social || _channelVideo || _cinema || _viewReported || _viewReportInFlight ||
+    if (widget.privateTelegram || _social || _channelVideo || _cinema || _viewReported || _viewReportInFlight ||
         _viewReportAttempts >= 4) return;
     if (DateTime.now().isBefore(_nextViewReport)) return;
     _viewReportInFlight = true;
@@ -13627,6 +13643,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   void _startWatchTracking() {
+    if(widget.privateTelegram)return;
     _watchTimer?.cancel();
     _watchTimer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted || _social || _channelVideo) return;
@@ -13694,6 +13711,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _loadRelatedVideos() async {
+    if(widget.privateTelegram)return;
     final generation = ++_relatedGeneration;
     final uid = FirebaseAuth.instance.currentUser?.uid ?? 'guest';
     bool active() => mounted && generation == _relatedGeneration &&
@@ -14098,6 +14116,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
 
     if (realVideoUrl.isEmpty || !realVideoUrl.startsWith('http')) {
+      if(widget.privateTelegram){setState((){_hasError=true;_streamError='Telegram stream unavailable';});return;}
       realVideoUrl = '$kBackendBaseUrl/stream/${widget.videoId}';
     }
 
@@ -14435,7 +14454,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                           if (_nextEpisode!=null) _control(Icons.skip_next_rounded,'Next episode',()=>_playNextEpisode()),
                           if (_cinema && _nextLookup) _control(Icons.playlist_play_rounded,'Episodes',_showEpisodes),
                           _control(Icons.translate_rounded, cinemaText('audio'),
-                            () => mayaShowPlaybackLanguages(context, _betterPlayerController,onAudioChanged:(code){_chosenAudio=code;unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));})),
+                            () => mayaShowPlaybackLanguages(context, _betterPlayerController,onAudioChanged:(code){_chosenAudio=code;if(!widget.privateTelegram)unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));})),
                           Expanded(
                             child: Text(
                               _displayQuality,
@@ -14766,6 +14785,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _loadCommunity() async {
+    if(widget.privateTelegram)return;
     try {
       final data =
           _channelVideo
@@ -14844,6 +14864,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   );
 
   Future<void> _handleLike() async {
+    if(widget.privateTelegram)return;
     if (_social || _channelVideo || _cinema) {
       await _socialReact(1);
       return;
@@ -14866,6 +14887,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _handleDislike() async {
+    if(widget.privateTelegram)return;
     if (_social || _channelVideo || _cinema) {
       await _socialReact(-1);
       return;
@@ -14883,6 +14905,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _shareVideoLink() async {
+    if(widget.privateTelegram)return;
     SoundService.playClick();
     Haptic.light();
     if (_cinema) {
@@ -15027,6 +15050,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool _downloadOpening = false;
 
   Future<void> _startInAppDownload() async {
+    if(widget.privateTelegram)return;
     if (_downloadOpening || !mounted) return;
     _downloadOpening = true;
     try {
@@ -15120,6 +15144,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _toggleSave() async {
+    if(widget.privateTelegram)return;
     if (_channelVideo) {
       try {
         await MayaChannelsApi.request(
@@ -15463,9 +15488,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           IconButton(
             tooltip: cinemaText('audio'),
             icon: const Icon(Icons.translate),
-            onPressed: () => mayaShowPlaybackLanguages(context,_betterPlayerController,onAudioChanged:(code){_chosenAudio=code;unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));}),
+            onPressed: () => mayaShowPlaybackLanguages(context,_betterPlayerController,onAudioChanged:(code){_chosenAudio=code;if(!widget.privateTelegram)unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));}),
           ),
-          IconButton(
+          if (!widget.privateTelegram) IconButton(
             onPressed: _shareVideoLink,
             icon: const Icon(Icons.share_outlined),
           ),
@@ -15490,7 +15515,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               children: [
                 if (_cinema && _nextLookup) _episodeBar(),
                 if (_social && (_qualityUrl??widget.videoUrl).isNotEmpty) _MayaFileFactsLabel(url:Uri.parse(_qualityUrl??widget.videoUrl)),
-                const MayaAdSlot(key: ValueKey('player_banner')),
+                if (!widget.privateTelegram) const MayaAdSlot(key: ValueKey('player_banner')),
                 Text(
                   widget.title,
                   style: const TextStyle(
@@ -15557,7 +15582,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ),
                 const SizedBox(height: 12),
-                Row(
+                if (!widget.privateTelegram) Row(
                   children: [
                     _playerAction(
                       ((_social || _channelVideo || _cinema)
@@ -15608,7 +15633,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 ),
 
                 const SizedBox(height: 10),
-                if (!_channelVideo)
+                if (!widget.privateTelegram && !_channelVideo)
                   InkWell(
                     borderRadius: BorderRadius.circular(14),
                     onTap: () => showMayaComments(context, _communityKey),
@@ -15645,7 +15670,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ),
                 const SizedBox(height: 20),
-                Text(
+                if (!widget.privateTelegram) Text(
                   tr('watch_history'),
                   style: TextStyle(
                     fontFamily: 'Roboto',
@@ -15692,7 +15717,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                   ),
                 if (_relatedLoading)
                   const Center(child: CircularProgressIndicator())
-                else if (_relatedVideos.isEmpty)
+                else if (!widget.privateTelegram && _relatedVideos.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     child: Text(tr('no_history'), style: const TextStyle(color: Colors.white54)),
