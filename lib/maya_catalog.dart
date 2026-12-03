@@ -1398,8 +1398,23 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
                   ],
                   const SizedBox(height: 16),
                   Text(row['draft'] == true
-                      ? 'Private draft: review distribution rights and link an approved hosted video before publishing.'
-                      : 'Video source not linked yet. Playback will be available after an approved hosted video is linked.'),
+                      ? 'Private draft. Native Telegram playback is not connected yet.'
+                      : 'Native playback source is not connected yet.'),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.login),
+                    label: const Text('Open Telegram Web / Sign in'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      if (!mounted) return;
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute(builder: (_) => const MayaJaalBrowserScreen(
+                          initialUrl: 'https://web.telegram.org/k/',
+                        )),
+                      );
+                    },
+                  ),
+                  const Text('Telegram Web uses your own account. Private channel access is controlled by Telegram. This opens Telegram Web, not the native video player.'),
                 ],
               )),
             )),
@@ -1416,6 +1431,15 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
     appBar: AppBar(title: const Text('Telegram Cinema'), actions: [
+      IconButton(
+        tooltip: 'Sign in to Telegram Web',
+        icon: const Icon(Icons.login),
+        onPressed: () => Navigator.of(context).push<void>(
+          MaterialPageRoute(builder: (_) => const MayaJaalBrowserScreen(
+            initialUrl: 'https://web.telegram.org/k/',
+          )),
+        ),
+      ),
       IconButton(tooltip: 'Refresh catalog', icon: const Icon(Icons.refresh),
         onPressed: () => unawaited(_load())),
     ]),
