@@ -47,14 +47,22 @@ class MayaTelegramPlaybackDescriptor {
     final address=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{
       'playback':id,if(joinConsent)'join':'consent',
     });
-    final response=await http.get(address,headers:{'Authorization':'Bearer '+token,'Accept':'application/json'})
-      .timeout(const Duration(seconds:12));
-    if(FirebaseAuth.instance.currentUser?.uid!=uid||response.statusCode!=200||response.bodyBytes.length>16384) {
-      throw StateError('Approved playback unavailable');
-    }
-    final json=jsonDecode(response.body);
-    if(json is! Map)throw StateError('Invalid playback approval');
-    return parse(Map<String,dynamic>.from(json),id);
+    final client=http.Client();
+    try {
+      final request=http.Request('GET',address)..followRedirects=false;
+      request.headers.addAll({'Authorization':'Bearer '+token,'Accept':'application/json'});
+      final response=await client.send(request).timeout(const Duration(seconds:12));
+      if(response.statusCode!=200||(response.contentLength??0)>16384)throw StateError('Approved playback unavailable');
+      final bytes=<int>[];
+      await for(final part in response.stream.timeout(const Duration(seconds:8))) {
+        if(bytes.length+part.length>16384||FirebaseAuth.instance.currentUser?.uid!=uid)throw StateError('Approved playback unavailable');
+        bytes.addAll(part);
+      }
+      if(FirebaseAuth.instance.currentUser?.uid!=uid)throw StateError('Account changed');
+      final json=jsonDecode(utf8.decode(bytes));
+      if(json is! Map)throw StateError('Invalid playback approval');
+      return parse(Map<String,dynamic>.from(json),id);
+    } finally { client.close(); }
   }
 }
 

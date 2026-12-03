@@ -31,6 +31,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
   StreamSubscription<User?>? _account;
   Timer? _timer,_saveTimer;
   bool _busy=false,_stopped=false,_foreground=true,_ready=false;
+  Future<void>? _cleanupFuture;
   int _seconds=10;
   String _status='Checking approved video…',_error='';
   bool get _valid=>mounted&&!_stopped&&FirebaseAuth.instance.currentUser?.uid==widget.uid;
@@ -58,6 +59,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground=state==AppLifecycleState.resumed;
+    if(_foreground&&_seconds==0&&_ready)unawaited(_startPlaying());
     if(!_foreground) {
       unawaited(_savePosition());
       if(_player!=null)unawaited(_player!.pause());
@@ -200,8 +202,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
       _saveTimer=Timer.periodic(const Duration(seconds:10),(_)=>unawaited(_savePosition()));
       if(_seconds==0&&_foreground)await _startPlaying();
     } catch (_) {
-      if(identical(_player,player))_player=null;
-      player?.dispose(forceDispose:true);
+      if(identical(_player,player)&&player!=null){_player=null;player.dispose(forceDispose:true);}
       if(identical(_stream,stream))_stream=null;
       try{await stream?.close();}catch(_){}
       if(_valid)setState(()=>_error='This video is unavailable, membership is missing, or Telegram did not permit playback.');
@@ -242,7 +243,9 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
     }
   }
 
-  Future<void> _cleanup() async {
+  Future<void> _cleanup()=>_cleanupFuture??=_releaseResources();
+
+  Future<void> _releaseResources() async {
     _timer?.cancel();_saveTimer?.cancel();
     try{await _savePosition();}catch(_){}
     final player=_player;_player=null;
@@ -258,6 +261,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
   void dispose() {
     _stopped=true;
     WidgetsBinding.instance.removeObserver(this);
+    _field.clear();
     _field.dispose();
     unawaited(_account?.cancel());
     unawaited(_cleanup());
