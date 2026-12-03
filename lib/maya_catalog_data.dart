@@ -1,4 +1,5 @@
 import 'maya_catalog_search.dart';
+import 'maya_playback_health.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'maya_catalog_referral.dart';
@@ -456,6 +457,8 @@ class MayaCatalogRepository {
       if(uri.queryParameters['page']!='1'){
         for(final title in result.items)_firstSeen.putIfAbsent(title.uri.toString(),()=>0);
       }
+      result = MayaCatalogPage(items: this._rankSearch(result.items, uri.queryParameters['q'] ?? ''),
+        page: result.page, nextPage: result.nextPage, total: result.total, stale: result.stale);
       this._rememberFeed(result.items);
       if (language.isNotEmpty) {
         result = await this._languagePage(result, language);

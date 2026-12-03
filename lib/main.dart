@@ -1,5 +1,7 @@
 import 'maya_ai.dart';
 import 'maya_ads.dart';
+import 'maya_surface_theme.dart';
+import 'maya_playback_health.dart';
 import 'dart:async';
 import 'live_adventures.dart';
 import 'dart:convert';
@@ -49,6 +51,7 @@ import 'maya_device_identity.dart';
 import 'maya_catalog_player_script.dart';
 
 part 'maya_catalog.dart';
+part 'maya_spotlight.dart';
 part 'maya_cinema_title.dart';
 part 'maya_catalog_rewards.dart';
 part 'maya_cinema.dart';
@@ -1312,7 +1315,7 @@ class LegalPolicyDialog {
       ),
       (
         'In-app advertising and privacy',
-        'MayaJaal is supported by advertising from Start.io and InMobi, where enabled. Ad SDKs may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. Limited ads may be delivered automatically where permitted for the audience and region. Where permission is required, the relevant SDK remains disabled until an appropriate choice is made. Manage or withdraw your data choice in App Settings > Privacy preferences. Advertising clicks are optional and never required for playback, downloads or creator earnings.',
+        'MayaJaal is supported by advertising from Start.io, where enabled. Ad SDKs may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. Limited ads may be delivered automatically where permitted for the audience and region. Where permission is required, the relevant SDK remains disabled until an appropriate choice is made. Manage or withdraw your data choice in App Settings > Privacy preferences. Advertising clicks are optional and never required for playback, downloads or creator earnings.',
       ),
       (
         '5. Content and sharing',
@@ -1333,6 +1336,10 @@ class LegalPolicyDialog {
       (
         '9. Children’s privacy',
         'We do not knowingly collect information from children below the applicable age of digital consent. A parent or guardian can request account deletion. We remove child sexual abuse material and cooperate with authorities as required.',
+      ),
+      (
+        'Creator wallet and verification',
+        'Payment destination details and transaction records are processed to review and fulfil payout requests. Device and account identifiers help enforce qualified-view limits. Notification delivery depends on your settings and linked channels.',
       ),
       (
         '10. Changes and contact',
@@ -1389,6 +1396,10 @@ class LegalPolicyDialog {
         'To the extent permitted by law, MayaJaal and its operators are not liable for indirect, incidental, consequential, special or punitive losses arising from interruptions or third-party service failures.',
       ),
       (
+        'Creator earnings and wallet',
+        'A qualifying view requires the official MayaJaal app, verified Google sign-in, a registered matching device, an active shared video link and at least 10 seconds of playback. The same viewer or device cannot count again for the same video within a rolling 24 hours. Self views, clicks, downloads, logins or shares alone do not qualify. Invalid or manipulated traffic is not eligible. Current estimated rates in USD: 1,000 eligible views = 1.50; 2,000 = 4.00; 4,000 = 8.00; 6,000 = 12.00; 8,000 = 16.00; 10,000 = 20.00; 20,000 = 40.00; 50,000 = 100.00; 100,000 = 200.00. Below 2,000 eligible views, the rate is USD 1.50 per 1,000; from 2,000 onward it is USD 2.00 per 1,000, applied to the whole eligible count. Estimated earnings are not a withdrawable balance. Only verified and approved wallet funds qualify for payout. Minimum withdrawal is USD 5 via UPI or bank transfer, subject to verification and processing. Pending requests reserve their amount; completed payouts reduce available funds, not lifetime approved earnings or historical view counts. Payment timing is not guaranteed.',
+      ),
+      (
         '12. Governing law and changes',
         'These terms are governed by the laws of India. MayaJaal may publish revised terms. Contact the compliance desk with questions.',
       ),
@@ -1430,7 +1441,7 @@ class LegalPolicyDialog {
       ),
       (
         '1. Qualified views',
-        'A qualified view requires a genuine signed-in viewer to start playback and watch continuously for at least 10 seconds. Automated loops, refreshes and scripts do not count.',
+        'A qualifying view requires the official MayaJaal app, verified Google sign-in, a registered matching device, an active shared video link and at least 10 seconds of playback. The same viewer or device cannot count again for the same video within a rolling 24 hours. Self views, clicks, downloads, logins or shares alone do not qualify. Invalid or manipulated traffic is not eligible.',
       ),
       (
         '2. Fraud and artificial traffic',
@@ -1447,6 +1458,14 @@ class LegalPolicyDialog {
       (
         '5. Creator ranks',
         'Cyber Rank reflects cumulative verified views. A rank does not guarantee payment.',
+      ),
+      (
+        'Estimated earnings rates (USD)',
+        'Current estimated rates in USD: 1,000 eligible views = 1.50; 2,000 = 4.00; 4,000 = 8.00; 6,000 = 12.00; 8,000 = 16.00; 10,000 = 20.00; 20,000 = 40.00; 50,000 = 100.00; 100,000 = 200.00. Below 2,000 eligible views, the rate is USD 1.50 per 1,000; from 2,000 onward it is USD 2.00 per 1,000, applied to the whole eligible count. Legacy app-login counters require attribution verification and do not guarantee separate payment.',
+      ),
+      (
+        'Verified wallet and withdrawals',
+        'Estimated earnings are not a withdrawable balance. Only verified and approved wallet funds qualify for payout. Minimum withdrawal is USD 5 via UPI or bank transfer, subject to verification and processing. Pending requests reserve their amount; completed payouts reduce available funds, not lifetime approved earnings or historical view counts. Payment timing is not guaranteed.',
       ),
       (
         '6. Independent participation',
@@ -1473,6 +1492,10 @@ class LegalPolicyDialog {
       (
         'Your account and policies',
         'You can revisit watch history and saved videos in the app. Open the menu for Privacy Policy, Terms & Conditions, DMCA & Copyright Policy, Creator Program Terms or Help & Support. Use Delete My Account to request permanent account removal.',
+      ),
+      (
+        'Creator earnings and payment support',
+        'See Creator Program Terms for current rates. Use your verified wallet on the official dashboard to check available funds and request withdrawals of at least USD 5. Never share your UPI PIN, OTP, password or API key with support.',
       ),
       (
         'Get help',
@@ -1628,8 +1651,8 @@ final Map<String, Map<String, String>> localizedStrings = {
     'download_location': 'Download Location',
     'clear_history': 'Clear History',
     'logout': 'Logout',
-    'uploader': 'UPLOADER',
-    'filename': 'FILE NAME',
+    'uploader': 'SHARED BY',
+    'filename': 'YOUR SELECTION',
     'sound_effects': 'In-App Sound Effects',
     'save_changes': 'Save Settings',
   },
@@ -4407,6 +4430,8 @@ class _MyAppState extends State<MyApp> {
   }
 
   String _buildUrlFromLink(Uri uri) {
+    final referralId = _mayaCatalogShareId(uri);
+    if (referralId != null) return '$kBackendBaseUrl/cinema-share/$referralId';
     if (MayaCatalogSource.isWatchUri(uri)) return uri.toString();
     final channelId = _mayaChannelId(uri);
     if (channelId != null) return '$kBackendBaseUrl/channel/$channelId';
@@ -4490,7 +4515,7 @@ class _MyAppState extends State<MyApp> {
   ThemeData _buildDynamicTheme(String themeName) {
     final primaryColor = mayaThemeColors[themeName] ?? _mayaMint;
 
-    return ThemeData(
+    return MayaSurfaceTheme.apply(ThemeData(
       brightness: Brightness.dark,
       scaffoldBackgroundColor: AppThemes.kBg,
       canvasColor: AppThemes.kBg,
@@ -4538,7 +4563,7 @@ class _MyAppState extends State<MyApp> {
         elevation: 0,
         centerTitle: true,
       ),
-    );
+    ), background: AppThemes.kBg, surface: AppThemes.kCardBg, border: AppThemes.kBorder);
   }
 }
 
@@ -5212,6 +5237,7 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
                 if (!mounted) return;
                 if (Uri.tryParse(url)?.host == 'web.telegram.org') {
                   await _controller.runJavaScript(_telegramLinkHandler);
+                  if (mounted) await _controller.runJavaScript(mayaTelegramThemeScript(Theme.of(context).colorScheme.primary));
                 }
                 if (!mounted) return;
                 setState(() {
@@ -5328,6 +5354,7 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
     return Scaffold(
       backgroundColor: AppThemes.kBg,
       appBar:
@@ -5340,23 +5367,23 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
                   controller: _addressController,
                   textInputAction: TextInputAction.go,
                   keyboardType: TextInputType.url,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  style: TextStyle(color: Colors.white, fontSize: 13),
                   decoration: InputDecoration(
                     hintText: 'Search or enter URL',
-                    hintStyle: const TextStyle(color: Colors.white38),
+                    hintStyle: TextStyle(color: Colors.white38),
                     filled: true,
                     fillColor: Colors.black,
-                    contentPadding: const EdgeInsets.symmetric(
+                    contentPadding: EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 9,
                     ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(22),
-                      borderSide: const BorderSide(color: AppThemes.kBorder),
+                      borderSide: BorderSide(color: AppThemes.kBorder),
                     ),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(22),
-                      borderSide: const BorderSide(color: AppThemes.kBorder),
+                      borderSide: BorderSide(color: AppThemes.kBorder),
                     ),
                   ),
                   onSubmitted: (_) => _goToAddress(),
@@ -5364,10 +5391,10 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
                 actions: [
                   IconButton(
                     onPressed: _goToAddress,
-                    icon: const Icon(Icons.search, color: AppThemes.kGreen),
+                    icon: Icon(Icons.search, color: accent),
                   ),
                   PopupMenuButton<String>(
-                    icon: const Icon(Icons.more_vert, color: AppThemes.kGreen),
+                    icon: Icon(Icons.more_vert, color: accent),
                     onSelected: (v) {
                       if (v == 'telegram')
                         _controller.loadRequest(
@@ -5380,7 +5407,7 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
                       if (v == 'refresh') _controller.reload();
                     },
                     itemBuilder:
-                        (_) => const [
+                        (_) => [
                           PopupMenuItem(
                             value: 'telegram',
                             child: Text('Telegram Web'),
@@ -5401,16 +5428,16 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
       body: Column(
         children: [
           if (_loading)
-            const LinearProgressIndicator(
+            LinearProgressIndicator(
               minHeight: 2,
-              color: AppThemes.kGreen,
+              color: accent,
               backgroundColor: AppThemes.kBorder,
             ),
           Expanded(child: WebViewWidget(controller: _controller)),
           Container(
             height: 48,
-            decoration: const BoxDecoration(
-              color: Colors.black,
+            decoration: BoxDecoration(
+              color: AppThemes.kCardBg,
               border: Border(top: BorderSide(color: AppThemes.kBorder)),
             ),
             child: Row(
@@ -5424,7 +5451,7 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
                             _refreshNavigation();
                           }
                           : null,
-                  icon: const Icon(Icons.arrow_back_ios, size: 18),
+                  icon: Icon(Icons.arrow_back_ios, size: 18),
                 ),
                 IconButton(
                   onPressed:
@@ -5434,20 +5461,20 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
                             _refreshNavigation();
                           }
                           : null,
-                  icon: const Icon(Icons.arrow_forward_ios, size: 18),
+                  icon: Icon(Icons.arrow_forward_ios, size: 18),
                 ),
                 IconButton(
                   onPressed: () => _controller.reload(),
-                  icon: const Icon(Icons.refresh),
+                  icon: Icon(Icons.refresh),
                 ),
                 IconButton(
                   onPressed:
                       () => _controller.loadRequest(
                         Uri.parse('https://web.telegram.org/k/'),
                       ),
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.send_rounded,
-                    color: Color(0xFF229ED9),
+                    color: accent,
                   ),
                 ),
               ],
@@ -5561,7 +5588,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             break;
           }
           if (uri != null &&
-              (_isMayaVideoLink(uri) || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri))) {
+              (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri))) {
             _openedShare=true;
             Navigator.of(context).push<void>(
               MaterialPageRoute(
@@ -6369,7 +6396,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
-              MayaCinemaHero(active:widget.adsActive),
+              Align(heightFactor: .94, child: Transform.translate(offset: const Offset(0, -10), child: MayaCinemaHero(active:widget.adsActive))),
 
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -6386,7 +6413,7 @@ class _HomeScreenState extends State<HomeScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.only(left: 14, top: 10),
+                        padding: const EdgeInsets.only(left: 12, top: 8),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
@@ -6409,7 +6436,7 @@ class _HomeScreenState extends State<HomeScreen>
                               ),
                               SizedBox(width: 5),
                               Text(
-                                'PASTE A VIDEO LINK',
+                                'SEARCH OR PASTE A LINK',
                                 style: TextStyle(
                                   color: AppThemes.kGreen,
                                   fontSize: 9,
@@ -6423,16 +6450,15 @@ class _HomeScreenState extends State<HomeScreen>
                       ),
                       const SizedBox(height: 8),
                       Padding(
-                        padding: const EdgeInsets.all(10),
+                        padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
                             vertical: 4,
                           ),
                           decoration: BoxDecoration(
-                            color: Colors.black38,
+                            color: Colors.transparent,
                             borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: AppThemes.kBorder),
                           ),
                           child: Row(
                             children: [
@@ -6456,6 +6482,7 @@ class _HomeScreenState extends State<HomeScreen>
                                       ),
                                       decoration: const InputDecoration(
                                         isDense: true,
+                                        filled: false,
                                         contentPadding: EdgeInsets.zero,
                                         hintText:
                                             'Search movies or paste a link',
@@ -6530,6 +6557,9 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
+              MayaSpotlightShelf(active: widget.adsActive),
+
+              MayaCinemaHomeShelf(active:widget.adsActive, title:'Ready to watch', readyOnly:true),
               MayaCinemaHomeShelf(active:widget.adsActive),
 
               // A separate sponsored slot below the stream URL input.
@@ -7474,6 +7504,44 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       },
                     ),
                   ),
+                  if (user != null &&
+                      user.emailVerified &&
+                      user.email?.toLowerCase() == 'mayajaalsupport@gmail.com' &&
+                      user.providerData.any((p) => p.providerId == 'google.com'))
+                    _staggered(
+                      index: 14,
+                      child: _snakeItem(
+                        context,
+                        icon: Icons.admin_panel_settings_outlined,
+                        color: AppThemes.kGreen,
+                        title: 'Admin Payouts',
+                        subtitle: 'Manage withdrawal requests securely',
+                        onTap: () async {
+                          final current = FirebaseAuth.instance.currentUser;
+                          if (current == null ||
+                              current.uid != user.uid ||
+                              !current.emailVerified ||
+                              current.email?.toLowerCase() != 'mayajaalsupport@gmail.com' ||
+                              !current.providerData.any((p) => p.providerId == 'google.com')) {
+                            return;
+                          }
+                          // Use the system browser for Firebase Google verification.
+                          // The payout API still independently verifies administrator access.
+                          try {
+                            await launchUrl(
+                              Uri.parse('https://www.mayajaal.online/payout-admin.html'),
+                              mode: LaunchMode.externalApplication,
+                            );
+                          } catch (_) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Could not open Admin Payouts. Try again.')),
+                              );
+                            }
+                          }
+                        },
+                      ),
+                    ),
                   _staggered(
                     index: 14,
                     child: _snakeItem(
@@ -7874,8 +7942,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool _isTeraBox = false;
   bool _isCinema = false;
   MayaCinemaSession? _previewCinema;
-  bool _previewAdRequested = false;
-  Future<String?>? _previewAd;
   bool _previewForeground = true;
   final MayaPreviewClock _previewClock = MayaPreviewClock();
 
@@ -8059,10 +8125,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         _countdown = _previewClock.remaining;
         if (_previewClock.ready) { timer.cancel(); _isReadyToPlay = true; }
       });
-      if (!_previewAdRequested && _countdown <= 8) {
-        _previewAdRequested = true;
-        _previewAd = MayaAds.preloadFirstVideo(context);
-      }
       // The timer unlocks Play; only a user tap starts playback.
     });
   }
@@ -8213,12 +8275,18 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   Future<void> _shareStreamDirect() async {
     SoundService.playClick();
     Haptic.light();
-    if (_isCinema) {
-      await _mayaCatalogShareSheet(context, Uri.parse(widget.targetUrl),
-        _videoTitle);
+    final uri = Uri.tryParse(widget.targetUrl);
+    if (uri != null && (_isCinema || MayaCatalogReferral.isAlias(uri) || _mayaCatalogReferralLink(uri))) {
+      await _mayaCatalogShareSheet(context, uri, _videoTitle);
       return;
     }
-    Share.share('🚀 Watch this stream on MayaJaal:\n${widget.targetUrl}');
+    if (uri != null && uri.scheme == 'https' && uri.userInfo.isEmpty &&
+        uri.port == 443 && !uri.hasFragment && _isMayaVideoLink(uri)) {
+      await Share.share('🚀 Watch this stream on MayaJaal:\n$uri');
+      return;
+    }
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('A MayaJaal share link is not available for this video.')));
   }
 
   bool _loadingPlayback = false;
@@ -8228,10 +8296,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     if (_isCinema) {
       setState(() => _loadingPlayback = true);
       try {
-        if (_previewAd != null) {
-          await MayaAds.videoTransition(context, placement: 'cinema preview complete',
-            prepared: _previewAd!.timeout(const Duration(milliseconds: 500), onTimeout: () => null));
-        }
         if (!mounted) return;
         // Metadata is optional. Transfer the session independently of the
         // displayed quality/runtime and leave stream validation to the player.
@@ -8325,11 +8389,15 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     );
   }
 
-  Widget _buildProfessionalCountdown()=>Positioned(top:10,right:10,child:Container(
-    padding:const EdgeInsets.symmetric(horizontal:10,vertical:7),
-    decoration:BoxDecoration(color:Colors.black87,borderRadius:BorderRadius.circular(20),border:Border.all(color:AppThemes.kRed.withOpacity(.65))),
-    child:Row(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.timer_outlined,size:15,color:Colors.white70),const SizedBox(width:5),Text('$_countdown s',style:const TextStyle(color:Colors.white,fontWeight:FontWeight.w700))]),
-  ));
+  Widget _buildProfessionalCountdown()=>Positioned.fill(child:Center(child:Container(
+    padding:const EdgeInsets.symmetric(horizontal:24,vertical:15),
+    decoration:BoxDecoration(color:Colors.black.withOpacity(.82),borderRadius:BorderRadius.circular(22),border:Border.all(color:AppThemes.kRed.withOpacity(.55))),
+    child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Text('$_countdown',style:const TextStyle(color:Colors.white,fontSize:36,fontWeight:FontWeight.w800,letterSpacing:-1)),
+      const SizedBox(height:4),
+      const Text('Your screen is getting ready',style:TextStyle(color:Colors.white70,fontSize:11,fontWeight:FontWeight.w500)),
+    ]),
+  )));
 
   Widget _buildRedSnakePlayButton()=>MayaSnakePlayButton(key:const ValueKey('preview_manual_play'),onPressed:_launchNativePlayer,loading:_loadingPlayback);
 
@@ -8498,10 +8566,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                               ),
                             if(_isResolving)const Positioned(bottom:12,left:12,right:12,child:Text('Loading video details…',style:TextStyle(color:Colors.white70,fontSize:11))),
                             if(_resolveError.isNotEmpty)Positioned(bottom:12,left:12,right:12,child:Text(_resolveError,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:11))),
-                            if (!_isReadyToPlay &&
-                                !_isResolving &&
-                                _resolveError.isEmpty)
+                            if (!_isReadyToPlay && !_isResolving && _resolveError.isEmpty)
                               _buildProfessionalCountdown(),
+                            if (_isReadyToPlay && (_isCinema || (!_isResolving && _resolveError.isEmpty)))
+                              Positioned(left: 28, right: 28, bottom: 24,
+                                child: _buildRedSnakePlayButton()),
                             Positioned(
                               top: 6,
                               left: 6,
@@ -8522,7 +8591,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                   'Preview',
                                   style: TextStyle(
                                     color: AppThemes.kGreen,
-                                    fontSize: 8.5,
+                                    fontSize: 10,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
@@ -8536,30 +8605,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   const SizedBox(height: 12),
 
                   const MayaAdSlot(key: ValueKey('waiting_above_play')),
-                  const SizedBox(height: 16),
-                  if (_isReadyToPlay && (_isCinema || (!_isResolving && _resolveError.isEmpty)))
-                    _buildRedSnakePlayButton()
-                  else if (!_isResolving && _resolveError.isEmpty)
-                    Container(
-                      width: double.infinity,
-                      height: 58,
-                      decoration: BoxDecoration(
-                        color: Colors.white10,
-                        borderRadius: BorderRadius.circular(29),
-                      ),
-                      child: Center(
-                        child: Text(
-                          'PLEASE WAIT $_countdown SEC...',
-                          style: const TextStyle(
-                            color: Colors.white54,
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.5,
-                          ),
-                        ),
-                      ),
-                    ),
-
                   const SizedBox(height: 16),
                   const MayaAdSlot(key: ValueKey('waiting_below_play')),
                   const SizedBox(height: 14),
@@ -8594,10 +8639,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'FILE NAME',
+                                    'YOUR SELECTION',
                                     style: TextStyle(
                                       color: Colors.white.withOpacity(0.4),
-                                      fontSize: 8.5,
+                                      fontSize: 10,
                                       letterSpacing: 0.8,
                                     ),
                                   ),
@@ -8606,7 +8651,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                     _videoTitle,
                                     style: const TextStyle(
                                       color: Colors.white,
-                                      fontSize: 12.5,
+                                      fontSize: 15,
                                       fontWeight: FontWeight.bold,
                                     ),
                                     maxLines: 1,
@@ -8650,12 +8695,12 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'UPLOADER',
+                                          'SHARED BY',
                                           style: TextStyle(
                                             color: Colors.white.withOpacity(
                                               0.4,
                                             ),
-                                            fontSize: 8.5,
+                                            fontSize: 10,
                                             letterSpacing: 0.8,
                                           ),
                                         ),
@@ -8730,7 +8775,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                             color: Colors.white.withOpacity(
                                               0.4,
                                             ),
-                                            fontSize: 8.5,
+                                            fontSize: 10,
                                             letterSpacing: 0.8,
                                           ),
                                         ),
@@ -8782,10 +8827,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      'UPLOADED',
+                                      'ADDED',
                                       style: TextStyle(
                                         color: Colors.white.withOpacity(0.4),
-                                        fontSize: 8.5,
+                                        fontSize: 10,
                                         letterSpacing: 0.8,
                                       ),
                                     ),
@@ -8794,7 +8839,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                       _videoAge,
                                       style: const TextStyle(
                                         color: AppThemes.kGold,
-                                        fontSize: 12.5,
+                                        fontSize: 15,
                                         fontWeight: FontWeight.bold,
                                       ),
                                       maxLines: 1,
@@ -8830,10 +8875,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                           Icon(Icons.share, color: AppThemes.kGreen, size: 18),
                           SizedBox(width: 8),
                           Text(
-                            'SHARE VIDEO',
+                            'Share MayaJaal link',
                             style: TextStyle(
                               color: AppThemes.kGreen,
-                              fontSize: 11.5,
+                              fontSize: 13,
                               fontWeight: FontWeight.bold,
                               letterSpacing: 1.2,
                             ),
@@ -8875,9 +8920,79 @@ String? _mayaChannelId(Uri uri) {
       : null;
 }
 
+String? _mayaCatalogShareId(Uri? uri) {
+  if (uri == null || uri.userInfo.isNotEmpty || uri.hasFragment) return null;
+  if (uri.scheme == 'https' && uri.port == 443 &&
+      const {'www.mayajaal.online','mayajaal.online'}.contains(uri.host) &&
+      !uri.hasQuery && RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(uri.path)) {
+    return uri.pathSegments.last;
+  }
+  if (uri.scheme == 'mayajaall' && uri.host == 'open' &&
+      (uri.path.isEmpty || uri.path == '/') &&
+      uri.queryParametersAll.length == 1 &&
+      uri.queryParametersAll['catalogReferral']?.length == 1) {
+    final id = uri.queryParameters['catalogReferral'] ?? '';
+    if (RegExp(r'^[a-f0-9]{36}$').hasMatch(id)) return id;
+  }
+  return null;
+}
+
+class _MayaCatalogReferralEntry extends StatefulWidget {
+  const _MayaCatalogReferralEntry({required this.id});
+  final String id;
+  @override
+  State<_MayaCatalogReferralEntry> createState() => _MayaCatalogReferralEntryState();
+}
+
+class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
+  late Future<Uri> _target = _resolve();
+  Future<Uri> _resolve() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw const HttpException('Sign in required.');
+    final token = await user.getIdToken();
+    if (token == null || token.isEmpty) throw const HttpException('Sign in required.');
+    final response = await http.get(Uri.parse('$kBackendBaseUrl/api/catalog-share/' + widget.id),
+      headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'})
+      .timeout(const Duration(seconds: 20));
+    if (FirebaseAuth.instance.currentUser?.uid != user.uid ||
+        response.statusCode != 200) throw const HttpException('Referral unavailable.');
+    final data = jsonDecode(response.body);
+    if (data is! Map || data['success'] != true) throw const HttpException('Referral unavailable.');
+    final raw = data['playbackUrl'];
+    final uri = raw is String ? Uri.tryParse(raw) : null;
+    if (uri == null) throw const HttpException('Referral unavailable.');
+    if (data['earningsEnabled'] == true) {
+      if (!_mayaCatalogReferralLink(uri, hostedOnly: true) ||
+          uri.host != 'www.mayajaal.online' ||
+          uri.queryParameters['ref'] != widget.id) throw const HttpException('Invalid referral.');
+      return uri;
+    }
+    if (!MayaCatalogSource.isWatchUri(uri)) throw const HttpException('This source cannot be played in the app.');
+    return uri;
+  }
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uri>(
+    future: _target,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState == ConnectionState.done && snapshot.hasData) return _mayaLinkScreen(snapshot.data!.toString());
+      return Scaffold(
+        appBar: AppBar(title: const Text('MayaJaal')),
+        body: Center(child: snapshot.hasError
+          ? Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text('Shared video unavailable.'),
+              TextButton(onPressed: () => setState(() => _target = _resolve()), child: const Text('Retry')),
+            ])
+          : const CircularProgressIndicator()),
+      );
+    },
+  );
+}
+
 Widget _mayaLinkScreen(String target) {
   final uri = Uri.tryParse(target);
   if (MayaCatalogReferral.isAlias(uri)) return MayaCatalogAliasScreen(source: uri!);
+  final referralId = _mayaCatalogShareId(uri);
+  if (referralId != null) return _MayaCatalogReferralEntry(id: referralId);
   if (MayaCatalogSource.isWatchUri(uri)) {
     return MayaCatalogDetailScreen(source: uri!);
   }
@@ -12797,6 +12912,7 @@ Duration _mayaSourceDuration(dynamic seconds, [String label = '']) {
 
 Widget _mayaPlaybackEntry(String source) {
   final local = Uri.tryParse(source);
+  if (_mayaCatalogShareId(local) != null) return _mayaLinkScreen(source);
   if (MayaCatalogSource.isWatchUri(local)) {
     return MayaCatalogDetailScreen(source: local!);
   }
@@ -12943,6 +13059,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool _screenLocked = false;
   bool _recordedPlayback = false;
   int _adPlayMs = 0;
+  bool _playbackHealthRecorded = false;
   bool _adPreloadRequested = false;
   final MayaVideoAdSchedule _adSchedule = MayaVideoAdSchedule();
   final Stopwatch _adClock = Stopwatch()..start();
@@ -13217,6 +13334,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WatchHistory.changes.addListener(_recentHistoryChanged);
     MayaAds.beginVideo();
     unawaited(MayaAds.load());
     _activeVariants = widget.variants;
@@ -13277,11 +13395,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             advance > 0 &&
             advance <= elapsed * 3 + 350) {
           _adPlayMs += elapsed;
+          if (_cinema && !_playbackHealthRecorded && _adPlayMs >= 2000) {
+            _playbackHealthRecorded = true;
+            unawaited(MayaPlaybackHealth.record(Uri.parse(widget.sourcePageUrl),true).catchError((Object _){}));
+          }
           if (_adPlayMs >= 2000 &&
               _adPlayMs < 10000 &&
               _firstVideoPreload == null &&
               MayaAds.canShow &&
-              (MayaAds.startEnabled || MayaAds.inmobiEnabled)) {
+              MayaAds.startEnabled) {
             _firstVideoPreload = MayaAds.preloadFirstVideo(context);
           }
           if (MayaAds.scheduledVideoAvailable) {
@@ -13381,12 +13503,16 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           method: 'POST',
         ).then((_) => _loadCommunity()).catchError((Object _) {}),
       );
+    final cachedPoster = await MayaPosterCache.read(widget.sourcePageUrl);
+    if (!mounted || MayaJaalAccount.cachedUid != _watchOwner) return;
+    final historyPoster = cachedPoster ?? (widget.thumbnailUrl.isNotEmpty
+        ? widget.thumbnailUrl : (_cinemaSession?.detail?.title.poster ?? ''));
     await WatchHistory.recordPlayback({
       'url': widget.sourcePageUrl,
       'id': widget.videoId,
       'title': widget.title,
       'uploader': widget.uploader,
-      'thumbnail': widget.thumbnailUrl,
+      'thumbnail': historyPoster,
       'streamUrl': _cinema ? '' : (_qualityUrl ?? widget.videoUrl),
       'time': DateTime.now().toIso8601String(),
     });
@@ -13427,9 +13553,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _captureThumbnail() async {
-    if (widget.thumbnailUrl.isNotEmpty) return;
     try {
       await Future.delayed(const Duration(seconds: 2));
+      final cached = await WatchHistory.getCachedThumbnail(widget.sourcePageUrl);
+      if (cached.isNotEmpty && !cached.startsWith('http')) return;
       if (!mounted || !_isInitialized) return;
 
       final ctx = _videoKey.currentContext;
@@ -13444,7 +13571,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final bytes = byteData.buffer.asUint8List();
       final base64String = base64Encode(bytes);
 
+      image.dispose();
       await WatchHistory.saveThumbnail(widget.sourcePageUrl, base64String);
+      await MayaPosterCache.remember(widget.sourcePageUrl, base64String);
     } catch (_) {}
   }
 
@@ -13561,20 +13690,44 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     } catch (_) {}
   }
 
+  void _recentHistoryChanged() {
+    if (mounted) unawaited(_loadRelatedVideos());
+  }
+
   Future<void> _loadRelatedVideos() async {
     final generation = ++_relatedGeneration;
-    final prefs = await SharedPreferences.getInstance();
     final uid = FirebaseAuth.instance.currentUser?.uid ?? 'guest';
-    final local =
-        WatchHistory.localRecords(
-          prefs,
-          'watch_history_v2_$uid',
-        ).where((r) => r['id'] != widget.videoId).take(20).toList();
-    if (!mounted || generation != _relatedGeneration) return;
+    bool active() => mounted && generation == _relatedGeneration &&
+        (FirebaseAuth.instance.currentUser?.uid ?? 'guest') == uid;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'watch_history_v2_$uid';
+    final current = WatchHistory.recordKey({
+      'id': widget.videoId, 'url': widget.sourcePageUrl,
+    });
+    List<Map<String, dynamic>> visible(Iterable<Map<String, dynamic>> rows) =>
+        WatchHistory.mergeRecords(rows).where((row) =>
+          WatchHistory.recordKey(row) != current &&
+          (row['url']?.toString().isNotEmpty ?? false)).take(20).toList();
+    if (!active()) return;
+    final local = WatchHistory.localRecords(prefs, key);
     setState(() {
-      _relatedVideos = local;
+      _relatedVideos = visible(local);
       _relatedLoading = false;
     });
+    if (uid == 'guest') return;
+    // A history notification can arrive while the initial cloud query is running.
+    // Always merge cloud on refresh; the generation guard rejects stale results.
+    try {
+      final snap = await FirebaseDatabase.instance
+          .ref('users/$uid/watchHistory')
+          .orderByChild('syncedAt').limitToLast(60).once()
+          .timeout(const Duration(seconds: 8));
+      if (!active()) return;
+      final cloud = snap.snapshot.children.map((child) => child.value)
+          .whereType<Map>().map((row) => Map<String, dynamic>.from(row));
+      final merged = visible([...WatchHistory.localRecords(prefs, key), ...cloud]);
+      setState(() => _relatedVideos = merged);
+    } catch (_) {}
   }
 
   Future<void> _loadUserPrefs() async {
@@ -14452,6 +14605,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   void dispose() {
     _catalogRewards?.dispose();
     WidgetsBinding.instance.removeObserver(this);
+    WatchHistory.changes.removeListener(_recentHistoryChanged);
+    _relatedGeneration++;
     unawaited(_saveCinemaProgress(force: true));
     _positionTicker?.cancel();
     _resumeAdTimer?.cancel();
@@ -15513,7 +15668,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                           '${item['title'] ?? 'Video'}',
                           '${item['streamUrl'] ?? ''}',
                           sourceUrl: '${item['url'] ?? ''}',
-                          loopPreview: true,
+                          loopPreview: _storedVideoThumbnail(item).isEmpty,
+                          onFrameCaptured: (frame) {
+                            unawaited(WatchHistory.saveThumbnail('${item['url'] ?? ''}', frame));
+                          },
                         ),
                       ),
                     ),
@@ -15534,7 +15692,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     },
                   ),
                 if (_relatedLoading)
-                  const Center(child: CircularProgressIndicator()),
+                  const Center(child: CircularProgressIndicator())
+                else if (_relatedVideos.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(tr('no_history'), style: const TextStyle(color: Colors.white54)),
+                  ),
               ],
             ),
           ),
@@ -16229,7 +16392,7 @@ class _StatsScreenState extends State<StatsScreen>
       final dash = await MayaJaalAccount.getDashboard();
       if (dash.isEmpty) {
         if (mounted) {
-          setState(() => _loading = false);
+          setState(() { _dashboard = {}; _loading = false; });
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Account stats unavailable. Pull to refresh.')),
           );
@@ -16329,6 +16492,12 @@ class _StatsScreenState extends State<StatsScreen>
   }
 
   Widget _buildDashboard() {
+    if (_dashboard['statsVerified'] != true) {
+      return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('Account stats unavailable', style: TextStyle(color: Colors.white70)),
+        TextButton(onPressed: _loadData, child: const Text('Retry')),
+      ]));
+    }
     final totalViews = (_dashboard['totalViews'] ?? 0) as int;
     final todayViews = (_dashboard['todayViews'] ?? 0) as int;
     final totalLinks = (_dashboard['totalLinks'] ?? 0) as int;
@@ -16337,7 +16506,7 @@ class _StatsScreenState extends State<StatsScreen>
     final todayAppLogins = (_dashboard['todayAppLogins'] ?? 0) as int;
     final totalEarnings = (_dashboard['totalEarnings'] as num?)?.toDouble() ?? 0.0;
     final todayEarnings = (_dashboard['todayEarnings'] as num?)?.toDouble() ?? 0.0;
-    String usd(double n) => n.toStringAsFixed(n > 0 && n < 1 ? 4 : 2);
+    String usd(double n) => n.toStringAsFixed(4);
     String walletMoney(String key) {
       final value = _dashboard[key];
       if (_dashboard['walletStatus'] != 'ready' || value is! num ||
@@ -16528,6 +16697,36 @@ class _StatsScreenState extends State<StatsScreen>
                   const SizedBox(height: 6),
                   const Text('Estimated earnings; legacy app-login counts require attribution verification.',
                     style: TextStyle(color: Colors.white38, fontSize: 11)),
+                  const SizedBox(height: 10),
+                  const Text('CREATOR EARNINGS RATES (USD)',
+                    style: TextStyle(color: AppThemes.kGreen, fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  const Text(r'$1.50 per 1,000 eligible views below 2,000; $2.00 per 1,000 from 2,000 onward. The rate applies to the whole eligible count.',
+                    style: TextStyle(color: Colors.white70, fontSize: 11)),
+                  const SizedBox(height: 6),
+                  for (final row in const <List<String>>[
+                    ['1,000', r'$1.50'],
+                    ['2,000', r'$4.00'],
+                    ['4,000', r'$8.00'],
+                    ['6,000', r'$12.00'],
+                    ['8,000', r'$16.00'],
+                    ['10,000', r'$20.00'],
+                    ['20,000', r'$40.00'],
+                    ['50,000', r'$100.00'],
+                    ['100,000', r'$200.00'],
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(row[0] + ' views', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                          Text(row[1], style: const TextStyle(color: AppThemes.kGreen, fontSize: 12, fontWeight: FontWeight.bold)),
+                        ],
+                      ),
+                    ),
+                  const Text('Estimates only. Payouts require verified available wallet funds; minimum withdrawal is USD 5.',
+                    style: TextStyle(color: Colors.white54, fontSize: 11)),
                   const SizedBox(height: 12),
                   const Text('VERIFIED WALLET', style: TextStyle(color: AppThemes.kGreen, fontSize: 12, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),

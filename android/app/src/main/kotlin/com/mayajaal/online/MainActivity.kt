@@ -33,7 +33,7 @@ class MainActivity : FlutterActivity() {
         val cinema = MayaCinemaResolver(this, flutterEngine.dartExecutor.binaryMessenger)
         mayaCinema = cinema
         flutterEngine.platformViewsController.registry.registerViewFactory("mayajaal/cinema_source", cinema.factory())
-        flutterEngine.platformViewsController.registry.registerViewFactory("mayajaal/inmobi_slot", ads.factory())
+        flutterEngine.platformViewsController.registry.registerViewFactory("mayajaal/startio_slot", ads.factory())
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/downloads")
             .setMethodCallHandler { call, result ->
                 if (call.method != "publish") {

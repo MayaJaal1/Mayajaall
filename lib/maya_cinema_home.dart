@@ -2,9 +2,10 @@ part of 'main.dart';
 
 class MayaCinemaHomeShelf extends StatefulWidget {
   final bool active;
+  final bool readyOnly;
   final String? title;
   final int startIndex;
-  const MayaCinemaHomeShelf({super.key,this.active=true,this.title,this.startIndex=0});
+  const MayaCinemaHomeShelf({super.key,this.active=true,this.title,this.startIndex=0,this.readyOnly=false});
   @override State<MayaCinemaHomeShelf> createState()=>_MayaCinemaHomeShelfState();
 }
 class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCinemaLocaleState<MayaCinemaHomeShelf> {
@@ -61,7 +62,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   }
   void _applyShelf(MayaCatalogPage page) {
     if (!mounted || page.items.isEmpty) return;
-    final items=MayaCatalogDisplay.distinct(page.items);
+    final items=MayaCatalogDisplay.distinct(page.items).where((t)=>!widget.readyOnly||MayaPlaybackHealth.rank(t.uri)>0).toList();
     setState(() { _items=items; _visibleItems=items; });
     unawaited(_rankShelf());
     _scheduleAdvance();

@@ -11,19 +11,18 @@ class MayaAds {
   // Enable only after verifying non-targeted delivery, audience and regional privacy requirements.
   static const contextualApproved = bool.fromEnvironment('MAYA_ADS_CONTEXTUAL_APPROVED');
   static const startEnabled = bool.fromEnvironment('MAYA_STARTIO_ENABLED');
-  static const inmobiEnabled = bool.fromEnvironment('MAYA_INMOBI_ENABLED');
   static const startContextualApproved = bool.fromEnvironment('MAYA_STARTIO_CONTEXTUAL_APPROVED');
   static const _bridge = MethodChannel('mayajaal/ads');
   static const _oldConsentKey = 'maya_ads_live_consent_v2';
   static const _consentKey = 'maya_ads_live_consent_v3';
   static const _adFreeKey = 'maya_ads_live_free_until_v2';
   // Real video interstitials only; no sample VAST tags in a production build.
-  static bool get scheduledVideoAvailable => available && (startEnabled || inmobiEnabled);
+  static bool get scheduledVideoAvailable => available && startEnabled;
   static final changes = ValueNotifier<int>(0);
   static int retryGeneration = 0;
   static DateTime? _lastManualRetry;
   static bool get breakActive => adFreeUntil?.isAfter(DateTime.now()) ?? false;
-  static String get networkNames => [if (_startPermitted) 'Start.io', if (_inmobiPermitted) 'InMobi'].join(' → ');
+  static String get networkNames => (_startPermitted ? 'Start.io' : '');
   static bool? consent;
   static DateTime? adFreeUntil;
   static Timer? _expiry;
@@ -56,13 +55,12 @@ class MayaAds {
   static DateTime? _qualifiedExit;
   static bool get available => enabled && Platform.isAndroid;
   static bool get _startPermitted => startEnabled && (consent == true || (startContextualApproved && consent == null));
-  static bool get _inmobiPermitted => inmobiEnabled && (consent == true || (contextualApproved && consent == null));
-  static bool get permitted => available && (_startPermitted || _inmobiPermitted);
-  static bool get canShow => available && (_startPermitted || _inmobiPermitted) && sdkReady && !breakActive;
+  static bool get permitted => available && _startPermitted;
+  static bool get canShow => available && _startPermitted && sdkReady && !breakActive;
   static String get eligibilityStatus {
     if (!Platform.isAndroid) return 'Android ad SDK only';
     if (!enabled) return 'Ads disabled in this APK (build flag)';
-    if (!startEnabled && !inmobiEnabled) return 'No ad network enabled in this APK';
+    if (!startEnabled) return 'No ad network enabled in this APK';
     if (consent == false) return 'Ads disabled by saved privacy choice';
     if (!permitted) return 'No permitted ad network for the current privacy choice';
     if (breakActive) return 'Existing ad-free reward active until ${adFreeUntil!.toLocal()}';
@@ -80,7 +78,7 @@ class MayaAds {
       adFreeUntil = DateTime.fromMillisecondsSinceEpoch(p.getInt(_adFreeKey) ?? 0);
       _loaded = true;
       _scheduleExpiry();
-      if (_startPermitted || _inmobiPermitted) await _configure(true);
+      if (_startPermitted) await _configure(true);
     } catch (e) { debugPrint('MayaAds init: $e'); }
     finally { changes.value++; }
   }
@@ -98,10 +96,10 @@ class MayaAds {
   }
   static void _scheduleSdkRecovery() {
     _sdkRecovery?.cancel();
-    if (!available || !(_startPermitted || _inmobiPermitted) || sdkReady || _recoveryAttempts >= 4) return;
+    if (!available || !_startPermitted || sdkReady || _recoveryAttempts >= 4) return;
     final delay = [60, 120, 240, 300][_recoveryAttempts];
     _sdkRecovery = Timer(Duration(seconds: delay), () async {
-      if (!available || !(_startPermitted || _inmobiPermitted) || sdkReady) return;
+      if (!available || !_startPermitted || sdkReady) return;
       if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed || configuring || breakActive) {
         _scheduleSdkRecovery();
         return;
@@ -118,7 +116,7 @@ class MayaAds {
     deliveryStatus.value = allowed ? 'Initializing permitted networks' : 'Ads disabled by privacy choice or build configuration';
     changes.value++;
     try {
-      final ok = await _bridge.invokeMethod<bool>('configure', {'start': allowed && _startPermitted, 'inmobi': allowed && _inmobiPermitted}).timeout(const Duration(seconds: 20));
+      final ok = await _bridge.invokeMethod<bool>('configure', {'start': allowed && _startPermitted}).timeout(const Duration(seconds: 20));
       sdkReady = allowed && ok == true;
       sdkStatus = allowed ? (sdkReady ? 'Ad SDK ready' : 'Ad SDK initialization unsuccessful') : 'Advertising disabled';
       deliveryStatus.value = !allowed ? 'Ads disabled' : !sdkReady ? 'SDK initialization failed' : breakActive ? 'Existing ad-free break active until ${adFreeUntil!.toLocal()}' : 'SDK ready: $networkNames. Waiting for visible ad slot';
@@ -141,7 +139,7 @@ class MayaAds {
     await p.setBool(_consentKey, allowed);
     consent = allowed;
     if (!allowed) _qualifiedExit = null;
-    if (_startPermitted || _inmobiPermitted || !allowed) await _configure(allowed); else changes.value++;
+    if (_startPermitted || !allowed) await _configure(allowed); else changes.value++;
   }
   static Future<bool> retryAds() async {
     await load();
@@ -190,7 +188,7 @@ class MayaAds {
     }
   }
 
-  /// Start.io VIDEO, Start.io AUTOMATIC, then an approved fallback network.
+  /// Start.io VIDEO, then Start.io AUTOMATIC when a video is unavailable.
   /// Failure/no-fill never prevents playback or download. The native layer caps requests.
   static Future<void> videoTransition(BuildContext context, {
     required String placement, Future<void> Function()? beforeDisplay, bool Function()? mayDisplay,
@@ -220,7 +218,7 @@ class MayaAds {
         status = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 62));
       }
       final readyStatus = status?.split(' | ').first;
-      if (readyStatus != 'ready' && readyStatus != 'ready: InMobi interstitial' && readyStatus != 'ready: Start.io interstitial') {
+      if (readyStatus != 'ready' && readyStatus != 'ready: Start.io interstitial') {
         recordVideo('Full-screen ad ($placement): ${status ?? "unavailable"}');
         return;
       }
@@ -311,8 +309,8 @@ class _AdsSettingsState extends State<_AdsSettings> {
       const SizedBox(height: 16),
       const Text('Advertising and data privacy', style: TextStyle(fontSize: 22, color: Colors.white, fontWeight: FontWeight.w700)),
       const SizedBox(height: 12),
-      const Text('MayaJaal is supported by ads. Limited advertising is automatic where permitted. Start.io and InMobi may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. You can choose whether to allow optional ad data processing. If you decline, SDKs that require your permission will not be used. Core features remain available.', style: TextStyle(color: Colors.white70, height: 1.5)),
-      if (MayaAds.available && (MayaAds.startEnabled || MayaAds.inmobiEnabled)) ...[
+      const Text('MayaJaal is supported by ads. Limited advertising is automatic where permitted. Start.io may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. You can choose whether to allow optional ad data processing. If you decline, SDKs that require your permission will not be used. Core features remain available.', style: TextStyle(color: Colors.white70, height: 1.5)),
+      if (MayaAds.available && MayaAds.startEnabled) ...[
         const SizedBox(height: 24),
         Text(MayaAds.consent == true ? 'Data choice: permission granted' : MayaAds.consent == false ? 'Data choice: permission declined' : 'Data choice: not set', style: const TextStyle(color: Colors.white70)),
         const SizedBox(height: 12),
@@ -459,7 +457,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
       return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Text('Sponsored', style: TextStyle(fontSize: 10, color: Colors.white54)),
         SizedBox(height: widget.nativeAd ? 320 : widget.mrec ? 250 : widget.cover ? 157 : 50, width: widget.nativeAd ? box.maxWidth : (widget.mrec || widget.cover) ? 300 : 320,
-          child: AndroidView(key: ValueKey('$_generation:${widget.nativeAd}:${widget.mrec}:${widget.cover}'), viewType: 'mayajaal/inmobi_slot', creationParams: {'native': widget.nativeAd, 'mrec': widget.mrec, 'cover': widget.cover}, creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: _onView)),
+          child: AndroidView(key: ValueKey('$_generation:${widget.nativeAd}:${widget.mrec}:${widget.cover}'), viewType: 'mayajaal/startio_slot', creationParams: {'native': widget.nativeAd, 'mrec': widget.mrec, 'cover': widget.cover}, creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: _onView)),
       ]));
     });
   }
@@ -468,7 +466,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
 /// Elapsed foreground watch time, not the seekable media position.
 /// Each threshold is consumed at most once in the current video screen.
 class MayaVideoAdSchedule {
-  static const seconds = <int>[10, 60, 600, 1200, 2400, 4800, 9600, 15000];
+  static const seconds = <int>[10, 60, 300, 900, 1800, 3600, 7200, 14400, 18000, 30000];
   int _elapsedMs = 0;
   int _next = 0;
   int? add(int elapsedMs) {

@@ -22,17 +22,11 @@ import com.startapp.sdk.ads.banner.BannerListener;
 import com.startapp.sdk.ads.nativead.StartAppNativeAd;
 import com.startapp.sdk.ads.nativead.NativeAdPreferences;
 import com.startapp.sdk.ads.nativead.NativeAdDetails;
-import com.inmobi.sdk.InMobiSdk;
-import com.inmobi.ads.*;
-import com.inmobi.ads.listeners.*;
-import com.inmobi.media.ads.nativeAd.InMobiNativeViewData;
-import com.squareup.picasso.Picasso;
 import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.plugin.common.StandardMessageCodec;
 import io.flutter.plugin.platform.PlatformView;
 import io.flutter.plugin.platform.PlatformViewFactory;
-import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Map;
@@ -41,21 +35,16 @@ import java.util.function.Consumer;
 /** Native Android bridge. Requests require a permitted network and privacy configuration. */
 public final class MayaAdsBridge {
     private static final String TAG = "MayaAds";
-    private static final String ACCOUNT = "a49ee54505e3485b8dec270ba7bb4182";
-    private static final long BANNER=10000900525L, INTERSTITIAL=10000900530L, REWARDED=10000900538L, NATIVE=10000900548L;
     private final Activity activity;
     private final BinaryMessenger messenger;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ArrayList<Consumer<Boolean>> waiting = new ArrayList<>();
     private final ArrayList<Slot> slots = new ArrayList<>();
-    private int slotNetworkSequence=0;
-    private boolean allowed, ready, initializing, closed, foreground;
-    private boolean startAllowed, inmobiAllowed, startReady, startLoading, startShowing;
+    private boolean allowed, closed, foreground;
+    private boolean startAllowed, startReady, startLoading, startShowing;
     private StartAppAd startFull;
     private StartAppAd transitionVideo;
-    private InMobiInterstitial transitionBackup;
+
     private boolean transitionUsingBackup, transitionStatic, transitionTriedStatic;
-    private boolean transitionTriedInMobi=false;
     private String transitionFailure="";
     private MethodChannel.Result transitionLoad, transitionShow;
     private long transitionLoadedAt, lastTransitionRequest;
@@ -75,8 +64,7 @@ public final class MayaAdsBridge {
             return true;
         } catch (RuntimeException | LinkageError error) { Log.w(TAG,"Start.io init",error); startReady=false; return false; }
     }
-    private int initGeneration;
-    private InMobiInterstitial interstitial, rewarded;
+
     private boolean loadingInterstitial, showingInterstitial, showingReward, earned;
     private long lastInterstitial;
     private MethodChannel.Result pendingReward;
@@ -89,11 +77,9 @@ public final class MayaAdsBridge {
                 case "configure":
                     Map<?,?> cfg=call.arguments instanceof Map ? (Map<?,?>)call.arguments : Collections.emptyMap();
                     startAllowed=MayaAdsMode.START && Boolean.TRUE.equals(cfg.get("start"));
-                    inmobiAllowed=MayaAdsMode.INMOBI && Boolean.TRUE.equals(cfg.get("inmobi"));
-                    allowed=MayaAdsMode.ENABLED && (startAllowed || inmobiAllowed);
+                    allowed=MayaAdsMode.ENABLED && startAllowed;
                     if (!allowed) { withdraw(); result.success(false); }
-                    else if(initStart()) { result.success(true); if(inmobiAllowed)ensure(ok->{}); }
-                    else ensure(result::success);
+                    else result.success(initStart());
                     break;
                 case "preload":
                     if(allowed) preloadPrimary(); result.success(null); break;
@@ -106,47 +92,22 @@ public final class MayaAdsBridge {
             }
         });
     }
-    private static JSONObject consent(boolean value) {
-        JSONObject o=new JSONObject();
-        try { o.put("gdpr_consent_available",value); } catch(Exception ignored) {}
-        return o;
-    }
+
     private void safe(Runnable work) { try { work.run(); } catch(RuntimeException | LinkageError e) { Log.w(TAG,"Ad operation failed",e); } }
     private boolean visible() { return foreground && !closed && !activity.isFinishing() && !activity.isDestroyed(); }
-    private void ensure(Consumer<Boolean> next) {
-        if(closed || !allowed || !inmobiAllowed) { next.accept(false); return; }
-        if(ready) { safe(()->InMobiSdk.updateGDPRConsent(consent(false))); next.accept(true); return; }
-        waiting.add(next);
-        if(initializing)return;
-        initializing=true; final int epoch=++initGeneration;
-        try {
-            InMobiSdk.init(activity,ACCOUNT,consent(false),error->ui.post(()->{
-                if(epoch!=initGeneration || closed)return;
-                if(error!=null)Log.w(TAG,"Initialization: "+error.getMessage());
-                finishInit(error==null);
-            }));
-            ui.postDelayed(()->{if(epoch==initGeneration && initializing){initGeneration++;finishInit(false);}},18000);
-        } catch(RuntimeException | LinkageError e) { Log.w(TAG,"Initialization",e); finishInit(false); }
-    }
-    private void finishInit(boolean ok) {
-        initializing=false; ready=ok;
-        if(ready && !allowed) safe(()->InMobiSdk.updateGDPRConsent(consent(false)));
-        ArrayList<Consumer<Boolean>> callbacks=new ArrayList<>(waiting);waiting.clear();
-        for(Consumer<Boolean> cb:callbacks) safe(()->cb.accept(ok && allowed && inmobiAllowed && !closed));
-    }
+
+
     private void withdraw() {
         finishTransitionLoad("ads disabled");
-        if(transitionShow==null){transitionVideo=null;transitionBackup=null;transitionUsingBackup=false;}
+        if(transitionShow==null){transitionVideo=null;transitionUsingBackup=false;}
         startEpoch++; startFull=null;startLoading=false;
         if(startReady)safe(()->StartAppSDK.setUserConsent(activity,"pas",System.currentTimeMillis(),false));
-        if(ready)safe(()->InMobiSdk.updateGDPRConsent(consent(false)));
         for(Slot slot:new ArrayList<>(slots))slot.stop();
-        if(!showingInterstitial){interstitial=null;loadingInterstitial=false;}
         if(!showingReward)finishReward(false);
     }
     public void resume(){foreground=true;}
     public void pause(){foreground=false;}
-    public void destroy(){closed=true;allowed=false;finishTransitionShow("activity closed");withdraw();initGeneration++;finishInit(false);finishReward(false);channel.setMethodCallHandler(null);}
+    public void destroy(){closed=true;allowed=false;finishTransitionShow("activity closed");withdraw();finishReward(false);channel.setMethodCallHandler(null);}
     public void saveTransitionState(android.os.Bundle state){
         if(transitionVideo!=null && transitionShow!=null)safe(()->transitionVideo.onSaveInstanceState(state));
     }
@@ -154,42 +115,42 @@ public final class MayaAdsBridge {
         if(transitionVideo!=null && transitionShow!=null)safe(()->transitionVideo.onRestoreInstanceState(state));
     }
     private boolean canTransition(){
-        return allowed && ((startAllowed && startReady) || inmobiAllowed) && visible() && activity.hasWindowFocus() && videoFrequencyOk() && !startShowing && !showingInterstitial && !showingReward && pendingReward==null;
+        return allowed && (startAllowed && startReady) && visible() && activity.hasWindowFocus() && videoFrequencyOk() && !startShowing && !showingInterstitial && !showingReward && pendingReward==null;
     }
     private String transitionReadyStatus(String status){
         return transitionFailure.isEmpty()?status:status+" | "+transitionFailure;
     }
     private void finishTransitionLoad(String status){
         MethodChannel.Result r=transitionLoad; transitionLoad=null;
-        if(!status.startsWith("ready") && transitionShow==null){transitionVideo=null;transitionBackup=null;transitionUsingBackup=false;}
+        if(!status.startsWith("ready") && transitionShow==null){transitionVideo=null;transitionUsingBackup=false;}
         Log.i(TAG,"Video load: "+status);
         if(r!=null){final String report=status.startsWith("ready")?transitionReadyStatus(status):status;safe(()->r.success(report));}
     }
     private void finishTransitionShow(String status){
         MethodChannel.Result r=transitionShow; transitionShow=null;
         if(r==null)return;
-        startShowing=false; transitionVideo=null; transitionBackup=null; transitionUsingBackup=false; transitionDisplayed=false;
+        startShowing=false; transitionVideo=null;  transitionUsingBackup=false; transitionDisplayed=false;
         Log.i(TAG,"Video display: "+status);
         safe(()->r.success(status));
     }
     private void prepareTransitionVideo(MethodChannel.Result result){
-        if(!allowed || (!(startAllowed && startReady) && !inmobiAllowed)){result.success("No permitted network ready");return;}
+        if(!allowed || !(startAllowed && startReady)){result.success("No permitted network ready");return;}
         if(!visible()){result.success("Activity not focused/visible");return;}
         if(!videoFrequencyOk()){result.success("Video frequency limit (45s)");return;}
         if(startShowing || showingInterstitial || showingReward || pendingReward!=null || transitionLoad!=null || transitionShow!=null){result.success("Another full-screen ad is busy");return;}
         long now=System.currentTimeMillis();
         if(now-transitionLoadedAt<60000){
             if(transitionVideo!=null){result.success(transitionReadyStatus(transitionStatic?"ready: Start.io interstitial":"ready"));return;}
-            if(transitionBackup!=null && transitionBackup.isReady()){result.success(transitionReadyStatus("ready: InMobi interstitial"));return;}
+
         }
         if(now-lastTransitionRequest<30000){result.success("Video request cooldown (30s)");return;}
-        lastTransitionRequest=now;transitionFailure="";transitionTriedInMobi=false;transitionTriedStatic=false;transitionStatic=false;transitionLoadedAt=0;transitionLoad=result;transitionVideo=null;transitionBackup=null;transitionUsingBackup=false;
+        lastTransitionRequest=now;transitionFailure="";transitionTriedStatic=false;transitionStatic=false;transitionLoadedAt=0;transitionLoad=result;transitionVideo=null;transitionUsingBackup=false;
         ui.postDelayed(()->{if(transitionLoad==result)finishTransitionLoad("Video/fallback load timeout (60s)"+(transitionFailure.isEmpty()?"":" | "+transitionFailure));},60000);
         loadTransitionStart(result);
     }
     private void loadTransitionStart(MethodChannel.Result result){
         if(transitionLoad!=result)return;
-        transitionUsingBackup=false;transitionBackup=null;
+        transitionUsingBackup=false;
         if(!startAllowed || !startReady){loadTransitionBackup(result,"Start.io unavailable");return;}
         Log.i(TAG,"Start.io VIDEO request sent");
         try {
@@ -206,37 +167,12 @@ public final class MayaAdsBridge {
             ui.postDelayed(()->{if(transitionLoad==result && transitionVideo==ad)loadTransitionBackup(result,"Start.io VIDEO load timeout (30s)");},30000);
         }catch(RuntimeException | LinkageError e){Log.w(TAG,"Video transition load",e);loadTransitionBackup(result,"Start.io VIDEO load error: "+e.getClass().getSimpleName());}
     }
-    private void loadTransitionBackup(MethodChannel.Result result,String primary){
-        if(transitionLoad!=result || transitionUsingBackup)return;
-        if(!transitionTriedStatic && startAllowed && startReady){loadTransitionStatic(result,primary);return;}
-        if(transitionTriedInMobi){finishTransitionLoad(primary+"; InMobi already attempted");return;}
-        transitionFailure=primary;transitionTriedInMobi=true;transitionUsingBackup=true;transitionVideo=null;
-        Log.i(TAG,primary);
-        if(!inmobiAllowed || !allowed || !visible()){transitionInMobiFailed(result,primary+"; InMobi unavailable");return;}
-        ensure(ok->{
-            if(transitionLoad!=result)return;
-            if(!ok || !visible() || !allowed || !inmobiAllowed){transitionInMobiFailed(result,primary+"; InMobi SDK unavailable");return;}
-            try{
-                transitionBackup=new InMobiInterstitial(activity,INTERSTITIAL,new InterstitialAdEventListener(){
-                    @Override public void onAdLoadSucceeded(InMobiInterstitial a,AdMetaInfo info){ui.post(()->{
-                        if(transitionLoad==result && transitionBackup==a){transitionLoadedAt=System.currentTimeMillis();finishTransitionLoad("ready: InMobi interstitial");}
-                    });}
-                    @Override public void onAdLoadFailed(InMobiInterstitial a,InMobiAdRequestStatus status){ui.post(()->{
-                        if(transitionLoad==result && transitionBackup==a)transitionInMobiFailed(result,primary+"; InMobi: "+status.getMessage());
-                    });}
-                    @Override public void onAdDisplayFailed(InMobiInterstitial a){ui.post(()->{if(transitionBackup==a && transitionShow!=null)finishTransitionShow("InMobi interstitial display failed");});}
-                    @Override public void onAdDismissed(InMobiInterstitial a){ui.post(()->{if(transitionBackup==a && transitionShow!=null){finishTransitionShow("InMobi interstitial closed");}});}
-                });
-                final InMobiInterstitial requested=transitionBackup;
-                transitionBackup.load();
-                ui.postDelayed(()->{if(transitionLoad==result && transitionBackup==requested)transitionInMobiFailed(result,primary+"; InMobi load timeout");},12000);
-            }catch(RuntimeException | LinkageError e){Log.w(TAG,"InMobi transition load",e);transitionInMobiFailed(result,primary+"; InMobi load error");}
-        });
-    }
-    private void transitionInMobiFailed(MethodChannel.Result result,String reason){
+    private void loadTransitionBackup(MethodChannel.Result result,String reason){
         if(transitionLoad!=result)return;
-        finishTransitionLoad(reason);
+        if(!transitionTriedStatic && startAllowed && startReady){loadTransitionStatic(result,reason);return;}
+        finishTransitionLoad(reason+"; no Start.io fill available");
     }
+
     private String adError(Ad ad){
         if(ad==null)return "no SDK error object";
         try {
@@ -250,7 +186,7 @@ public final class MayaAdsBridge {
             transitionTriedStatic=true;
             loadTransitionBackup(result,reason+"; Start.io AUTOMATIC unavailable");return;
         }
-        transitionFailure=reason;transitionTriedStatic=true;transitionStatic=true;transitionUsingBackup=false;transitionBackup=null;
+        transitionFailure=reason;transitionTriedStatic=true;transitionStatic=true;transitionUsingBackup=false;
         Log.i(TAG,reason+"; requesting Start.io AUTOMATIC interstitial (display or video)");
         try {
             final StartAppAd ad=new StartAppAd(activity);transitionVideo=ad;
@@ -267,15 +203,6 @@ public final class MayaAdsBridge {
     }
     private void showTransitionVideo(MethodChannel.Result result){
         if(!canTransition() || transitionLoad!=null || transitionShow!=null || System.currentTimeMillis()-transitionLoadedAt>=60000){result.success("not ready or frequency limit");return;}
-        if(transitionBackup!=null){
-            if(!inmobiAllowed || !transitionBackup.isReady()){transitionBackup=null;result.success("InMobi interstitial not ready");return;}
-            transitionShow=result;startShowing=true;
-            try{
-                transitionBackup.show();lastInterstitial=System.currentTimeMillis();
-                ui.postDelayed(()->{if(transitionShow==result)finishTransitionShow("InMobi interstitial callback timeout");},120000);
-            }catch(RuntimeException | LinkageError e){Log.w(TAG,"InMobi transition show",e);finishTransitionShow("InMobi display error");}
-            return;
-        }
         if(transitionVideo==null || !startAllowed){result.success("Start.io video unavailable");return;}
         final StartAppAd ad=transitionVideo;
         final String format=transitionStatic?"Start.io AUTOMATIC interstitial":"Start.io VIDEO";
@@ -293,7 +220,7 @@ public final class MayaAdsBridge {
     }
     private void preloadPrimary(){
         if(!visible() || !allowed || !frequencyOk() || transitionLoad!=null || transitionShow!=null || startShowing || showingInterstitial || showingReward || pendingReward!=null)return;
-        if(!startAllowed || !startReady){ensure(ok->{if(ok)preload();});return;}
+        if(!startAllowed || !startReady)return;
         if(startLoading || startFull!=null)return;
         startLoading=true; final int epoch=++startEpoch;
         try{
@@ -307,8 +234,7 @@ public final class MayaAdsBridge {
     }
     private void startFallback(int epoch){
         if(epoch!=startEpoch)return; startEpoch++;startLoading=false;startFull=null;
-        Log.i(TAG,"Start.io interstitial unavailable; checking InMobi");
-        ensure(ok->{if(ok)preload();});
+        Log.i(TAG,"Start.io interstitial unavailable");
     }
     private void showPrimary(){
         if(!allowed || !visible() || !activity.hasWindowFocus() || !frequencyOk() || transitionLoad!=null || transitionShow!=null || startShowing || showingInterstitial || showingReward || pendingReward!=null)return;
@@ -325,14 +251,14 @@ public final class MayaAdsBridge {
             }catch(RuntimeException | LinkageError e){Log.w(TAG,"Start.io display",e);}
             startShowing=false;
         }
-        showInterstitial();
+        preloadPrimary();
     }
     private void showOfferwall(MethodChannel.Result result){
         if(!canTransition() || !startAllowed || !startReady || transitionLoad!=null || transitionShow!=null){result.success("unavailable");return;}
         if(System.currentTimeMillis()-lastTransitionRequest<30000){result.success("cooldown");return;}
         lastTransitionRequest=System.currentTimeMillis();
         final StartAppAd ad=new StartAppAd(activity);
-        transitionVideo=ad;transitionBackup=null;transitionLoadedAt=0;transitionShow=result;startShowing=true;
+        transitionVideo=ad;transitionLoadedAt=0;transitionShow=result;startShowing=true;
         final boolean[] showing={false};
         try {
             ad.loadAd(StartAppAd.AdMode.OFFERWALL,new AdEventListener(){
@@ -389,53 +315,12 @@ public final class MayaAdsBridge {
     // Explicit playback/download breaks use a separate 45-second minimum.
     // Generic/exit fullscreens keep the more conservative three-minute cap.
     private boolean videoFrequencyOk(){return System.currentTimeMillis()-lastInterstitial>=45000;}
-    private void preload(){
-        if(!allowed || !inmobiAllowed || !ready || !visible() || loadingInterstitial || showingInterstitial || showingReward || pendingReward!=null || interstitial!=null || !frequencyOk())return;
-        loadingInterstitial=true;
-        try{
-            interstitial=new InMobiInterstitial(activity,INTERSTITIAL,new InterstitialAdEventListener(){
-                @Override public void onAdLoadSucceeded(InMobiInterstitial a,AdMetaInfo info){ui.post(()->{if(interstitial==a){loadingInterstitial=false; if(!allowed)interstitial=null;}});}
-                @Override public void onAdLoadFailed(InMobiInterstitial a,InMobiAdRequestStatus status){ui.post(()->{if(interstitial==a){Log.i(TAG,"Interstitial: "+status.getMessage());interstitial=null;loadingInterstitial=false;}});}
-                @Override public void onAdDisplayFailed(InMobiInterstitial a){ui.post(()->{if(interstitial==a){interstitial=null;showingInterstitial=false;loadingInterstitial=false;}});}
-                @Override public void onAdDismissed(InMobiInterstitial a){ui.post(()->{if(interstitial==a){interstitial=null;showingInterstitial=false;loadingInterstitial=false;}});}
-            });
-            final InMobiInterstitial current=interstitial; current.load();
-            ui.postDelayed(()->{if(interstitial==current && loadingInterstitial){interstitial=null;loadingInterstitial=false;}},30000);
-        }catch(RuntimeException | LinkageError e){Log.w(TAG,"Interstitial load",e);interstitial=null;loadingInterstitial=false;}
-    }
-    private void showInterstitial(){
-        if(!allowed || !inmobiAllowed || !ready || !visible() || !activity.hasWindowFocus() || !frequencyOk() || startShowing || loadingInterstitial || showingInterstitial || showingReward || pendingReward!=null || interstitial==null)return;
-        try{
-            if(!interstitial.isReady()){interstitial=null;return;}
-            showingInterstitial=true;lastInterstitial=System.currentTimeMillis();interstitial.show();
-        }catch(RuntimeException | LinkageError e){Log.w(TAG,"Interstitial display",e);interstitial=null;showingInterstitial=false;}
-    }
-    private void beginReward(MethodChannel.Result result){
-        if(!allowed || !visible() || pendingReward!=null || showingInterstitial || showingReward){result.success(false);return;}
-        pendingReward=result;earned=false;
-        ensure(ok->{
-            if(pendingReward!=result)return;
-            if(!ok || !visible() || !allowed){finishReward(false);return;}
-            try{
-                rewarded=new InMobiInterstitial(activity,REWARDED,new InterstitialAdEventListener(){
-                    @Override public void onAdLoadSucceeded(InMobiInterstitial a,AdMetaInfo info){ui.post(()->{
-                        if(rewarded!=a || pendingReward!=result)return;
-                        if(!allowed || !visible() || !activity.hasWindowFocus()){finishReward(false);return;}
-                        try{if(!a.isReady()){finishReward(false);return;}showingReward=true;a.show();}catch(RuntimeException | LinkageError e){Log.w(TAG,"Reward display",e);finishReward(false);}
-                    });}
-                    @Override public void onAdLoadFailed(InMobiInterstitial a,InMobiAdRequestStatus status){ui.post(()->{if(rewarded==a){Log.i(TAG,"Reward: "+status.getMessage());finishReward(false);}});}
-                    @Override public void onAdDisplayFailed(InMobiInterstitial a){ui.post(()->{if(rewarded==a)finishReward(false);});}
-                    @Override public void onRewardsUnlocked(InMobiInterstitial a,Map<Object,Object> rewards){ui.post(()->{if(rewarded==a && showingReward)earned=true;});}
-                    @Override public void onAdDismissed(InMobiInterstitial a){ui.post(()->{if(rewarded==a)finishReward(earned && allowed);});}
-                });
-                rewarded.load();
-                ui.postDelayed(()->{if(pendingReward==result && !showingReward)finishReward(false);},30000);
-            }catch(RuntimeException | LinkageError e){Log.w(TAG,"Reward load",e);finishReward(false);}
-        });
-    }
+
+
+    private void beginReward(MethodChannel.Result result){ result.success(false); }
     private void finishReward(boolean value){
         startShowing=false;
-        MethodChannel.Result r=pendingReward;pendingReward=null;rewarded=null;showingReward=false;earned=false;
+        MethodChannel.Result r=pendingReward;pendingReward=null;showingReward=false;earned=false;
         if(r!=null)safe(()->r.success(value));
     }
     public PlatformViewFactory factory(){
@@ -452,7 +337,7 @@ public final class MayaAdsBridge {
         final FrameLayout root=new FrameLayout(activity);
         final MethodChannel pipe;
         final boolean nativeAd,mrec,cover;
-        boolean disposed,started, triedStart, triedInMobi;
+        boolean disposed,started, triedStart;
         Banner startBanner;
         Mrec startMrec;
         Cover startCover;
@@ -460,9 +345,8 @@ public final class MayaAdsBridge {
         NativeAdDetails startDetails;
         boolean startFinished;
         String primaryFailure="";
-        InMobiBanner banner;
-        InMobiNative nativeUnit;
-        boolean inmobiLoaded;
+
+
         Slot(int id,boolean isNative,boolean isMrec,boolean isCover){
             nativeAd=isNative;mrec=isMrec;cover=isCover;pipe=new MethodChannel(messenger,"mayajaal/ads/view/"+id);
             pipe.setMethodCallHandler((call,result)->{
@@ -477,25 +361,14 @@ public final class MayaAdsBridge {
             });
         }
         int dp(int n){return Math.round(n*activity.getResources().getDisplayMetrics().density);}
-        void loaded(){if(!disposed)pipe.invokeMethod("loaded",startDetails!=null || startBanner!=null || startMrec!=null || startCover!=null ? "Start.io" : "InMobi");}
+        void loaded(){if(!disposed)pipe.invokeMethod("loaded","Start.io");}
         void status(String message){if(!disposed){Log.i(TAG,message);pipe.invokeMethod("status",message);}}
-        void loadBackup(){
-            if(mrec || cover){fail("No approved backup rectangle placement");return;}
-            if(triedInMobi || !inmobiAllowed){fail("InMobi not enabled or already attempted");return;}
-            triedInMobi=true;
-            status((primaryFailure.isEmpty()?"":primaryFailure+"; ")+"InMobi: initializing / requesting ad");
-            ensure(ok->{if(disposed)return;if(!ok || !visible() || !allowed){inmobiFailed("InMobi SDK unavailable or screen not visible");return;} if(nativeAd)loadNative();else loadBanner();});
-        }
-        void inmobiFailed(String reason){
-            if(disposed)return;
-            if(!triedStart && startAllowed && startReady && allowed && visible()){
-                primaryFailure=reason;stopInMobi();loadStart();
-            }else fail(reason);
-        }
+        void loadBackup(){fail("Start.io unavailable for this slot");}
+
         void startFailed(String reason){
             if(disposed || startFinished)return;startFinished=true;
             primaryFailure="Start.io: "+reason;
-            Log.i(TAG,primaryFailure); stopStart();loadBackup();
+            Log.i(TAG,primaryFailure); fail(primaryFailure);
         }
         void loadStart(){
             triedStart=true;startFinished=false;
@@ -553,58 +426,15 @@ public final class MayaAdsBridge {
             if(old!=null)safe(old::hideBanner); Mrec rect=startMrec;startMrec=null;if(rect!=null)safe(rect::hideBanner); Cover wide=startCover;startCover=null;if(wide!=null)safe(wide::hideBanner);root.removeAllViews();
         }
         void fail(String why){if(disposed)return;String report=(primaryFailure.isEmpty()?"":primaryFailure+"; ")+why;Log.i(TAG,report);stop();pipe.invokeMethod("failed",report);}
-        void loadBanner(){
-            try{
-                banner=new InMobiBanner(activity,BANNER);
-                banner.setListener(new BannerAdEventListener(){
-                    @Override public void onAdLoadSucceeded(InMobiBanner a,AdMetaInfo info){ui.post(()->{if(!disposed && banner==a){inmobiLoaded=true;loaded();}});}
-                    @Override public void onAdLoadFailed(InMobiBanner a,InMobiAdRequestStatus status){ui.post(()->{if(!disposed && banner==a)inmobiFailed("InMobi banner: "+status.getMessage());});}
-                });
-                final InMobiBanner requested=banner;
-                root.addView(banner,new FrameLayout.LayoutParams(dp(320),dp(50),Gravity.CENTER));banner.load();
-                ui.postDelayed(()->{if(!disposed && banner==requested && !inmobiLoaded)inmobiFailed("InMobi banner timeout");},12000);
-            }catch(RuntimeException | LinkageError e){inmobiFailed("Banner: "+e.getMessage());}
-        }
-        void loadNative(){
-            try{
-                nativeUnit=new InMobiNative(activity,NATIVE,new NativeAdEventListener(){
-                    @Override public void onAdLoadSucceeded(InMobiNative a,AdMetaInfo info){ui.post(()->{
-                        if(disposed || nativeUnit!=a)return;
-                        if(!allowed || !visible()){fail("Native no longer visible");return;}
-                        try{render(a);inmobiLoaded=true;loaded();}catch(RuntimeException | LinkageError e){inmobiFailed("Native render: "+e.getMessage());}
-                    });}
-                    @Override public void onAdLoadFailed(InMobiNative a,InMobiAdRequestStatus status){ui.post(()->{if(!disposed && nativeUnit==a)inmobiFailed("Native: "+status.getMessage());});}
-                });final InMobiNative requested=nativeUnit;nativeUnit.load();
-                ui.postDelayed(()->{if(!disposed && nativeUnit==requested && !inmobiLoaded)inmobiFailed("InMobi native timeout");},12000);
-            }catch(RuntimeException | LinkageError e){inmobiFailed("Native: "+e.getMessage());}
-        }
+
+
         TextView label(String s,int size){TextView t=new TextView(activity);t.setText(s==null?"":s);t.setTextColor(Color.WHITE);t.setTextSize(size);t.setMaxLines(2);return t;}
         void detach(View v){if(v.getParent() instanceof ViewGroup)((ViewGroup)v.getParent()).removeView(v);}
-        void render(InMobiNative ad){
-            if(!ad.isReady())throw new IllegalStateException("Native not ready");
-            LinearLayout card=new LinearLayout(activity);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(12),dp(8),dp(12),dp(8));card.setBackgroundColor(0xff14221c);
-            LinearLayout heading=new LinearLayout(activity);heading.setGravity(Gravity.CENTER_VERTICAL);
-            TextView sponsor=label("Sponsored • "+(ad.getAdvertiserName()==null?"":ad.getAdvertiserName()),12);
-            heading.addView(sponsor,new LinearLayout.LayoutParams(0,-2,1));
-            View choices=ad.getAdChoiceIcon();if(choices!=null){detach(choices);heading.addView(choices,new LinearLayout.LayoutParams(-2,dp(24)));}card.addView(heading);
-            LinearLayout headline=new LinearLayout(activity);headline.setGravity(Gravity.CENTER_VERTICAL);
-            ImageView icon=new ImageView(activity);icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            if(ad.getAdIcon()!=null && ad.getAdIcon().getUrl()!=null && !ad.getAdIcon().getUrl().isEmpty()){headline.addView(icon,new LinearLayout.LayoutParams(dp(40),dp(40)));Picasso.get().load(ad.getAdIcon().getUrl()).into(icon);}
-            TextView title=label(ad.getAdTitle(),17),description=label(ad.getAdDescription(),12);
-            headline.addView(title,new LinearLayout.LayoutParams(0,-2,1));card.addView(headline);card.addView(description);
-            View media=ad.getMediaView();if(media!=null){detach(media);card.addView(media,new LinearLayout.LayoutParams(-1,0,1));}
-            Button cta=new Button(activity);cta.setAllCaps(false);cta.setText(ad.getCtaText());card.addView(cta,new LinearLayout.LayoutParams(-1,dp(48)));
-            root.removeAllViews();root.addView(card,new FrameLayout.LayoutParams(-1,-1));
-            InMobiNativeViewData.Builder data=new InMobiNativeViewData.Builder(card).setTitleView(title).setDescriptionView(description).setCTAView(cta).setExtraViews(Collections.singletonList(sponsor));
-            if(icon.getParent()!=null)data.setIconView(icon);ad.registerViewForTracking(data.build());
-        }
+
         void stop(){
-            startFinished=true;stopStart();stopInMobi();
+            startFinished=true;stopStart();
         }
-        void stopInMobi(){
-            InMobiBanner b=banner;banner=null;InMobiNative n=nativeUnit;nativeUnit=null;inmobiLoaded=false;
-            root.removeAllViews();if(b!=null)safe(b::destroy);if(n!=null){safe(n::unTrackViews);safe(n::destroy);}
-        }
+
         @Override public View getView(){return root;}
         @Override public void dispose(){disposed=true;pipe.setMethodCallHandler(null);stop();slots.remove(this);}
     }

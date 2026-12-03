@@ -14,7 +14,6 @@ name: Build MayaJaal APK
         type: boolean
         default: false
       ads_enabled:
-        description: Enable approved Start.io and InMobi placements (provider approval required)
         type: boolean
         default: true
 permissions:
@@ -32,16 +31,14 @@ jobs:
       shell: bash
       env:
         ADS_REQUESTED: ${{ github.event_name == 'push' || inputs.ads_enabled }}
-        ADS_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' }}
+        ADS_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
         START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
-        INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' }}
       run: |
         set -euo pipefail
         if [[ "$ADS_REQUESTED" == "true" && "$ADS_APPROVED" != "true" ]]; then
           echo "::error::No approved production ad network. Verify live eligibility and repository approval variables."
           exit 1
         fi
-        echo "Production build; Start.io: $START_APPROVED / InMobi: $INMOBI_APPROVED" | tee -a "$GITHUB_STEP_SUMMARY"
     - name: Verify required files
       shell: bash
       run: |
@@ -181,8 +178,7 @@ jobs:
       shell: bash
       env:
         MAYA_START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         # This workflow owns these generated Gradle files. Keep one DSL per generated file.
@@ -197,18 +193,16 @@ jobs:
 
         mkdir -p android/app/src/main/java/com/mayajaal/online
         rm -f android/app/src/main/java/com/mayajaal/online/MayaAdsTrialActivity.java android/app/src/main/java/com/mayajaal/online/MayaVastTrialActivity.java
-        ads_enabled=false; start_enabled=false; inmobi_enabled=false
+        ads_enabled=false; start_enabled=false
         if [[ "$MAYA_NATIVE_ADS" == "true" ]]; then ads_enabled=true; fi
         if [[ "$ads_enabled" == "true" ]]; then
           if [[ "$MAYA_START_APPROVED" == "true" ]]; then start_enabled=true; fi
-          if [[ "$MAYA_INMOBI_APPROVED" == "true" ]]; then inmobi_enabled=true; fi
         fi
         cat > android/app/src/main/java/com/mayajaal/online/MayaAdsMode.java <<EOFMODE
         package com.mayajaal.online;
         public final class MayaAdsMode {
             public static final boolean ENABLED = $ads_enabled;
             public static final boolean START = $start_enabled;
-            public static final boolean INMOBI = $inmobi_enabled;
             private MayaAdsMode() {}
         }
         EOFMODE
@@ -328,6 +322,8 @@ jobs:
                     android:hardwareAccelerated="true"
                     android:windowSoftInputMode="adjustResize">
 
+                    <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+
                     <meta-data
                         android:name="io.flutter.embedding.android.NormalTheme"
                         android:resource="@style/NormalTheme"/>
@@ -347,15 +343,12 @@ jobs:
                         <action android:name="android.intent.action.VIEW"/>
                         <category android:name="android.intent.category.DEFAULT"/>
                         <category android:name="android.intent.category.BROWSABLE"/>
-                        <data android:scheme="https" android:host="mayajaal.online" android:pathPrefix="/v/"/>
-                        <data android:scheme="https" android:host="mayajaal.online" android:pathPrefix="/stream/"/>
-                        <data android:scheme="https" android:host="mayajaal.online" android:pathPrefix="/api/v/"/>
-                        <data android:scheme="https" android:host="mayajaal.online" android:pathPrefix="/s/"/>
                         <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/v/"/>
                         <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/stream/"/>
                         <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/api/v/"/>
                         <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/s/"/>
                         <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/channel/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/cinema-share/"/>
                         <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/tb/"/>
                         <data android:scheme="https" android:host="mayajaal.online" android:pathPrefix="/channel/"/>
                         <data android:scheme="https" android:host="mayajaal.online" android:pathPrefix="/cinema-share/"/>
@@ -462,7 +455,6 @@ jobs:
             implementation 'com.google.android.exoplayer:exoplayer-hls:2.19.1'
             implementation 'com.google.android.exoplayer:exoplayer-core:2.19.1'
             implementation 'com.google.android.exoplayer:extension-okhttp:2.19.1'
-            implementation 'com.inmobi.monetization:inmobi-ads-kotlin:11.5.1'
             implementation 'com.startapp:inapp-sdk:5.4.0'
             implementation 'androidx.media3:media3-exoplayer:1.4.1'
             implementation 'androidx.media3:media3-exoplayer-ima:1.4.1'
@@ -474,7 +466,6 @@ jobs:
             implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.1.21'
             implementation 'androidx.browser:browser:1.8.0'
             implementation 'androidx.webkit:webkit:1.12.1'
-            implementation 'com.squareup.picasso:picasso:2.8' 
         }
         EOF
     - name: Create settings.gradle
@@ -578,8 +569,7 @@ jobs:
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         args=(--release --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
@@ -587,7 +577,6 @@ jobs:
         if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADS_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_CONTEXTUAL_APPROVED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then
           if [[ "$MAYA_STARTIO_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_ENABLED=true); fi
-          if [[ "$MAYA_INMOBI_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_INMOBI_ENABLED=true); fi
           if [[ "$MAYA_STARTIO_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_CONTEXTUAL_APPROVED=true); fi
         fi
         # Omit blank values so String.fromEnvironment defaults in Dart still work.
@@ -626,8 +615,7 @@ jobs:
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         args=(--release --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
@@ -635,7 +623,6 @@ jobs:
         if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADS_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_CONTEXTUAL_APPROVED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then
           if [[ "$MAYA_STARTIO_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_ENABLED=true); fi
-          if [[ "$MAYA_INMOBI_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_INMOBI_ENABLED=true); fi
           if [[ "$MAYA_STARTIO_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_CONTEXTUAL_APPROVED=true); fi
         fi
         # Omit blank values so String.fromEnvironment defaults in Dart still work.

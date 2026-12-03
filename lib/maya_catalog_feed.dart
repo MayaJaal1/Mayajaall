@@ -10,6 +10,7 @@ class _MayaFeedEvent {
 
 extension _MayaFastCatalog on MayaCatalogRepository {
   Future<void> _hydrateLocalFeed() => _hydrateFeed ??= () async {
+    await MayaPlaybackHealth.load();
     if (!persist) return;
     final inputs = <String>[];
     try{final raw=(await SharedPreferences.getInstance()).getString('maya_catalog_seen_v2');if(raw!=null){final data=jsonDecode(raw);if(data is Map)for(final entry in data.entries)if(entry.value is num)_firstSeen['${entry.key}']=(entry.value as num).toInt();}}catch(_){}
@@ -37,9 +38,8 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   int _searchScore(MayaCatalogTitle title,String query) => MayaCatalogSearch.score(
     query,title.title,metadata:'${title.year} ${title.languages.join(' ')} ${title.languages.map((l)=>MayaContentLanguage.aliases[l]?.join(' ')??'').join(' ')}');
   List<MayaCatalogTitle> _rankSearch(List<MayaCatalogTitle> titles,String query) {
-    if(query.trim().isEmpty)return titles;
     final indexed=titles.asMap().entries.toList();
-    indexed.sort((a,b){final order=_searchScore(b.value,query).compareTo(_searchScore(a.value,query));return order==0?a.key.compareTo(b.key):order;});
+    indexed.sort((a,b){final health=MayaPlaybackHealth.rank(b.value.uri).compareTo(MayaPlaybackHealth.rank(a.value.uri));if(health!=0)return health;final order=_searchScore(b.value,query).compareTo(_searchScore(a.value,query));return order==0?a.key.compareTo(b.key):order;});
     return indexed.map((entry)=>entry.value).toList();
   }
   List<MayaCatalogTitle> _localSearch(MayaCatalogKind kind,String query,String language) =>

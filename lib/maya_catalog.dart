@@ -42,7 +42,7 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
           itemBuilder: (_) => [
             const PopupMenuItem(value: 'downloads', child: Text('Downloads')),
             if (MayaAds.startEnabled) const PopupMenuItem(value: 'offers', child: Text('Sponsored offers')),
-            if (MayaAds.startEnabled || MayaAds.inmobiEnabled) const PopupMenuItem(value: 'reward', child: Text('Watch a video · 2 minute ad break')),
+            if (MayaAds.startEnabled) const PopupMenuItem(value: 'reward', child: Text('Watch a video · 2 minute ad break')),
           ],
           onSelected: (option) async {
             if (option == 'downloads') { await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen())); return; }
@@ -305,6 +305,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
               if (_items.isEmpty) { _load(force: true); } else { _loadMore(); }
             },
           )),
+          if (_items.isEmpty && widget.query.isNotEmpty) SliverToBoxAdapter(child:MayaSpotlightSearch(query:widget.query)),
           if (_items.isEmpty && _error.isEmpty && !_loading) SliverToBoxAdapter(
             child: Center(child: Padding(
               padding: const EdgeInsets.all(28),
@@ -313,6 +314,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
                 textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60)),
             )),
           ),
+          for (var start = 0; start < _items.length; start += 12) ...[
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             sliver: SliverLayoutBuilder(builder: (context, constraints) {
@@ -323,12 +325,15 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
                   childAspectRatio: .56,
                 ),
                 delegate: SliverChildBuilderDelegate(
-                  (context, i) => _CinemaPoster(item: _items[i], repository: widget.repository),
-                  childCount: _items.length,
+                  (context, i) => _CinemaPoster(item: _items[start+i], repository: widget.repository),
+                  childCount: math.min(12, _items.length-start),
                 ),
               );
             }),
           ),
+            if(start==0 && widget.query.isNotEmpty) SliverToBoxAdapter(child:MayaSpotlightSearch(query:widget.query)),
+            if(start+12<_items.length) SliverToBoxAdapter(child:MayaAdSlot(key:ValueKey('catalog_between_$start'))),
+          ],
           SliverToBoxAdapter(child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 22),
             child: Center(child: _more
@@ -653,6 +658,26 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
           trailing: const Icon(Icons.open_in_new),
           onTap: () => _mayaOpenOfficialCatalog(context, Uri.parse(source.$3))),
       const SizedBox(height: 20),
+      const Text('Additional catalog discovery', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      const Text('Browse title information. Native playback and distribution permissions have not been verified for these sources.', style: TextStyle(color: Colors.white70)),
+      for (final source in const <(String, String)>[
+        ('FilmyHub', 'https://filmyhub.org/'),
+        ('SayaFilm', 'https://sayafilm.in/'),
+      ])
+        ListTile(
+          leading: const Icon(Icons.video_library_outlined),
+          title: Text(source.$1),
+          subtitle: const Text('Catalog discovery only'),
+          trailing: const Icon(Icons.open_in_new),
+          onTap: () async {
+            try {
+              if (await launchUrl(Uri.parse(source.$2), mode: LaunchMode.inAppBrowserView)) return;
+            } catch (_) {}
+            if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('This catalog is currently unavailable.')));
+          },
+        ),
+      const SizedBox(height: 20),
       Row(children: [
         const Expanded(child: Text('Latest matching official uploads', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
         IconButton(tooltip: 'Refresh uploads', onPressed: _loading ? null : () => unawaited(_load()), icon: const Icon(Icons.refresh)),
@@ -689,6 +714,20 @@ Future<void> _mayaOpenOfficialCatalog(BuildContext context, Uri uri) async {
   if (context.mounted) await _mayaOpenOfficialLink(context, uri);
 }
 
+
+bool _mayaCatalogReferralLink(Uri? uri, {bool hostedOnly = false}) {
+  if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty ||
+      uri.port != 443 || uri.hasFragment ||
+      !const {'www.mayajaal.online', 'mayajaal.online'}.contains(uri.host)) return false;
+  final hosted = RegExp(r'^/v/[a-f0-9]{8}$').hasMatch(uri.path) &&
+      uri.queryParametersAll.length == 2 &&
+      uri.queryParametersAll['t']?.length == 1 &&
+      uri.queryParametersAll['ref']?.length == 1 &&
+      RegExp(r'^\d{9,12}\.[a-f0-9]{6,64}$', caseSensitive: false).hasMatch(uri.queryParameters['t'] ?? '') &&
+      RegExp(r'^[a-f0-9]{36}$').hasMatch(uri.queryParameters['ref'] ?? '');
+  return hosted || (!hostedOnly && !uri.hasQuery &&
+      RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(uri.path));
+}
 
 Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
   final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
@@ -736,7 +775,7 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
           {'success':true,'earningsEnabled':true,'playbackUrl':link.toString()},MayaCatalogReferral.issuedId(link)!)==null)) {
       throw Exception('Invalid referral link');
     }
-    if (!context.mounted) return;
+    if (!context.mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
     if (action == 'copy') {
       await Clipboard.setData(ClipboardData(text:link.toString()));
       if (context.mounted) messenger.showSnackBar(SnackBar(content:Text(data['earningsEnabled'] == true
@@ -748,7 +787,7 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
   } catch (error) {
     if (context.mounted) messenger.showSnackBar(SnackBar(content: Text(
       error.toString().replaceFirst('Exception: ', '').startsWith('This title')
-        ? 'This title is not approved for referral sharing.'
+        ? 'MayaJaal sharing is unavailable for this title. No link was shared.'
         : 'Could not create a MayaJaal referral link. Check your login and try again.')));
   }
 }
@@ -966,19 +1005,14 @@ class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
     }catch(_){if(mounted)setState(()=>_error='Film catalog could not load. Retry to continue.');}
     finally{if(mounted)setState(()=>_busy=false);}
   }
+  bool _openingFilm=false;
   Future<void> _open(_MayaOpenFilm film,{required bool download}) async {
-    try{
-      final media=await MayaCinemaProbe.verify(MayaCinemaMedia(url:film.media));
-      if(!mounted)return;
-      if(download){
-        final user=FirebaseAuth.instance.currentUser;
-        if(user==null||!media.downloadable)throw Exception('Unavailable');
-        unawaited(MayaDownloads.start(user.uid,media.url,film.title,thumbnail:film.poster,verifiedFormat:media.format));
-        await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen()));
-      }else{
-        await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>_MayaOpenFilmPlayer(film:film,media:media)));
-      }
-    }catch(_){if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Video source is currently unavailable.')));}
+    if(_openingFilm)return;
+    _openingFilm=true;
+    try {
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder:(_)=>_MayaOpenFilmPlayer(film:film,downloadOnly:download)));
+    } finally { _openingFilm=false; }
   }
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:const Text('Open-license world cinema'),actions:[IconButton(icon:const Icon(Icons.refresh),onPressed:_busy?null:()=>unawaited(_load(refresh:true)))]),
@@ -1003,34 +1037,512 @@ class _MayaOpenFilmsScreenState extends State<_MayaOpenFilmsScreen> {
     ]),
   );
 }
-class _MayaOpenFilmPlayer extends StatefulWidget{
+class _MayaOpenFilmPlayer extends StatefulWidget {
   final _MayaOpenFilm film;
-  final MayaCinemaMedia media;
-  const _MayaOpenFilmPlayer({required this.film,required this.media});
+  final bool downloadOnly;
+  const _MayaOpenFilmPlayer({required this.film,this.downloadOnly=false});
   @override State<_MayaOpenFilmPlayer> createState()=>_MayaOpenFilmPlayerState();
 }
-class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer>{
-  late final VideoPlayerController _controller;
-  bool _ready=false,_failed=false;
+class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBindingObserver {
+  VideoPlayerController? _controller;
+  MayaCinemaMedia? _verified;
+  http.Client? _probeClient;
+  Timer? _clock;
+  int _generation=0,_remaining=10;
+  bool _ready=false,_failed=false,_downloadStarted=false,_foreground=true,_autoStarted=false;
+  String _status='Checking authorized video source…';
+  Duration _resume=Duration.zero;
+  bool _current(int id)=>mounted&&id==_generation;
   @override void initState(){
     super.initState();
-    _controller=VideoPlayerController.networkUrl(widget.media.url);
-    unawaited(_controller.initialize().then((_) {if(mounted)setState(()=>_ready=true);}).catchError((Object _){if(mounted)setState(()=>_failed=true);}));
+    WidgetsBinding.instance.addObserver(this);
+    _foreground=WidgetsBinding.instance.lifecycleState==null||
+      WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
+    _clock=Timer.periodic(const Duration(seconds:1),(_){
+      if(!mounted||!_foreground||!(ModalRoute.of(context)?.isCurrent??true)||_remaining==0)return;
+      setState(()=>_remaining--);
+      if(_remaining==0)unawaited(_maybePlay());
+    });
+    unawaited(_prepare());
   }
-  @override void dispose(){unawaited(_controller.dispose());super.dispose();}
-  @override Widget build(BuildContext context)=>Scaffold(
-    backgroundColor:Colors.black,appBar:AppBar(title:Text(widget.film.title)),
-    body:SafeArea(child:Column(children:[
-      Expanded(child:Center(child:_failed?const Text('This video cannot play on this device.'):
-        !_ready?const CircularProgressIndicator():AspectRatio(aspectRatio:_controller.value.aspectRatio,child:VideoPlayer(_controller)))),
-      if(_ready)ValueListenableBuilder<VideoPlayerValue>(valueListenable:_controller,builder:(_,value,__)=>
-        Column(children:[VideoProgressIndicator(_controller,allowScrubbing:true),
-          IconButton(icon:Icon(value.isPlaying?Icons.pause:Icons.play_arrow),onPressed:()=>value.isPlaying?_controller.pause():_controller.play())])),
-      Text(widget.film.credit+' · '+widget.film.license,textAlign:TextAlign.center),
-      Wrap(children:[
-        TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.page)),child:const Text('Source & credits')),
-        TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.licenseUrl)),child:const Text('License')),
-      ]),
-    ])),
+  void _message(int id,String value){if(_current(id))setState(()=>_status=value);}
+  Future<void> _prepare() async {
+    final id=++_generation;
+    _probeClient?.close();
+    final old=_controller;
+    _controller=null;
+    if(old!=null){old.removeListener(_playerChanged);unawaited(old.dispose());}
+    setState((){_ready=false;_failed=false;_autoStarted=false;_verified=null;_status='Checking authorized video source…';});
+    for(var attempt=0;attempt<3&&_current(id);attempt++){
+      final client=http.Client();
+      _probeClient=client;
+      try {
+        _message(id,attempt==0?'Verifying video format and availability…':'Reconnecting to video source ('+(attempt+1).toString()+'/3)…');
+        final verified=await MayaCinemaProbe.verify(MayaCinemaMedia(url:widget.film.media),client:client);
+        if(!_current(id))return;
+        setState(()=>_verified=verified);
+        if(widget.downloadOnly){
+          if(!verified.downloadable||FirebaseAuth.instance.currentUser==null){
+            setState((){_failed=true;_status='Sign in and use a downloadable video format.';});return;
+          }
+          await _download();return;
+        }
+        _message(id,'Preparing video and audio decoder…');
+        final controller=VideoPlayerController.networkUrl(verified.url,httpHeaders:verified.headers);
+        _controller=controller;
+        await controller.initialize().timeout(const Duration(seconds:20));
+        if(!_current(id)||!identical(_controller,controller))return;
+        if(_resume>Duration.zero&&_resume<controller.value.duration)await controller.seekTo(_resume);
+        if(!_current(id)||!identical(_controller,controller))return;
+        controller.addListener(_playerChanged);
+        setState((){_ready=true;_status='Video ready';});
+        await _maybePlay();
+        return;
+      }catch(error){
+        if(!_current(id))return;
+        final failed=_controller;
+        _controller=null;
+        if(failed!=null){failed.removeListener(_playerChanged);unawaited(failed.dispose());}
+        final terminal=error is MayaCinemaSourceException&&
+          RegExp(r'HTTP (400|401|403|404|410)\b|invalid stream|supported video address').hasMatch(error.message);
+        if(terminal||attempt==2)break;
+        _message(id,'Source not ready. Retrying…');
+        await Future<void>.delayed(Duration(seconds:attempt+1));
+      }finally{
+        client.close();
+        if(identical(_probeClient,client))_probeClient=null;
+      }
+    }
+    if(_current(id))setState((){_ready=false;_failed=true;_status='Video could not be prepared. Retry or download if available.';});
+  }
+  Future<void> _maybePlay() async {
+    final controller=_controller;
+    if(!mounted||!_foreground||!_ready||_failed||_remaining>0||_autoStarted||
+      !(ModalRoute.of(context)?.isCurrent??true)||controller==null)return;
+    _autoStarted=true;
+    try{await controller.play();}
+    catch(_){if(mounted&&identical(_controller,controller))setState((){_failed=true;_status='Playback failed. Retry to reconnect.';});}
+  }
+  void _playerChanged(){
+    final value=_controller?.value;
+    if(!mounted||value==null)return;
+    if(value.position>Duration.zero)_resume=value.position;
+    if(value.hasError&&!_failed)setState((){_failed=true;_status='Playback interrupted. Retry to resume.';});
+  }
+  Future<void> _download() async {
+    final media=_verified,user=FirebaseAuth.instance.currentUser;
+    if(!mounted||_downloadStarted||media==null||!media.downloadable||user==null)return;
+    setState(()=>_downloadStarted=true);
+    try{
+      await _controller?.pause();
+      if(!mounted)return;
+      unawaited(MayaDownloads.start(user.uid,media.url,widget.film.title,thumbnail:widget.film.poster,verifiedFormat:media.format));
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen()));
+    }finally{
+      if(mounted)setState((){_downloadStarted=false;if(widget.downloadOnly)_status='Download requested. Open Downloads to check progress.';});
+    }
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    _foreground=state==AppLifecycleState.resumed;
+    if(!_foreground){final c=_controller;if(c!=null)unawaited(c.pause().catchError((Object _){}));}
+    else {unawaited(_maybePlay());}
+  }
+  @override void dispose(){
+    _generation++;_clock?.cancel();_probeClient?.close();
+    WidgetsBinding.instance.removeObserver(this);
+    final c=_controller;
+    c?.removeListener(_playerChanged);
+    if(c!=null)unawaited(c.dispose());
+    super.dispose();
+  }
+  @override Widget build(BuildContext context){
+    final c=_controller,playable=_ready&&!_failed&&_remaining==0;
+    return Scaffold(
+      backgroundColor:Colors.black,appBar:AppBar(title:Text(widget.film.title)),
+      body:SafeArea(child:Column(children:[
+        Expanded(child:Center(child:playable&&c!=null?
+          AspectRatio(aspectRatio:c.value.aspectRatio,child:VideoPlayer(c)):
+          Padding(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
+            if(!_failed&&!_downloadStarted&&!widget.downloadOnly)const CircularProgressIndicator(),
+            const SizedBox(height:20),
+            Text(_failed?'Video unavailable':widget.downloadOnly?'Preparing download':_remaining>0?'Preparing video · $_remaining s':'Still checking video source…',style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold),textAlign:TextAlign.center),
+            const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
+            if(_failed)TextButton.icon(onPressed:()=>unawaited(_prepare()),icon:const Icon(Icons.refresh),label:const Text('Retry')),
+            if(!_failed)TextButton(onPressed:()=>Navigator.of(context).pop(),child:const Text('Cancel')),
+          ])))),
+        if(playable&&c!=null)ValueListenableBuilder<VideoPlayerValue>(valueListenable:c,builder:(_,value,__)=>
+          Column(children:[if(value.isBuffering)const LinearProgressIndicator(),VideoProgressIndicator(c,allowScrubbing:true),
+            IconButton(icon:Icon(value.isPlaying?Icons.pause:Icons.play_arrow),onPressed:()=>value.isPlaying?c.pause():c.play())])),
+        if(_verified?.downloadable==true&&FirebaseAuth.instance.currentUser!=null)
+          TextButton.icon(onPressed:_downloadStarted?null:()=>unawaited(_download()),icon:const Icon(Icons.download),label:const Text('Download')),
+        Text(widget.film.credit+' · '+widget.film.license,textAlign:TextAlign.center),
+        Wrap(children:[
+          TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.page)),child:const Text('Source & credits')),
+          TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.licenseUrl)),child:const Text('License')),
+        ]),
+      ])),
+    );
+  }
+}
+
+
+class _MayaTelegramCinemaCatalog extends StatefulWidget {
+  const _MayaTelegramCinemaCatalog();
+  @override
+  State<_MayaTelegramCinemaCatalog> createState() => _MayaTelegramCinemaCatalogState();
+}
+
+class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> {
+  final _search = TextEditingController();
+  final _rows = <Map<String, dynamic>>[];
+  String _category = 'all', _error = '';
+  bool _loading = true;
+  bool _ownerAvailable = false, _ownerPreview = false;
+  bool _viewChosen = false;
+  String _catalogStatus = '';
+  Timer? _autoRefresh;
+  int _generation = 0;
+  int? _nextPage;
+  Timer? _debounce;
+  StreamSubscription<User?>? _catalogAuth;
+  String? _catalogUid;
+
+  @override
+  void initState() {
+    super.initState();
+    _catalogUid = FirebaseAuth.instance.currentUser?.uid;
+    _catalogAuth = FirebaseAuth.instance.authStateChanges().listen((user) {
+      if (!mounted || user?.uid == _catalogUid) return;
+      _catalogUid = user?.uid;
+      setState(() {
+        _rows.clear();
+        _ownerAvailable = false;
+        _ownerPreview = false;
+        _viewChosen = false;
+        _category = 'all';
+        _search.clear();
+      });
+      unawaited(_load());
+    });
+    unawaited(_load());
+    _autoRefresh = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && !_loading && _search.text.isEmpty &&
+          _rows.length <= 60) unawaited(_load(quiet: true));
+    });
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _debounce?.cancel();
+    _autoRefresh?.cancel();
+    unawaited(_catalogAuth?.cancel());
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({bool more = false, bool quiet = false}) async {
+    if (more && (_loading || _nextPage == null)) return;
+    final page = more ? _nextPage! : 1;
+    final generation = ++_generation;
+    setState(() {
+      _loading = true;
+      _error = '';
+      _catalogStatus = '';
+      if (!more && !quiet) {
+        _rows.clear();
+        _nextPage = null;
+      }
+    });
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      final token = await user?.getIdToken();
+      if (token == null) throw StateError('Sign in required');
+      final uri = Uri.https('www.mayajaal.online', '/api/telegram-cinema/catalog', {
+        'category': _category, 'q': _search.text.trim(), 'page': '$page',
+        if (_ownerPreview) 'view': 'owner',
+      });
+      final response = await http.get(uri, headers: {
+        'Authorization': 'Bearer $token', 'Accept': 'application/json',
+      }).timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200 || response.bodyBytes.length > 512 * 1024) {
+        if (!mounted || generation != _generation) return;
+        setState(() {
+          _loading = false;
+          _rows.clear();
+          _nextPage = null;
+          _error = switch (response.statusCode) {
+            401 => 'Catalog login not accepted. Sign in with your MayaJaal Google account.',
+            403 => 'This preview is private.',
+            404 => 'This collection is not available yet.',
+            503 => 'Your collection could not refresh. Please try again.',
+            _ => 'Catalog request unsuccessful (HTTP ' + response.statusCode.toString() + ').',
+          };
+          if (response.statusCode == 403) _ownerAvailable = false;
+        });
+        return;
+      }
+      final data = jsonDecode(response.body);
+      if (data is! Map || data['success'] != true || data['items'] is! List) {
+        throw StateError('Catalog unavailable');
+      }
+      if (!mounted || generation != _generation) return;
+      if (FirebaseAuth.instance.currentUser?.uid != user?.uid) {
+        throw StateError('Account changed');
+      }
+      if (!_viewChosen && !_ownerPreview && data['ownerPreviewAvailable'] == true) {
+        _viewChosen = true;
+        setState(() { _ownerAvailable = true; _ownerPreview = true; _category = 'all'; });
+        await _load();
+        return;
+      }
+      final rows = (data['items'] as List).whereType<Map>().where((row) =>
+        row['id'] is String && row['title'] is String)
+        .map((row) => Map<String, dynamic>.from(row)).toList();
+      setState(() {
+        _ownerAvailable = data['ownerPreviewAvailable'] == true;
+        if (!more) _rows.clear();
+        final ids = _rows.map((row) => row['id']).toSet();
+        _rows.addAll(rows.where((row) => ids.add(row['id'])));
+        final next = data['nextPage'];
+        _nextPage = next is int && next > page ? next : null;
+        _loading = false;
+        _catalogStatus = _ownerPreview
+            ? 'Your private collection · ' + (data['total'] ?? _rows.length).toString() + ' titles'
+            : 'Your collection · ' + _rows.length.toString() + ' titles';
+      });
+    } catch (_) {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _rows.clear();
+        _nextPage = null;
+        _error = 'Your collection could not refresh. Please try again.';
+        _loading = false;
+      });
+    }
+  }
+
+  String _duration(dynamic seconds) {
+    final n = seconds is num ? seconds.toInt().clamp(0, 86400).toInt() : 0;
+    return (n ~/ 3600).toString() + 'h ' + ((n % 3600) ~/ 60).toString() + 'm';
+  }
+
+  String? _seriesKey(Map<String, dynamic> row) {
+    final name = row['seriesTitle'];
+    if (name is! String || name.trim().isEmpty ||
+        !const {'series', 'anime'}.contains(row['category'])) return null;
+    return jsonEncode([row['category'], name.trim().toLowerCase(), row['year'] ?? 0]);
+  }
+
+  String _episodeLabel(Map<String, dynamic> row) {
+    final first = row['episodeStart'];
+    final last = row['episodeEnd'];
+    if (first is! int) return row['title'] as String;
+    if (last is int && last > first) return 'Episodes $first–$last (combined)';
+    return 'Episode $first';
+  }
+
+  String _details(Map<String, dynamic> row) {
+    final bytes = row['size'];
+    final size = bytes is num && bytes > 0
+        ? (bytes / (1024 * 1024)).toStringAsFixed(1) + ' MiB' : '';
+    final quality = row['quality'];
+    return [
+      if (quality is String && quality.isNotEmpty) quality,
+      _duration(row['duration']),
+      if (size.isNotEmpty) size,
+    ].join(' · ');
+  }
+
+  List<Widget> _catalogCards(BuildContext context) {
+    final widgets = <Widget>[];
+    String? previousGroup;
+    int? previousSeason;
+    for (final row in _rows) {
+      final group = _seriesKey(row);
+      final season = row['season'] is int ? row['season'] as int : null;
+      if (group != null && previousGroup != group) {
+        widgets.add(Padding(
+          padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+          child: Text(row['seriesTitle'] as String,
+            style: Theme.of(context).textTheme.titleLarge),
+        ));
+      }
+      if (group != null && (group != previousGroup || season != previousSeason)) {
+        widgets.add(Padding(
+          padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
+          child: Text(season == null ? 'Season unspecified' : 'Season $season',
+            style: Theme.of(context).textTheme.titleSmall),
+        ));
+      }
+      widgets.add(Card(
+        key: ValueKey(row['id']),
+        child: ListTile(
+          leading: row['thumbnailAvailable'] == true &&
+              _catalogUid != null
+            ? _MayaOwnerCatalogThumb(
+                key: ValueKey(jsonEncode([_catalogUid,row['id'],row['draft'],row['thumbnailVersion']])),
+                ownerPreview: row['draft'] == true,
+                uid: _catalogUid!,
+                id: row['id'] as String,
+                version: row['thumbnailVersion']?.toString() ?? '0')
+            : const SizedBox(width: 86, height: 56,
+                child: Icon(Icons.movie_outlined)),
+          title: Text(group == null ? row['title'] as String : _episodeLabel(row)),
+          subtitle: Text(row['draft'] == true ? 'Private draft · ' + _details(row) : _details(row)),
+          trailing: const Icon(Icons.info_outline),
+          onTap: () => showModalBottomSheet<void>(
+            context: context,
+            builder: (ctx) => SafeArea(child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: SingleChildScrollView(child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(row['title'] as String, style: Theme.of(ctx).textTheme.titleLarge),
+                  const SizedBox(height: 8),
+                  Text(_episodeLabel(row)),
+                  Text(_details(row)),
+                  if (row['draft'] == true && row['sourceTitle'] is String) ...[
+                    const SizedBox(height: 12),
+                    Text(row['sourceTitle'] as String, style: Theme.of(ctx).textTheme.bodySmall),
+                  ],
+                  const SizedBox(height: 16),
+                  const Text('Catalog preview only. Native playback is not available yet.'),
+                ],
+              )),
+            )),
+          ),
+        ),
+      ));
+      if (widgets.length % 6 == 0) widgets.add(MayaAdSlot(key:ValueKey('spotlight_ad_${row['id']}')));
+      previousGroup = group;
+      previousSeason = season;
+    }
+    return widgets;
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppThemes.kBg,
+    appBar: AppBar(title: const Text('MayaJaal Spotlight'), actions: [
+      IconButton(tooltip: 'Refresh catalog', icon: const Icon(Icons.refresh),
+        onPressed: () => unawaited(_load())),
+    ]),
+    body: Column(children: [
+      ListTile(title: const Text('Your next favourite starts here',style:TextStyle(fontWeight:FontWeight.w700)),
+        subtitle:const Text('Movies · Series · Anime'),
+        trailing:IconButton(tooltip:'Search all titles',icon:const Icon(Icons.search_rounded),
+          onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaCatalogScreen(focusSearch:true))))),
+      if (_ownerAvailable) SwitchListTile(
+        title: const Text('Creator preview'),
+        subtitle: const Text('Unpublished titles are visible only to you'),
+        value: _ownerPreview,
+        onChanged: (value) {
+          setState(() { _viewChosen = true; _ownerPreview = value; _category = 'all'; });
+          unawaited(_load());
+        },
+      ),
+      if (!_ownerPreview) SingleChildScrollView(scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(children: [
+          for (final item in const [('all','All'),('movies','Movies'),
+            ('series','Web Series'),('anime','Anime'),('video','Videos')])
+            Padding(padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(label: Text(item.$2), selected: _category == item.$1,
+                onSelected: (_) {
+                  setState(() => _category = item.$1);
+                  unawaited(_load());
+                })),
+        ]),
+      ),
+      if (_loading) const LinearProgressIndicator(),
+      if (_catalogStatus.isNotEmpty) Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Text(_catalogStatus, style: Theme.of(context).textTheme.bodySmall)),
+      if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error)),
+      Expanded(child: RefreshIndicator(
+        onRefresh: () => _load(),
+        child: ListView(physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(12), children: [
+          if (_rows.isEmpty && !_loading && _error.isEmpty)
+            Padding(padding: const EdgeInsets.all(24),
+              child: Text(_ownerPreview ? 'No imported videos yet.' : 'No approved videos have been published yet.')),
+          ..._catalogCards(context),
+          if (_nextPage != null)
+            TextButton(onPressed: _loading ? null : () => unawaited(_load(more: true)),
+              child: const Text('Load more')),
+        ]),
+      )),
+    ]),
+  );
+}
+
+class _MayaOwnerCatalogThumb extends StatefulWidget {
+  const _MayaOwnerCatalogThumb({super.key, required this.uid,
+    required this.id, required this.version, required this.ownerPreview, this.width=86,this.height=56,this.fit=BoxFit.contain});
+  final String uid, id, version;
+  final bool ownerPreview;
+  final double width, height;
+  final BoxFit fit;
+  @override
+  State<_MayaOwnerCatalogThumb> createState() => _MayaOwnerCatalogThumbState();
+}
+
+class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
+  late final Future<Uint8List?> _image = _fetch();
+  final _client = http.Client();
+  Future<Uint8List?> _fetch() async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null || user.uid != widget.uid) return null;
+      final token = await user.getIdToken();
+      if (token == null || !mounted ||
+          FirebaseAuth.instance.currentUser?.uid != widget.uid) return null;
+      final request = http.Request('GET', Uri.https('www.mayajaal.online',
+          '/api/telegram-cinema/catalog', {
+        if (widget.ownerPreview) 'view': 'owner',
+        'thumbnail': widget.id, 'v': widget.version,
+      }))..followRedirects = false;
+      request.headers['Authorization'] = 'Bearer $token';
+      final result = await _client.send(request).timeout(const Duration(seconds: 20));
+      if (result.statusCode != 200 ||
+          !(result.headers['content-type'] ?? '').startsWith('image/') ||
+          (result.contentLength ?? 0) > 1024 * 1024) return null;
+      final bytes = <int>[];
+      await for (final chunk in result.stream.timeout(const Duration(seconds: 10))) {
+        if (bytes.length + chunk.length > 1024 * 1024) return null;
+        bytes.addAll(chunk);
+      }
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != widget.uid) return null;
+      return Uint8List.fromList(bytes);
+    } catch (_) {
+      return null;
+    } finally {
+      _client.close();
+    }
+  }
+  @override
+  void dispose() {
+    _client.close();
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: widget.width, height: widget.height,
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: FutureBuilder<Uint8List?>(
+        future: _image,
+        builder: (context, snapshot) {
+          final data = snapshot.data;
+          if (data == null || FirebaseAuth.instance.currentUser?.uid != widget.uid) {
+            return const Icon(Icons.movie_outlined);
+          }
+          return Image.memory(data, fit: widget.fit,
+            errorBuilder: (_, __, ___) => const Icon(Icons.movie_outlined));
+        },
+      ),
+    ),
   );
 }

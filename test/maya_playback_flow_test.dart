@@ -64,7 +64,7 @@ void main() {
     expect(schedule.add(1), 10);
     expect(schedule.add(1), isNull);
     expect(schedule.add(49999), 60);
-    expect(schedule.add(540000), 600);
+    expect(schedule.add(240000), 300);
     expect(schedule.add(1), isNull);
   });
 }
