@@ -15,10 +15,11 @@ Widget? mayaResumeScreen(Map<String,dynamic> place){
   final source=Uri.tryParse('${place['source']??''}');if(source==null)return null;
   final supported=MayaCatalogSource.isWatchUri(source)||_isSocialLink(source.toString())||_isMayaVideoLink(source)||TeraBoxResolver.isTeraBoxLink(source.toString());
   if(!supported)return null;
-  if(type=='title'&&MayaCatalogSource.isWatchUri(source))return MayaCatalogDetailScreen(source:source,
+  final referral=place['catalogReferral'] is String && RegExp(r'^[a-f0-9]{36}$').hasMatch(place['catalogReferral'] as String)?place['catalogReferral'] as String:null;
+  if(type=='title'&&MayaCatalogSource.isWatchUri(source))return MayaCatalogDetailScreen(source:source,catalogReferral:referral,
     initialTitle:MayaCatalogTitle(uri:source,title:'${place['title']??'Cinema'}',poster:'${place['poster']??''}'));
   if(type=='player'&&(MayaCatalogSource.isWatchUri(source)||_isSocialLink(source.toString())))return NativeVideoPlayerScreen(
-    videoUrl:'',title:'${place['title']??'Video'}',uploader:'${place['uploader']??''}',sourcePageUrl:source.toString(),videoId:'${place['videoId']??''}',
+    videoUrl:'',catalogReferral:referral,title:'${place['title']??'Video'}',uploader:'${place['uploader']??''}',sourcePageUrl:source.toString(),videoId:'${place['videoId']??''}',
     thumbnailUrl:'${place['poster']??''}',preferredAudio:place['audio'] is String?place['audio'] as String:null,restorePaused:true);
-  return StreamPreviewScreen(targetUrl:source.toString(),initialTitle:'${place['title']??''}',initialThumbnail:'${place['poster']??''}',preferredAudio:place['audio'] is String?place['audio'] as String:null);
+  return StreamPreviewScreen(targetUrl:source.toString(),catalogReferral:referral,initialTitle:'${place['title']??''}',initialThumbnail:'${place['poster']??''}',preferredAudio:place['audio'] is String?place['audio'] as String:null);
 }

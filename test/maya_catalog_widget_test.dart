@@ -150,7 +150,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('episode link copies its exact source without login or a referral request', (tester) async {
+  testWidgets('episode sharing exposes only MayaJaal actions and never copies a source URL', (tester) async {
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
@@ -168,10 +168,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(episodeShare);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Copy video/episode link'));
-    await tester.pumpAndSettle();
-    expect(copied, 'https://m1.multimovies.courses/series/example/season/2/episode/1');
-    expect(find.text('Link copied.'), findsOneWidget);
+    expect(find.text('Copy MayaJaal referral link'), findsOneWidget);
+    expect(find.text('Share MayaJaal referral link'), findsOneWidget);
+    expect(find.text('Copy video/episode link'), findsNothing);
+    expect(find.text('Share original link (no earnings)'), findsNothing);
+    expect(copied, isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

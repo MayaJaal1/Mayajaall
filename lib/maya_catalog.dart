@@ -699,10 +699,10 @@ Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
       content: Text('Copy a MayaJaal catalog referral link first.')));
     return;
   }
-  await _mayaCatalogShareSheet(context, uri, 'MayaJaal Cinema', allowOriginal: false);
+  await _mayaCatalogShareSheet(context, uri, 'MayaJaal Cinema');
 }
 
-Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title, {bool allowOriginal = true}) async {
+Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title) async {
   final action = await showModalBottomSheet<String>(
     context: context,
     builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -711,31 +711,17 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
         onTap: () => Navigator.pop(sheet, 'copy')),
       ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal referral link'),
         onTap: () => Navigator.pop(sheet, 'share')),
-      if (allowOriginal) ListTile(leading: const Icon(Icons.copy_outlined), title: const Text('Copy video/episode link'),
-        subtitle: const Text('Original source · no MayaJaal earnings'),
-        onTap: () => Navigator.pop(sheet, 'copy-original')),
-      if (allowOriginal) ListTile(leading: const Icon(Icons.link), title: const Text('Share original link (no earnings)'),
-        onTap: () => Navigator.pop(sheet, 'original')),
     ])),
   );
   if (action == null || !context.mounted) return;
-  if (action == 'original') {
-    await Share.share('$title\n$source');
-    return;
-  }
   final messenger = ScaffoldMessenger.of(context);
   try {
-    if (action == 'copy-original') {
-      await Clipboard.setData(ClipboardData(text: source.toString()));
-      if (context.mounted) messenger.showSnackBar(const SnackBar(content: Text('Link copied.')));
-      return;
-    }
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw Exception('Login required');
     final token = await user.getIdToken();
     if (token == null || token.isEmpty) throw Exception('Login required');
     final response = await http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
-      headers: {'Authorization':'Bearer $token','Content-Type':'application/json'},
+      headers: {'Authorization':'Bearer $token','Content-Type':'application/json','X-Maya-Catalog-Rewards':'1'},
       body: jsonEncode({'source':source.toString()})).timeout(const Duration(seconds: 15));
     final data = jsonDecode(response.body);
     if (response.statusCode != 200 || data is! Map || data['success'] != true) {
@@ -743,8 +729,10 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
       throw Exception('Referral service is not available.');
     }
     final link = Uri.tryParse(data['url'].toString());
-    if (link == null || MayaCatalogReferral.issuedId(link)==null || data['earningsEnabled'] is! bool ||
-        (data['earningsEnabled']==true && MayaCatalogReferral.playback(
+    final catalogAlias=data['rewardMode']=='catalog-watch' && MayaCatalogReferral.isAlias(link) &&
+      RegExp(r'^[a-f0-9]{36}$').hasMatch('${data['referralId']??''}');
+    if (link == null || (!catalogAlias && MayaCatalogReferral.issuedId(link)==null) || data['earningsEnabled'] is! bool ||
+        (!catalogAlias && data['earningsEnabled']==true && MayaCatalogReferral.playback(
           {'success':true,'earningsEnabled':true,'playbackUrl':link.toString()},MayaCatalogReferral.issuedId(link)!)==null)) {
       throw Exception('Invalid referral link');
     }
@@ -774,6 +762,7 @@ class _MayaCatalogReferralScreenState extends State<MayaCatalogReferralScreen> {
   bool _loading = true;
   String _error = '';
   Uri? _playback;
+  String? _catalogWatchReferral;
   @override void initState() {super.initState();_resolve();}
   Future<void> _resolve() async {
     setState(() {_loading=true;_error='';});
@@ -785,7 +774,7 @@ class _MayaCatalogReferralScreenState extends State<MayaCatalogReferralScreen> {
       final token=await user.getIdToken();
       if(token==null||token.isEmpty)throw StateError('Sign in to MayaJaal to open this link.');
       final response=await http.get(Uri.parse('$kBackendBaseUrl/api/catalog-share/$id'),
-        headers:{'Authorization':'Bearer $token'}).timeout(const Duration(seconds:20));
+        headers:{'Authorization':'Bearer $token','X-Maya-Catalog-Rewards':'1'}).timeout(const Duration(seconds:20));
       if(response.statusCode==401)throw StateError('Your login expired. Sign in again.');
       if(response.statusCode==404)throw StateError('This shared link is no longer available.');
       if(response.statusCode!=200)throw StateError('Could not open this shared link. Please retry.');
@@ -795,7 +784,7 @@ class _MayaCatalogReferralScreenState extends State<MayaCatalogReferralScreen> {
       if(target==null||!MayaCinemaMedia.publicHttps(target)||MayaCatalogReferral.isLink(target))throw const FormatException();
       if(FirebaseAuth.instance.currentUser?.uid!=user.uid)throw StateError('Your login changed. Please retry.');
       if(!mounted)return;
-      setState(()=>_playback=target);
+      setState(() { _playback=target; _catalogWatchReferral=raw['earningsEnabled']==true && raw['rewardMode']=='catalog-watch'?id:null; });
     } catch(error) {
       if(mounted)setState(()=>_error=error is StateError?error.message.toString():'Could not open this shared link. Please retry.');
     } finally {if(mounted)setState(()=>_loading=false);}
@@ -803,6 +792,9 @@ class _MayaCatalogReferralScreenState extends State<MayaCatalogReferralScreen> {
   @override Widget build(BuildContext context) {
     final target=_playback;
     if(target!=null){
+      if (_catalogWatchReferral != null && MayaCatalogSource.isWatchUri(target)) {
+        return MayaCatalogDetailScreen(source:target,catalogReferral:_catalogWatchReferral);
+      }
       final youtube=target.host=='www.youtube.com'&&target.path=='/watch'?target.queryParameters['v']:null;
       if(youtube!=null&&RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(youtube))return _MayaOfficialYouTubeScreen(title:'MayaJaal',id:youtube);
       if(MayaCatalogSource.isWatchUri(target)||_isMayaVideoLink(target))return _mayaLinkScreen(target.toString());

@@ -3,6 +3,22 @@ import 'package:mayajaal/maya_catalog_data.dart';
 
 void main() {
   final id='a'*36;
+  test('branded aliases accept only a first-party signed URL without extra parameters', () {
+    expect(MayaCatalogReferral.isAlias(Uri.parse('https://www.mayajaal.online/v/deadbeef?t=9999999999.abcdef0123')),isTrue);
+    for(final value in ['https://evil.example/v/deadbeef?t=9999999999.abcdef0123',
+      'https://www.mayajaal.online/v/deadbeef?t=9999999999.abcdef0123&t=9999999999.abcdef0123',
+      'https://www.mayajaal.online/v/deadbeef?t=9999999999.abcdef0123&redirect=evil',
+      'https://www.mayajaal.online/v/deadbeef']) {
+      expect(MayaCatalogReferral.isAlias(Uri.parse(value)),isFalse,reason:value);
+    }
+  });
+  test('versioned catalog reward resolution preserves the source only for its server response', () {
+    final source=Uri.parse('https://m1.multimovies.courses/series/sample');
+    final data={'success':true,'earningsEnabled':true,'rewardMode':'catalog-watch','source':source.toString(),'playbackUrl':source.toString()};
+    expect(MayaCatalogReferral.playback(data,id),source);
+    expect(MayaCatalogReferral.playback({...data,'source':'https://evil.example'},id),isNull);
+    expect(MayaCatalogReferral.playback({...data,'rewardMode':'unknown'},id),isNull);
+  });
   test('HTTPS and app-opening links preserve the same referral across the login gate', () {
     for(final raw in ['https://www.mayajaal.online/cinema-share/$id',
       'https://mayajaal.online/cinema-share/$id','mayajaall://open?catalogReferral=$id']) {

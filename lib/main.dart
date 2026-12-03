@@ -44,10 +44,12 @@ import 'package:photo_manager_image_provider/photo_manager_image_provider.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:webview_flutter/webview_flutter.dart';
 import 'maya_catalog_data.dart';
+import 'maya_catalog_watch_clock.dart';
 import 'maya_catalog_player_script.dart';
 
 part 'maya_catalog.dart';
 part 'maya_cinema_title.dart';
+part 'maya_catalog_rewards.dart';
 part 'maya_cinema.dart';
 part 'maya_cinema_ui.dart';
 part 'maya_cinema_home.dart';
@@ -7845,15 +7847,16 @@ class StreamPreviewScreen extends StatefulWidget {
   final String targetUrl;
   final String initialTitle, initialThumbnail;
   final String? preferredAudio;
+  final String? catalogReferral;
   const StreamPreviewScreen({super.key, required this.targetUrl,
-    this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio});
+    this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio,this.catalogReferral});
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
 }
 
 class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver, MayaResumeRoute<StreamPreviewScreen> {
-  @override Map<String,dynamic> get resumePlace=>{'type':'preview','source':widget.targetUrl,'title':_videoTitle,'poster':_thumbnailUrl,'audio':widget.preferredAudio,'tab':mayaResumeObserver.tab};
+  @override Map<String,dynamic> get resumePlace=>{'type':'preview','catalogReferral':widget.catalogReferral,'source':widget.targetUrl,'title':_videoTitle,'poster':_thumbnailUrl,'audio':widget.preferredAudio,'tab':mayaResumeObserver.tab};
   String _streamUrl = '';
   String _videoTitle = 'MayaJaal Video';
   String _uploaderName = '@mayajaal';
@@ -8205,7 +8208,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     Haptic.light();
     if (_isCinema) {
       await _mayaCatalogShareSheet(context, Uri.parse(widget.targetUrl),
-        _videoTitle, allowOriginal: false);
+        _videoTitle);
       return;
     }
     Share.share('🚀 Watch this stream on MayaJaal:\n${widget.targetUrl}');
@@ -8235,7 +8238,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
           videoUrl: '', title: _videoTitle, uploader: 'Cinema',
           sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,preferredAudio:widget.preferredAudio,
-          preparedPlayback: session,
+          preparedPlayback: session, catalogReferral: widget.catalogReferral,
         )));
       } finally {
         if (mounted) { setState(() => _loadingPlayback = false); _startCountdown(); }
@@ -8867,6 +8870,7 @@ String? _mayaChannelId(Uri uri) {
 
 Widget _mayaLinkScreen(String target) {
   final uri = Uri.tryParse(target);
+  if (MayaCatalogReferral.isAlias(uri)) return MayaCatalogAliasScreen(source: uri!);
   if (MayaCatalogSource.isWatchUri(uri)) {
     return MayaCatalogDetailScreen(source: uri!);
   }
@@ -12827,6 +12831,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final bool startFullscreen;
   final bool restorePaused;
   final MayaCinemaSession? preparedPlayback;
+  final String? catalogReferral;
   final String? preferredAudio;
 
   const NativeVideoPlayerScreen({
@@ -12846,6 +12851,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.startFullscreen = false,
     this.restorePaused=false,
     this.preparedPlayback,
+    this.catalogReferral,
     this.preferredAudio,
   });
 
@@ -12856,7 +12862,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
 
 class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen>, MayaResumeRoute<NativeVideoPlayerScreen> {
-  @override Map<String,dynamic> get resumePlace=>{'type':'player','source':widget.sourcePageUrl,'title':widget.title,'poster':widget.thumbnailUrl,'uploader':widget.uploader,'videoId':widget.videoId,'audio':_chosenAudio??widget.preferredAudio,'tab':mayaResumeObserver.tab};
+  @override Map<String,dynamic> get resumePlace=>{'type':'player','catalogReferral':widget.catalogReferral,'source':widget.sourcePageUrl,'title':widget.title,'poster':widget.thumbnailUrl,'uploader':widget.uploader,'videoId':widget.videoId,'audio':_chosenAudio??widget.preferredAudio,'tab':mayaResumeObserver.tab};
   BetterPlayerController? _betterPlayerController;
   VideoPlayerController? _directPlayer;
   int _playbackAttempt = 0;
@@ -13121,6 +13127,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   DateTime _nextViewReport = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _watchTimer;
   int _watchedSeconds = 0;
+  MayaCatalogRewardTracker? _catalogRewards;
 
   List<Map<String, dynamic>> _relatedVideos = [];
   bool _relatedLoading = true;
@@ -13175,7 +13182,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder:(_)=>NativeVideoPlayerScreen(
       videoUrl:'',title:name,uploader:'Cinema',sourcePageUrl:episode.uri.toString(),videoId:id,
       thumbnailUrl:episode.poster.isEmpty?widget.thumbnailUrl:episode.poster,startFullscreen:_isFullscreen,preferredAudio:_chosenAudio,
-      preparedPlayback: _nextCinema,
+      preparedPlayback: _nextCinema, catalogReferral: widget.catalogReferral,
     )));
   }
   Future<void> _showEpisodes() async {
@@ -13207,6 +13214,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     unawaited(MayaAds.load());
     _activeVariants = widget.variants;
     _cinemaSession = widget.preparedPlayback;
+    if (_cinema && RegExp(r'^[a-f0-9]{36}$').hasMatch(widget.catalogReferral ?? '')) {
+      _catalogRewards = MayaCatalogRewardTracker(widget.catalogReferral!, _watchOwner);
+    }
     _chosenAudio = widget.preferredAudio;
     if (widget.variants.isNotEmpty) {
       _selectedQuality =
@@ -13484,9 +13494,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   void _startWatchTracking() {
     _watchTimer?.cancel();
     _watchTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted || _social || _channelVideo || _cinema) return;
+      if (!mounted || _social || _channelVideo) return;
       final playing = _directPlayer?.value.isPlaying ??
           _betterPlayerController?.isPlaying() ?? false;
+      if (_cinema) {
+        _catalogRewards?.tick(position: _position, playing: playing,
+          eligible: _isInitialized && !_hasError && !_adBreakRunning && !_resumeAdBusy && !_downloadOpening &&
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed && ModalRoute.of(context)?.isCurrent == true);
+        return;
+      }
       if (!playing) return;
       if (_watchedSeconds < 10) _watchedSeconds++;
       if (_watchedSeconds >= 10 && !_viewReported &&
@@ -14427,6 +14443,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   @override
   void dispose() {
+    _catalogRewards?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_saveCinemaProgress(force: true));
     _positionTicker?.cancel();
@@ -14709,7 +14726,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     Haptic.light();
     if (_cinema) {
       await _mayaCatalogShareSheet(context, Uri.parse(widget.sourcePageUrl),
-        widget.title, allowOriginal: false);
+        widget.title);
       return;
     }
     if (_channelVideo) {

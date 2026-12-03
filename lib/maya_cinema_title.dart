@@ -4,15 +4,16 @@ class MayaCatalogDetailScreen extends StatefulWidget {
   final Uri source;
   final MayaCatalogTitle? initialTitle;
   final MayaCatalogRepository? repository;
+  final String? catalogReferral;
   const MayaCatalogDetailScreen({
-    super.key, required this.source, this.initialTitle, this.repository,
+    super.key, required this.source, this.initialTitle, this.repository, this.catalogReferral,
   });
   @override
   State<MayaCatalogDetailScreen> createState() => _MayaCatalogDetailScreenState();
 }
 
 class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with MayaCinemaLocaleState<MayaCatalogDetailScreen>, MayaResumeRoute<MayaCatalogDetailScreen> {
-  @override Map<String,dynamic> get resumePlace=>{'type':'title','source':widget.source.toString(),'title':_title.title,'poster':_title.poster,'tab':mayaResumeObserver.tab};
+  @override Map<String,dynamic> get resumePlace=>{'type':'title','catalogReferral':widget.catalogReferral,'source':widget.source.toString(),'title':_title.title,'poster':_title.poster,'tab':mayaResumeObserver.tab};
   MayaCatalogRepository get _repo => widget.repository ?? MayaCatalogRepository.shared;
   MayaCatalogDetail? _detail;
   bool _loading = true, _opening = false, _saved = false, _saving = false;
@@ -158,7 +159,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       if (!mounted) return;
       await Navigator.of(context).push<void>(MaterialPageRoute(
         builder: (_) => StreamPreviewScreen(
-          targetUrl: target.toString(), initialTitle: name, initialThumbnail: _title.poster,preferredAudio:_audio,
+          targetUrl: target.toString(), catalogReferral: widget.catalogReferral, initialTitle: name, initialThumbnail: _title.poster,preferredAudio:_audio,
         ),
       ));
       if (mounted){unawaited(_readProgress());unawaited(MayaAds.afterVideo(context));}
