@@ -109,7 +109,7 @@ void main() {
     final source=Uri.parse('https://m1.multimovies.courses/movie/maya-controlled-movie');
     const frame='https://movie-fixture.maya-integration.invalid/player';
     final repo=MayaCatalogRepository(persist:false,client:MockClient((request) async {
-      expect(request.url,source);
+      if(request.url!=source)throw StateError('Unexpected movie fixture request: ${request.url}');
       return http.Response('<h1 class="cinejoy-detail-title">Maya movie fixture</h1>'
         '<div id="playerServerGrid"><button class="server-chip" data-server-index="0" data-url="$frame">'
         '<span class="server-name">Test fixture</span></button></div>',200);
@@ -132,7 +132,7 @@ void main() {
     const firstFrame='https://episode-one.maya-integration.invalid/player';
     const secondFrame='https://episode-two.maya-integration.invalid/player';
     final repo=MayaCatalogRepository(persist:false,client:MockClient((request) async {
-      expect([first,second],contains(request.url));
+      if(request.url!=first&&request.url!=second)throw StateError('Unexpected episode fixture request: ${request.url}');
       final frame=request.url==first?firstFrame:secondFrame;
       return http.Response(
         '<h1 class="cinejoy-detail-title">Maya series fixture</h1>'
