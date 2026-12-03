@@ -618,8 +618,8 @@ jobs:
         mkdir -p release-builds
         cp build/app/outputs/flutter-apk/app-release.apk release-builds/MayaJaal.apk
         # Keep the universal APK for compatibility; offer a smaller phone-specific APK.
-        flutter build apk --target-platform=android-arm64 --split-per-abi "${args[@]}"
-        cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release-builds/MayaJaal-arm64.apk
+        flutter build apk --target-platform=android-arm64 "${args[@]}"
+        cp build/app/outputs/flutter-apk/app-release.apk release-builds/MayaJaal-arm64.apk
       shell: bash
     - name: Verify and stage APK
       shell: bash
@@ -631,6 +631,12 @@ jobs:
         test -n "$signer" || { echo "::error::apksigner missing from Android SDK."; exit 1; }
         "$signer" verify --verbose release-builds/MayaJaal.apk
         "$signer" verify --verbose release-builds/MayaJaal-arm64.apk
+        aapt="$(dirname "$signer")/aapt"
+        for apk in release-builds/MayaJaal.apk release-builds/MayaJaal-arm64.apk; do
+          "$aapt" dump badging "$apk" | grep "^package:" > "$apk.package"
+        done
+        cmp release-builds/MayaJaal.apk.package release-builds/MayaJaal-arm64.apk.package
+        rm release-builds/*.apk.package
         python3 - <<'PYSIZE'
         import pathlib, zipfile, os
         from collections import defaultdict
