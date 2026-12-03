@@ -59,6 +59,13 @@ class MainActivity : FlutterActivity() {
         shareChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/share")
         shareChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "rewardDeviceId" -> {
+                    try {
+                        result.success(android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID))
+                    } catch (_: Exception) {
+                        result.success(null)
+                    }
+                }
                 "keepScreenOn" -> {
                         if (call.arguments == true) {
                             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

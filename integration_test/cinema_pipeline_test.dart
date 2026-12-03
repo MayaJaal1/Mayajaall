@@ -51,6 +51,14 @@ Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async 
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('Android reward identity is stable and is not the firmware build label',(tester) async {
+    const bridge=MethodChannel('mayajaal/share');
+    final first=await bridge.invokeMethod<String>('rewardDeviceId');
+    final second=await bridge.invokeMethod<String>('rewardDeviceId');
+    expect(first,matches(RegExp(r'^[a-fA-F0-9]{16}$')));
+    expect(first,isNot('0000000000000000'));
+    expect(second,first);
+  });
   testWidgets('public catalog resumes past twelve cards and follows the real next route',(tester) async {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking public catalog paging'))));
     const home='https://7reels.cc/movies?sort=recent&page=1',next='https://7reels.cc/movies?sort=recent&page=9';

@@ -45,6 +45,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:webview_flutter/webview_flutter.dart';
 import 'maya_catalog_data.dart';
 import 'maya_catalog_watch_clock.dart';
+import 'maya_device_identity.dart';
 import 'maya_catalog_player_script.dart';
 
 part 'maya_catalog.dart';
@@ -1229,17 +1230,23 @@ class DeviceIdHelper {
     try {
       final prefs = await SharedPreferences.getInstance();
       String? stored = prefs.getString('mj_device_id');
+      if (Platform.isAndroid) {
+        String? unique;
+        try { unique = MayaDeviceIdentity.android(await const MethodChannel('mayajaal/share').invokeMethod<String>('rewardDeviceId')); } catch (_) {}
+        if (unique != null) {
+          if (stored != unique) await prefs.setString('mj_device_id', unique);
+          _cached = unique;
+          return unique;
+        }
+      }
       if (stored != null && stored.isNotEmpty) {
         _cached = stored;
         return stored;
       }
       final info = DeviceInfoPlugin();
       if (Platform.isAndroid) {
-        final a = await info.androidInfo;
-        stored = 'and-${a.id}-${a.model}'.replaceAll(
-          RegExp(r'[^a-zA-Z0-9-]'),
-          '',
-        );
+        final random = math.Random.secure();
+        stored = 'and-install-${List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
       } else if (Platform.isIOS) {
         final i = await info.iosInfo;
         stored = 'ios-${i.identifierForVendor ?? 'unknown'}';
