@@ -125,6 +125,7 @@ class _MayaSpotlightShelfState extends State<MayaSpotlightShelf> {
   StreamSubscription<User?>? _auth;
   Timer? _motion, _refresh;
   bool _forward = true;
+  int _generation = 0;
   @override
   void initState() {
     super.initState();
@@ -163,9 +164,12 @@ class _MayaSpotlightShelfState extends State<MayaSpotlightShelf> {
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
       (ModalRoute.of(context)?.isCurrent ?? true);
   Future<void> _load() async {
+    final generation = ++_generation;
     final uid = FirebaseAuth.instance.currentUser?.uid;
     final rows = await MayaSpotlightApi.titles(force: true);
-    if (mounted && FirebaseAuth.instance.currentUser?.uid == uid)
+    if (mounted &&
+        generation == _generation &&
+        FirebaseAuth.instance.currentUser?.uid == uid)
       setState(() => _rows = rows);
   }
 
@@ -279,6 +283,9 @@ class _MayaSpotlightCard extends StatelessWidget {
             const ColoredBox(color: Color(0xff14221c)),
             if (row['thumbnailAvailable'] == true && uid != null)
               _MayaOwnerCatalogThumb(
+                key: ValueKey(
+                  '$uid:${row['id']}:${row['thumbnailVersion'] ?? 0}',
+                ),
                 uid: uid,
                 id: '${row['id']}',
                 version: '${row['thumbnailVersion'] ?? 0}',
