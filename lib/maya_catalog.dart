@@ -733,7 +733,7 @@ Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
   final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
   if (!context.mounted) return;
   final uri = Uri.tryParse(clipboard?.text?.trim() ?? '');
-  if (uri == null || MayaCatalogReferral.issuedId(uri)==null) {
+  if (uri == null || (!MayaCatalogReferral.isAlias(uri) && MayaCatalogReferral.issuedId(uri)==null)) {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
       content: Text('Copy a MayaJaal catalog referral link first.')));
     return;

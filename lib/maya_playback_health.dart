@@ -21,25 +21,32 @@ class MayaPlaybackHealth {
   static const _key = 'maya_playback_health_v1';
   static final _rows = <String, MayaPlaybackEvidence>{};
   static Future<void>? _loading;
+  static bool _loaded = false;
   static Future<void> _writes = Future<void>.value();
-  static Future<void> load() =>
-      _loading ??= () async {
-        try {
-          final raw = jsonDecode(
-            (await SharedPreferences.getInstance()).getString(_key) ?? '{}',
-          );
-          if (raw is Map)
-            for (final e in raw.entries) {
-              final v = e.value;
-              if (v is Map && v['ok'] is bool && v['at'] is int) {
-                _rows['${e.key}'] = MayaPlaybackEvidence(
-                  v['ok'] as bool,
-                  DateTime.fromMillisecondsSinceEpoch(v['at'] as int),
-                );
-              }
+  static Future<void> load() {
+    if (_loaded) return Future<void>.value();
+    return _loading ??= () async {
+      try {
+        final raw = jsonDecode(
+          (await SharedPreferences.getInstance()).getString(_key) ?? '{}',
+        );
+        if (raw is Map)
+          for (final e in raw.entries) {
+            final v = e.value;
+            if (v is Map && v['ok'] is bool && v['at'] is int) {
+              _rows['${e.key}'] = MayaPlaybackEvidence(
+                v['ok'] as bool,
+                DateTime.fromMillisecondsSinceEpoch(v['at'] as int),
+              );
             }
-        } catch (_) {}
-      }();
+          }
+      } catch (_) {
+      } finally {
+        _loaded = true;
+      }
+    }();
+  }
+
   static int rank(Uri uri) => _rows[uri.toString()]?.rank(DateTime.now()) ?? 0;
   static Future<void> record(Uri uri, bool playable) async {
     if (uri.scheme != 'https' || uri.userInfo.isNotEmpty || uri.hasFragment)

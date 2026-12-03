@@ -13379,7 +13379,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _lastAdTick = tick;
         _lastAdPosition = position;
         final active =
-            !_adBreakRunning &&
             !_resumeAdBusy &&
             _resumeAdPosition == null &&
             !_downloadOpening &&
@@ -13635,7 +13634,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           _betterPlayerController?.isPlaying() ?? false;
       if (_cinema) {
         _catalogRewards?.tick(position: _position, playing: playing,
-          eligible: _isInitialized && !_hasError && !_adBreakRunning && !_resumeAdBusy && !_downloadOpening &&
+          eligible: _isInitialized && !_hasError && !_resumeAdBusy && !_downloadOpening &&
             WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed && ModalRoute.of(context)?.isCurrent == true);
         return;
       }
