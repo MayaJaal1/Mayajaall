@@ -91,7 +91,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     final received=<int,MayaCatalogPage>{};
     final sources=<(Future<MayaCatalogPage> Function(),Duration)>[
       (()=>_get(uri).then((html)=>MayaCatalogParser.page(html,uri)),const Duration(seconds:11)),
-      if(additionalSources) ...MayaCatalogProviders.all.where((p)=>page==1 || !p.rendered || p.host=='7reels.cc')
+      if(additionalSources) ...MayaCatalogProviders.all
         .map((provider)=>(()=>_providerPage(provider,kind,query,page),Duration(seconds:MayaCatalogRepository.renderDocument!=null&&provider.host!='ghostflix.st'?35:11))),
     ];
     List<MayaCatalogTitle> merge() {

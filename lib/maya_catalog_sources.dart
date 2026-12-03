@@ -290,23 +290,29 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
       final rows=<String,MayaCatalogTitle>{};for(final result in pages)for(final title in result.items)rows[title.uri.toString()]=title;
       return MayaCatalogPage(items:rows.values.toList(),page:page,nextPage:pages.any((p)=>p.nextPage!=null)?page+1:null,stale:failure!=null);
     }
-    final uri = provider.pageUri(kind, query, page);
-    if(provider.rendered && MayaCatalogRepository.renderDocument!=null){
-      return MayaCatalogProviders.parsePage(await MayaCatalogRepository.renderDocument!(uri),uri,kind:kind,page:page);
-    }
-    String document;var rendered=false;
-    try{document=await _get(uri, expectedOrigin: provider.origin);}
-    catch(_){
-      if(MayaCatalogRepository.renderDocument==null||provider.host=='ghostflix.st')rethrow;
-      document=await MayaCatalogRepository.renderDocument!(uri);rendered=true;
-    }
-    try { return MayaCatalogProviders.parsePage(document, uri, kind: kind, page: page); }
-    catch (_) {
-      if (rendered || MayaCatalogRepository.renderDocument == null || provider.host=='ghostflix.st') rethrow;
-      document = await MayaCatalogRepository.renderDocument!(uri);
-      return MayaCatalogProviders.parsePage(document, uri, kind: kind, page: page);
-    }
+    return _linkedCatalog.read(first: provider.pageUri(kind, query, 1),
+      page: page, kind: kind, read: (uri) async {
+        if (provider.rendered && MayaCatalogRepository.renderDocument != null) {
+          return MayaCatalogRepository.renderDocument!(uri);
+        }
+        String document;
+        var rendered = false;
+        try { document = await _get(uri, expectedOrigin: provider.origin); }
+        catch (_) {
+          if (MayaCatalogRepository.renderDocument == null || provider.host == 'ghostflix.st') rethrow;
+          document = await MayaCatalogRepository.renderDocument!(uri);
+          rendered = true;
+        }
+        try {
+          MayaCatalogProviders.parsePage(document, uri, kind: kind, page: page);
+          return document;
+        } catch (_) {
+          if (rendered || MayaCatalogRepository.renderDocument == null || provider.host == 'ghostflix.st') rethrow;
+          return MayaCatalogRepository.renderDocument!(uri);
+        }
+      });
   }
+
   Future<MayaCatalogDetail> _providerDetail(Uri uri, {bool renderPlayback = false}) async {
     final provider = MayaCatalogProviders.forUri(uri)!;
     final renderer=MayaCatalogRepository.renderDocument;
@@ -335,7 +341,7 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     final page = int.tryParse(uri.queryParameters['page'] ?? '') ?? 1;
     final tasks = <Future<MayaCatalogPage?>>[
       _get(uri).then((source) => MayaCatalogParser.page(source, uri)).then<MayaCatalogPage?>((p) => p).catchError((_) => null),
-      ...MayaCatalogProviders.all.where((s) => page == 1 || !const {'net11.cc','ghostflix.st','nightflix.st'}.contains(s.host))
+      ...MayaCatalogProviders.all
         .map((provider) => _providerPage(provider, kind, query, page).then<MayaCatalogPage?>((p) => p).catchError((_) => null)),
     ];
     final results = (await Future.wait(tasks)).whereType<MayaCatalogPage>().toList();

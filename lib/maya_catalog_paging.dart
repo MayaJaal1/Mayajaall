@@ -60,3 +60,38 @@ class MayaRenderedCatalog {
     return MayaCatalogPage(items:all.items,page:page,nextPage:next==null?null:page+1);
   }
 }
+
+/// Follow each provider's advertised catalog routes, including nonconsecutive
+/// pages and search/series routes, without inventing URLs or repeating page one.
+class MayaLinkedCatalog {
+  final _routes = <String, Map<int, Uri?>>{};
+  Future<MayaCatalogPage> read({required Uri first, required int page,
+      required MayaCatalogKind kind, required Future<String> Function(Uri) read}) async {
+    if (page < 1) throw const MayaCatalogException('Invalid catalog page.');
+    final key = '$first|${kind.name}';
+    if (page == 1) {
+      if (_routes.length >= 40) _routes.remove(_routes.keys.first);
+      _routes[key] = {1: first};
+    }
+    final routes = _routes[key];
+    if (routes == null || !routes.containsKey(page)) {
+      throw const MayaCatalogException('Refresh the library before loading the next page.');
+    }
+    final uri = routes[page];
+    if (uri == null) return MayaCatalogPage(items: const [], page: page);
+    final source = await read(uri);
+    if (!identical(_routes[key], routes)) {
+      throw const MayaCatalogException('The library refreshed. Please retry.');
+    }
+    final result = MayaCatalogProviders.parsePage(source, uri, kind: kind, page: page);
+    final link = html.parse(source).querySelector('a[rel="next"][href], .pagination .next a[href], .pagination a.next[href], a.next.page-numbers[href]');
+    final raw = link?.attributes['href'];
+    final next = raw == null ? null : uri.resolve(raw);
+    final safe = next != null && next.scheme == 'https' && next.origin == first.origin &&
+        next.userInfo.isEmpty && !next.hasFragment &&
+        !routes.entries.any((e) => e.key <= page && e.value == next);
+    routes[page + 1] = safe ? next : null;
+    return MayaCatalogPage(items: result.items, page: page,
+      nextPage: safe ? page + 1 : null, stale: result.stale, total: result.total);
+  }
+}

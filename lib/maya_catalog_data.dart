@@ -343,6 +343,7 @@ class MayaCatalogRepository {
   static Future<String> Function(Uri)? renderDocument;
   static Future<String> Function(Uri, int)? renderCatalog;
   final _renderedCatalog = MayaRenderedCatalog();
+  final _linkedCatalog = MayaLinkedCatalog();
   final DateTime Function() now;
   final updates = StreamController<MayaCatalogPage>.broadcast();
   final Map<String,int> _firstSeen={};
