@@ -1294,6 +1294,451 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     ].join(' · ');
   }
 
+  bool _openingPublishedVideo = false;
+
+  Future<void> _playPublished(Map<String, dynamic> row) async {
+    if (_openingPublishedVideo || row['draft'] == true ||
+        row['playbackAvailable'] != true) return;
+    _openingPublishedVideo = true;
+    final user = FirebaseAuth.instance.currentUser;
+    try {
+      final token = await user?.getIdToken();
+      if (token == null) throw StateError('Sign in required');
+      final endpoint = Uri.https('www.mayajaal.online',
+          '/api/telegram-cinema/catalog', {'playback': row['id'] as String});
+      final response = await http.get(endpoint, headers: {
+        'Authorization': 'Bearer $token', 'Accept': 'application/json',
+      }).timeout(const Duration(seconds: 18));
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != user?.uid) return;
+      if (response.statusCode != 200 || response.bodyBytes.length > 16384) {
+        throw StateError('Hosted video unavailable');
+      }
+      final data = jsonDecode(response.body);
+      final url = data is Map && data['success'] == true &&
+          data['playbackUrl'] is String
+          ? Uri.tryParse(data['playbackUrl'] as String) : null;
+      if (url == null || url.scheme != 'https' ||
+          url.host != 'www.mayajaal.online' || url.hasPort ||
+          url.userInfo.isNotEmpty || url.hasFragment ||
+          !RegExp(r'^/v/[a-f0-9]{8}
+    final widgets = <Widget>[];
+    String? previousGroup;
+    int? previousSeason;
+    for (final row in _rows) {
+      final group = _seriesKey(row);
+      final season = row['season'] is int ? row['season'] as int : null;
+      if (group != null && previousGroup != group) {
+        widgets.add(Padding(
+          padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+          child: Text(row['seriesTitle'] as String,
+            style: Theme.of(context).textTheme.titleLarge),
+        ));
+      }
+      if (group != null && (group != previousGroup || season != previousSeason)) {
+        widgets.add(Padding(
+          padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
+          child: Text(season == null ? 'Season unspecified' : 'Season $season',
+            style: Theme.of(context).textTheme.titleSmall),
+        ));
+      }
+      widgets.add(Card(
+        key: ValueKey(row['id']),
+        child: ListTile(
+          leading: row['thumbnailAvailable'] == true &&
+              _catalogUid != null
+            ? _MayaOwnerCatalogThumb(
+                key: ValueKey(jsonEncode([_catalogUid,row['id'],row['draft'],row['thumbnailVersion']])),
+                ownerPreview: row['draft'] == true,
+                uid: _catalogUid!,
+                id: row['id'] as String,
+                version: row['thumbnailVersion']?.toString() ?? '0')
+            : const SizedBox(width: 86, height: 56,
+                child: Icon(Icons.movie_outlined)),
+          title: Text(group == null ? row['title'] as String : _episodeLabel(row)),
+          subtitle: Text(row['draft'] == true ? 'Private draft · ' + _details(row) : _details(row)),
+          trailing: Icon(row['draft'] != true && row['playbackAvailable'] == true
+              ? Icons.play_circle_fill : Icons.info_outline),
+          onTap: row['draft'] != true && row['playbackAvailable'] == true
+              ? () => unawaited(_playPublished(row))
+              : () => showModalBottomSheet<void>(
+            context: context,
+            builder: (ctx) => SafeArea(child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: SingleChildScrollView(child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(row['title'] as String, style: Theme.of(ctx).textTheme.titleLarge),
+                  const SizedBox(height: 8),
+                  Text(_episodeLabel(row)),
+                  Text(_details(row)),
+                  if (row['draft'] == true && row['sourceTitle'] is String) ...[
+                    const SizedBox(height: 12),
+                    Text(row['sourceTitle'] as String, style: Theme.of(ctx).textTheme.bodySmall),
+                  ],
+                  const SizedBox(height: 16),
+                  Text(row['draft'] == true
+                      ? 'Private draft: review distribution rights and link an approved hosted video before publishing.'
+                      : 'Video source not linked yet. Playback will be available after an approved hosted video is linked.'),
+                ],
+              )),
+            )),
+          ),
+        ),
+      ));
+      previousGroup = group;
+      previousSeason = season;
+    }
+    return widgets;
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppThemes.kBg,
+    appBar: AppBar(title: const Text('Telegram Cinema'), actions: [
+      IconButton(tooltip: 'Refresh catalog', icon: const Icon(Icons.refresh),
+        onPressed: () => unawaited(_load())),
+    ]),
+    body: Column(children: [
+      Padding(
+        padding: const EdgeInsets.all(12),
+        child: TextField(controller: _search, maxLength: 200,
+          decoration: const InputDecoration(hintText: 'Search approved videos',
+            prefixIcon: Icon(Icons.search), counterText: ''),
+          onChanged: (_) {
+            _debounce?.cancel();
+            _debounce = Timer(const Duration(milliseconds: 350), () {
+              if (mounted) unawaited(_load());
+            });
+          }),
+      ),
+      if (_ownerAvailable) SwitchListTile(
+        title: const Text('My channel — private preview'),
+        subtitle: const Text('Imported metadata; not public playback'),
+        value: _ownerPreview,
+        onChanged: (value) {
+          setState(() { _viewChosen = true; _ownerPreview = value; _category = 'all'; });
+          unawaited(_load());
+        },
+      ),
+      if (!_ownerPreview) SingleChildScrollView(scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(children: [
+          for (final item in const [('all','All'),('movies','Movies'),
+            ('series','Web Series'),('anime','Anime'),('video','Videos')])
+            Padding(padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(label: Text(item.$2), selected: _category == item.$1,
+                onSelected: (_) {
+                  setState(() => _category = item.$1);
+                  unawaited(_load());
+                })),
+        ]),
+      ),
+      if (_loading) const LinearProgressIndicator(),
+      if (_catalogStatus.isNotEmpty) Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Text(_catalogStatus, style: Theme.of(context).textTheme.bodySmall)),
+      if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error)),
+      Expanded(child: RefreshIndicator(
+        onRefresh: () => _load(),
+        child: ListView(physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(12), children: [
+          if (_rows.isEmpty && !_loading && _error.isEmpty)
+            Padding(padding: const EdgeInsets.all(24),
+              child: Text(_ownerPreview ? 'No imported videos yet.' : 'No approved videos have been published yet.')),
+          ..._catalogCards(context),
+          if (_nextPage != null)
+            TextButton(onPressed: _loading ? null : () => unawaited(_load(more: true)),
+              child: const Text('Load more')),
+        ]),
+      )),
+    ]),
+  );
+}
+
+class _MayaOwnerCatalogThumb extends StatefulWidget {
+  const _MayaOwnerCatalogThumb({super.key, required this.uid,
+    required this.id, required this.version, required this.ownerPreview});
+  final String uid, id, version;
+  final bool ownerPreview;
+  @override
+  State<_MayaOwnerCatalogThumb> createState() => _MayaOwnerCatalogThumbState();
+}
+
+class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
+  late final Future<Uint8List?> _image = _fetch();
+  final _client = http.Client();
+  Future<Uint8List?> _fetch() async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null || user.uid != widget.uid) return null;
+      final token = await user.getIdToken();
+      if (token == null || !mounted ||
+          FirebaseAuth.instance.currentUser?.uid != widget.uid) return null;
+      final request = http.Request('GET', Uri.https('www.mayajaal.online',
+          '/api/telegram-cinema/catalog', {
+        if (widget.ownerPreview) 'view': 'owner',
+        'thumbnail': widget.id, 'v': widget.version,
+      }))..followRedirects = false;
+      request.headers['Authorization'] = 'Bearer $token';
+      final result = await _client.send(request).timeout(const Duration(seconds: 20));
+      if (result.statusCode != 200 ||
+          !(result.headers['content-type'] ?? '').startsWith('image/') ||
+          (result.contentLength ?? 0) > 1024 * 1024) return null;
+      final bytes = <int>[];
+      await for (final chunk in result.stream.timeout(const Duration(seconds: 10))) {
+        if (bytes.length + chunk.length > 1024 * 1024) return null;
+        bytes.addAll(chunk);
+      }
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != widget.uid) return null;
+      return Uint8List.fromList(bytes);
+    } catch (_) {
+      return null;
+    } finally {
+      _client.close();
+    }
+  }
+  @override
+  void dispose() {
+    _client.close();
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 86, height: 56,
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: FutureBuilder<Uint8List?>(
+        future: _image,
+        builder: (context, snapshot) {
+          final data = snapshot.data;
+          if (data == null || FirebaseAuth.instance.currentUser?.uid != widget.uid) {
+            return const Icon(Icons.movie_outlined);
+          }
+          return Image.memory(data, fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => const Icon(Icons.movie_outlined));
+        },
+      ),
+    ),
+  );
+}
+).hasMatch(url.path) ||
+          url.queryParametersAll.length != 1 ||
+          url.queryParametersAll['t']?.length != 1 ||
+          !RegExp(r'^\d{9,12}\.[a-f0-9]{6,64}
+    final widgets = <Widget>[];
+    String? previousGroup;
+    int? previousSeason;
+    for (final row in _rows) {
+      final group = _seriesKey(row);
+      final season = row['season'] is int ? row['season'] as int : null;
+      if (group != null && previousGroup != group) {
+        widgets.add(Padding(
+          padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+          child: Text(row['seriesTitle'] as String,
+            style: Theme.of(context).textTheme.titleLarge),
+        ));
+      }
+      if (group != null && (group != previousGroup || season != previousSeason)) {
+        widgets.add(Padding(
+          padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
+          child: Text(season == null ? 'Season unspecified' : 'Season $season',
+            style: Theme.of(context).textTheme.titleSmall),
+        ));
+      }
+      widgets.add(Card(
+        key: ValueKey(row['id']),
+        child: ListTile(
+          leading: row['thumbnailAvailable'] == true &&
+              _catalogUid != null
+            ? _MayaOwnerCatalogThumb(
+                key: ValueKey(jsonEncode([_catalogUid,row['id'],row['draft'],row['thumbnailVersion']])),
+                ownerPreview: row['draft'] == true,
+                uid: _catalogUid!,
+                id: row['id'] as String,
+                version: row['thumbnailVersion']?.toString() ?? '0')
+            : const SizedBox(width: 86, height: 56,
+                child: Icon(Icons.movie_outlined)),
+          title: Text(group == null ? row['title'] as String : _episodeLabel(row)),
+          subtitle: Text(row['draft'] == true ? 'Private draft · ' + _details(row) : _details(row)),
+          trailing: const Icon(Icons.info_outline),
+          onTap: () => showModalBottomSheet<void>(
+            context: context,
+            builder: (ctx) => SafeArea(child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: SingleChildScrollView(child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(row['title'] as String, style: Theme.of(ctx).textTheme.titleLarge),
+                  const SizedBox(height: 8),
+                  Text(_episodeLabel(row)),
+                  Text(_details(row)),
+                  if (row['draft'] == true && row['sourceTitle'] is String) ...[
+                    const SizedBox(height: 12),
+                    Text(row['sourceTitle'] as String, style: Theme.of(ctx).textTheme.bodySmall),
+                  ],
+                  const SizedBox(height: 16),
+                  const Text('Catalog preview only. Native playback is not available yet.'),
+                ],
+              )),
+            )),
+          ),
+        ),
+      ));
+      previousGroup = group;
+      previousSeason = season;
+    }
+    return widgets;
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppThemes.kBg,
+    appBar: AppBar(title: const Text('Telegram Cinema'), actions: [
+      IconButton(tooltip: 'Refresh catalog', icon: const Icon(Icons.refresh),
+        onPressed: () => unawaited(_load())),
+    ]),
+    body: Column(children: [
+      Padding(
+        padding: const EdgeInsets.all(12),
+        child: TextField(controller: _search, maxLength: 200,
+          decoration: const InputDecoration(hintText: 'Search approved videos',
+            prefixIcon: Icon(Icons.search), counterText: ''),
+          onChanged: (_) {
+            _debounce?.cancel();
+            _debounce = Timer(const Duration(milliseconds: 350), () {
+              if (mounted) unawaited(_load());
+            });
+          }),
+      ),
+      if (_ownerAvailable) SwitchListTile(
+        title: const Text('My channel — private preview'),
+        subtitle: const Text('Imported metadata; not public playback'),
+        value: _ownerPreview,
+        onChanged: (value) {
+          setState(() { _viewChosen = true; _ownerPreview = value; _category = 'all'; });
+          unawaited(_load());
+        },
+      ),
+      if (!_ownerPreview) SingleChildScrollView(scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(children: [
+          for (final item in const [('all','All'),('movies','Movies'),
+            ('series','Web Series'),('anime','Anime'),('video','Videos')])
+            Padding(padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(label: Text(item.$2), selected: _category == item.$1,
+                onSelected: (_) {
+                  setState(() => _category = item.$1);
+                  unawaited(_load());
+                })),
+        ]),
+      ),
+      if (_loading) const LinearProgressIndicator(),
+      if (_catalogStatus.isNotEmpty) Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Text(_catalogStatus, style: Theme.of(context).textTheme.bodySmall)),
+      if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error)),
+      Expanded(child: RefreshIndicator(
+        onRefresh: () => _load(),
+        child: ListView(physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(12), children: [
+          if (_rows.isEmpty && !_loading && _error.isEmpty)
+            Padding(padding: const EdgeInsets.all(24),
+              child: Text(_ownerPreview ? 'No imported videos yet.' : 'No approved videos have been published yet.')),
+          ..._catalogCards(context),
+          if (_nextPage != null)
+            TextButton(onPressed: _loading ? null : () => unawaited(_load(more: true)),
+              child: const Text('Load more')),
+        ]),
+      )),
+    ]),
+  );
+}
+
+class _MayaOwnerCatalogThumb extends StatefulWidget {
+  const _MayaOwnerCatalogThumb({super.key, required this.uid,
+    required this.id, required this.version, required this.ownerPreview});
+  final String uid, id, version;
+  final bool ownerPreview;
+  @override
+  State<_MayaOwnerCatalogThumb> createState() => _MayaOwnerCatalogThumbState();
+}
+
+class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
+  late final Future<Uint8List?> _image = _fetch();
+  final _client = http.Client();
+  Future<Uint8List?> _fetch() async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null || user.uid != widget.uid) return null;
+      final token = await user.getIdToken();
+      if (token == null || !mounted ||
+          FirebaseAuth.instance.currentUser?.uid != widget.uid) return null;
+      final request = http.Request('GET', Uri.https('www.mayajaal.online',
+          '/api/telegram-cinema/catalog', {
+        if (widget.ownerPreview) 'view': 'owner',
+        'thumbnail': widget.id, 'v': widget.version,
+      }))..followRedirects = false;
+      request.headers['Authorization'] = 'Bearer $token';
+      final result = await _client.send(request).timeout(const Duration(seconds: 20));
+      if (result.statusCode != 200 ||
+          !(result.headers['content-type'] ?? '').startsWith('image/') ||
+          (result.contentLength ?? 0) > 1024 * 1024) return null;
+      final bytes = <int>[];
+      await for (final chunk in result.stream.timeout(const Duration(seconds: 10))) {
+        if (bytes.length + chunk.length > 1024 * 1024) return null;
+        bytes.addAll(chunk);
+      }
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != widget.uid) return null;
+      return Uint8List.fromList(bytes);
+    } catch (_) {
+      return null;
+    } finally {
+      _client.close();
+    }
+  }
+  @override
+  void dispose() {
+    _client.close();
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 86, height: 56,
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: FutureBuilder<Uint8List?>(
+        future: _image,
+        builder: (context, snapshot) {
+          final data = snapshot.data;
+          if (data == null || FirebaseAuth.instance.currentUser?.uid != widget.uid) {
+            return const Icon(Icons.movie_outlined);
+          }
+          return Image.memory(data, fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => const Icon(Icons.movie_outlined));
+        },
+      ),
+    ),
+  );
+}
+).hasMatch(url.queryParameters['t'] ?? '')) {
+        throw StateError('Invalid playback link');
+      }
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => _mayaLinkScreen(url.toString())),
+      );
+    } catch (_) {
+      if (mounted && FirebaseAuth.instance.currentUser?.uid == user?.uid) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Video unavailable. Refresh the catalog or try again later.'),
+        ));
+      }
+    } finally {
+      _openingPublishedVideo = false;
+    }
+  }
+
   List<Widget> _catalogCards(BuildContext context) {
     final widgets = <Widget>[];
     String? previousGroup;
