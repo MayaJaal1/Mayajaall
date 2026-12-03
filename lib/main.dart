@@ -12859,6 +12859,68 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool _pendingPlay = true;
   bool _directPlayerReady = false;
   final GlobalKey _videoKey = GlobalKey();
+  static const _pipBridge = MethodChannel('mayajaal/pip');
+  static _NativeVideoPlayerScreenState? _pipOwner;
+  bool _pipActive = false, _pipArmed = false;
+  double _pipRatio = 0;
+  Timer? _pipLifecycleTimer;
+  int _pipLifecycleGeneration = 0;
+
+  void _syncPipEligibility() {
+    if (!mounted || !Platform.isAndroid || !identical(_pipOwner, this) ||
+        _pipActive || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    final enabled = !widget.privateTelegram && _isInitialized && !_hasError && _playing &&
+        !_adBreakRunning && !_resumeAdBusy && !_downloadOpening && !_switchingEpisode &&
+        ModalRoute.of(context)?.isCurrent == true;
+    final ratio = _aspect.isFinite && _aspect > 0 ? _aspect : 16 / 9;
+    if (_pipArmed == enabled && (_pipRatio - ratio).abs() < .01) return;
+    _pipArmed = enabled;
+    _pipRatio = ratio;
+    unawaited(_pipBridge.invokeMethod<bool>('configure', {'enabled': enabled, 'ratio': ratio}).then<void>((_) {}).catchError((Object _) {}));
+  }
+
+  void _setPipActive(bool active) {
+    if (!mounted || _pipActive == active) return;
+    if (active && widget.privateTelegram) return;
+    setState(() => _pipActive = active);
+    if (active) {
+      _pipLifecycleTimer?.cancel();
+      _controlsTimer?.cancel();
+      _lastAdPosition = null;
+    } else if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      _pauseOutsidePip();
+    }
+  }
+
+  void _pauseOutsidePip() {
+    if (!mounted || _pipActive || WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) return;
+    if (_isInitialized && !_hasError && !_resumeAdBusy &&
+        ModalRoute.of(context)?.isCurrent == true) _rememberAdPlayback();
+    _resumeAdTimer?.cancel();
+    _directPlayer?.pause();
+    _betterPlayerController?.pause();
+    unawaited(_mayaKeepAwake(false));
+    _pipArmed = false;
+    if (Platform.isAndroid && identical(_pipOwner, this)) {
+      unawaited(_pipBridge.invokeMethod<bool>('configure', {'enabled': false, 'ratio': 16 / 9}).then<void>((_) {}).catchError((Object _) {}));
+    }
+  }
+
+  void _checkPipAfterMinimize() {
+    final generation = ++_pipLifecycleGeneration;
+    _pipLifecycleTimer?.cancel();
+    _pipLifecycleTimer = Timer(Duration(milliseconds: _pipArmed ? 300 : 0), () async {
+      var active = false;
+      if (Platform.isAndroid && !widget.privateTelegram) {
+        try { active = await _pipBridge.invokeMethod<bool>('active') == true; } catch (_) {}
+      }
+      if (!mounted || generation != _pipLifecycleGeneration ||
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) return;
+      _setPipActive(active);
+      if (!active) _pauseOutsidePip();
+    });
+  }
+
 
   bool _isInitialized = false;
   bool _hasError = false;
@@ -13165,6 +13227,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WatchHistory.changes.addListener(_recentHistoryChanged);
+    if (Platform.isAndroid) {
+      _pipOwner = this;
+      _pipBridge.setMethodCallHandler((call) async {
+        if (call.method == 'changed' && identical(_pipOwner, this) && mounted) {
+          _setPipActive(call.arguments == true);
+        }
+      });
+    }
     if (!widget.privateTelegram) {
       MayaAds.beginVideo();
       unawaited(MayaAds.load());
@@ -13201,7 +13271,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _loadRelatedVideos();
     }
     _positionTicker = Timer.periodic(const Duration(milliseconds: 350), (_) {
-      if (mounted) _queueAdResume();
+      if (mounted) {
+        _queueAdResume();
+        _syncPipEligibility();
+      }
       if (mounted && _isInitialized) {
         if (_playing) unawaited(_saveCinemaProgress());
         _watchEpisodeEnd();
@@ -13214,6 +13287,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _lastAdPosition = position;
         final active =
             !widget.privateTelegram &&
+            !_pipActive &&
+            !_adBreakRunning &&
             !_resumeAdBusy &&
             _resumeAdPosition == null &&
             !_downloadOpening &&
@@ -13307,14 +13382,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
       unawaited(_saveWatchProgress(force:true));
-      if (_isInitialized && !_hasError && !_resumeAdBusy &&
-          ModalRoute.of(context)?.isCurrent == true) _rememberAdPlayback();
       _resumeAdTimer?.cancel();
-      _directPlayer?.pause();
-      _betterPlayerController?.pause();
+      if (!_pipActive) _checkPipAfterMinimize();
       unawaited(_mayaKeepAwake(false));
     } else {
+      _pipLifecycleGeneration++;
+      _pipLifecycleTimer?.cancel();
+      _setPipActive(false);
       _queueAdResume();
+      _syncPipEligibility();
       unawaited(_mayaKeepAwake(_isInitialized && !_hasError && _playing));
     }
   }
@@ -13468,7 +13544,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if(widget.privateTelegram)return;
     _watchTimer?.cancel();
     _watchTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted || _social || _channelVideo) return;
+      if (!mounted || _social || _channelVideo || _pipActive ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       final playing = _directPlayer?.value.isPlaying ??
           _betterPlayerController?.isPlaying() ?? false;
       if (_cinema) {
@@ -14133,6 +14210,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       stream,
       httpHeaders: headers,
       formatHint: _playbackFormat == 'hls' ? VideoFormat.hls : null,
+      videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: !widget.privateTelegram),
     );
     _directPlayer = direct;
     bool isActive() =>
@@ -14444,6 +14522,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   @override
   void dispose() {
     _catalogRewards?.dispose();
+    _pipLifecycleGeneration++;
+    _pipLifecycleTimer?.cancel();
+    if (Platform.isAndroid && identical(_pipOwner, this)) {
+      _pipOwner = null;
+      _pipBridge.setMethodCallHandler(null);
+      unawaited(_pipBridge.invokeMethod<bool>('configure', {'enabled': false, 'ratio': 16 / 9}).then<void>((_) {}).catchError((Object _) {}));
+    }
     WidgetsBinding.instance.removeObserver(this);
     WatchHistory.changes.removeListener(_recentHistoryChanged);
     _relatedGeneration++;
@@ -15290,6 +15375,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (_pipActive) {
+      return Scaffold(backgroundColor: Colors.black,
+        body: SizedBox.expand(child: _buildScaledVideo()));
+    }
     if (_isFullscreen)
       return WillPopScope(
         onWillPop: () async {
