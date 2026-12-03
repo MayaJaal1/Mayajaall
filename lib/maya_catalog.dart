@@ -1138,6 +1138,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   String _category = 'all', _error = '';
   bool _loading = true;
   bool _ownerAvailable = false, _ownerPreview = false;
+  bool _viewChosen = false;
+  String _catalogStatus = '';
   Timer? _autoRefresh;
   int _generation = 0;
   int? _nextPage;
@@ -1169,6 +1171,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     setState(() {
       _loading = true;
       _error = '';
+      _catalogStatus = '';
       if (!more) {
         _rows.clear();
         _nextPage = null;
@@ -1186,7 +1189,21 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         'Authorization': 'Bearer $token', 'Accept': 'application/json',
       }).timeout(const Duration(seconds: 15));
       if (response.statusCode != 200 || response.bodyBytes.length > 512 * 1024) {
-        throw StateError('Catalog unavailable');
+        if (!mounted || generation != _generation) return;
+        setState(() {
+          _loading = false;
+          _rows.clear();
+          _nextPage = null;
+          _error = switch (response.statusCode) {
+            401 => 'Catalog login not accepted. Sign in with your MayaJaal Google account.',
+            403 => 'Private preview is not permitted for this account. Check the configured owner UID.',
+            404 => 'Catalog API route not found.',
+            503 => 'Catalog server cannot read the data. Refresh or contact support.',
+            _ => 'Catalog request unsuccessful (HTTP ' + response.statusCode.toString() + ').',
+          };
+          if (response.statusCode == 403) _ownerAvailable = false;
+        });
+        return;
       }
       final data = jsonDecode(response.body);
       if (data is! Map || data['success'] != true || data['items'] is! List) {
@@ -1195,6 +1212,12 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       if (!mounted || generation != _generation) return;
       if (FirebaseAuth.instance.currentUser?.uid != user?.uid) {
         throw StateError('Account changed');
+      }
+      if (!_viewChosen && !_ownerPreview && data['ownerPreviewAvailable'] == true) {
+        _viewChosen = true;
+        setState(() { _ownerAvailable = true; _ownerPreview = true; _category = 'all'; });
+        await _load();
+        return;
       }
       final rows = (data['items'] as List).whereType<Map>().where((row) =>
         row['id'] is String && row['title'] is String)
@@ -1206,6 +1229,9 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         final next = data['nextPage'];
         _nextPage = next is int && next > page ? next : null;
         _loading = false;
+        _catalogStatus = _ownerPreview
+            ? 'Private preview connected · ' + (data['total'] ?? _rows.length).toString() + ' imported records'
+            : (_ownerAvailable ? 'Published catalog · ' : 'Published catalog (owner preview not enabled for this login) · ') + _rows.length.toString() + ' loaded';
       });
     } catch (_) {
       if (!mounted || generation != _generation) return;
@@ -1311,7 +1337,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         subtitle: const Text('Imported metadata; not public playback'),
         value: _ownerPreview,
         onChanged: (value) {
-          setState(() { _ownerPreview = value; _category = 'all'; });
+          setState(() { _viewChosen = true; _ownerPreview = value; _category = 'all'; });
           unawaited(_load());
         },
       ),
@@ -1329,6 +1355,9 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         ]),
       ),
       if (_loading) const LinearProgressIndicator(),
+      if (_catalogStatus.isNotEmpty) Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Text(_catalogStatus, style: Theme.of(context).textTheme.bodySmall)),
       if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error)),
       Expanded(child: RefreshIndicator(
         onRefresh: () => _load(),
