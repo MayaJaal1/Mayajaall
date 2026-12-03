@@ -42,7 +42,7 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
           itemBuilder: (_) => [
             const PopupMenuItem(value: 'downloads', child: Text('Downloads')),
             if (MayaAds.startEnabled) const PopupMenuItem(value: 'offers', child: Text('Sponsored offers')),
-            if MayaAds.startEnabled const PopupMenuItem(value: 'reward', child: Text('Watch a video · 2 minute ad break')),
+            if (MayaAds.startEnabled) const PopupMenuItem(value: 'reward', child: Text('Watch a video · 2 minute ad break')),
           ],
           onSelected: (option) async {
             if (option == 'downloads') { await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen())); return; }
