@@ -42,7 +42,7 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
           itemBuilder: (_) => [
             const PopupMenuItem(value: 'downloads', child: Text('Downloads')),
             if (MayaAds.startEnabled) const PopupMenuItem(value: 'offers', child: Text('Sponsored offers')),
-            if (MayaAds.startEnabled || MayaAds.inmobiEnabled) const PopupMenuItem(value: 'reward', child: Text('Watch a video · 2 minute ad break')),
+            if MayaAds.startEnabled const PopupMenuItem(value: 'reward', child: Text('Watch a video · 2 minute ad break')),
           ],
           onSelected: (option) async {
             if (option == 'downloads') { await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen())); return; }
@@ -97,14 +97,6 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
             ),
           ),
         ),
-      ),
-      ListTile(
-        leading: Icon(Icons.video_library_outlined, color: _cinemaAccent(context)),
-        title: const Text('Telegram Cinema'),
-        subtitle: const Text('Approved channel videos'),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(
-          builder: (_) => const _MayaTelegramCinemaCatalog())),
       ),
       _CinemaFilters(value: _kind, onChanged: (kind) => setState(() => _kind = kind)),
       MayaCinemaLanguageFilter(value: _contentLanguage, onChanged: (value) => setState(() => _contentLanguage = value)),
@@ -296,6 +288,8 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
                 style: const TextStyle(color: Colors.white54, fontSize: 11)),
             ]),
           )),
+          if(widget.repository==null && widget.language.isEmpty)
+            SliverToBoxAdapter(child:_MayaChannelSpotlight(query:widget.query,kind:widget.kind)),
           if (_total != null && _total! > _items.length) SliverToBoxAdapter(child: Padding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
             child: Text('Source reports $_total titles; more may be available.',
@@ -1379,7 +1373,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
-    appBar: AppBar(title: const Text('Telegram Cinema'), actions: [
+    appBar: AppBar(title: const Text('MayaJaal Premiere'), actions: [
       IconButton(tooltip: 'Refresh catalog', icon: const Icon(Icons.refresh),
         onPressed: () => unawaited(_load())),
     ]),
@@ -1387,7 +1381,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       Padding(
         padding: const EdgeInsets.all(12),
         child: TextField(controller: _search, maxLength: 200,
-          decoration: const InputDecoration(hintText: 'Search approved videos',
+          decoration: const InputDecoration(hintText: 'Find a title',
             prefixIcon: Icon(Icons.search), counterText: ''),
           onChanged: (_) {
             _debounce?.cancel();
@@ -1431,6 +1425,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
             Padding(padding: const EdgeInsets.all(24),
               child: Text(_ownerPreview ? 'No imported videos yet.' : 'No approved videos have been published yet.')),
           ..._catalogCards(context),
+          const MayaAdSlot(key:ValueKey('premiere_catalog_footer')),
           if (_nextPage != null)
             TextButton(onPressed: _loading ? null : () => unawaited(_load(more: true)),
               child: const Text('Load more')),
@@ -1505,4 +1500,140 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
       ),
     ),
   );
+}
+
+
+/// Only currently approved channel releases appear in public discovery.
+/// No private draft or unverified channel video is offered for playback.
+class _MayaChannelSpotlight extends StatefulWidget {
+  final bool active;
+  final String query;
+  final MayaCatalogKind kind;
+  const _MayaChannelSpotlight({this.active=true,this.query='',this.kind=MayaCatalogKind.all});
+  @override State<_MayaChannelSpotlight> createState()=>_MayaChannelSpotlightState();
+}
+class _MayaChannelSpotlightState extends State<_MayaChannelSpotlight> with WidgetsBindingObserver {
+  final _scroll=ScrollController();
+  List<Map<String,dynamic>> _rows=[];
+  Timer? _refresh,_motion,_debounce;
+  StreamSubscription<User?>? _account;
+  String? _uid;
+  bool _foreground=true,_loading=false,_paused=false;
+  int _generation=0;
+  DateTime _touch=DateTime.fromMillisecondsSinceEpoch(0);
+  @override void initState(){
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _account=FirebaseAuth.instance.authStateChanges().listen((user){
+      if(!mounted||_uid==user?.uid)return;
+      _generation++;_uid=user?.uid;_loading=false;
+      setState(()=>_rows=[]);unawaited(_load());
+    });
+    _refresh=Timer.periodic(const Duration(seconds:45),(_){
+      if(widget.active&&_foreground&&(ModalRoute.of(context)?.isCurrent??false))unawaited(_load());
+    });
+    _motion=Timer.periodic(const Duration(milliseconds:50),(_){
+      if(!mounted||!widget.active||!_foreground||_paused||widget.query.isNotEmpty||
+          MediaQuery.disableAnimationsOf(context)||!(ModalRoute.of(context)?.isCurrent??false)||
+          !_scroll.hasClients||DateTime.now().difference(_touch)<const Duration(seconds:4))return;
+      final pos=_scroll.position;
+      if(!pos.hasContentDimensions||pos.maxScrollExtent<=0)return;
+      final next=pos.pixels+1.2;
+      _scroll.jumpTo(next>=pos.maxScrollExtent?0:next);
+    });
+  }
+  @override void didUpdateWidget(covariant _MayaChannelSpotlight old){
+    super.didUpdateWidget(old);
+    if(old.query!=widget.query||old.kind!=widget.kind){
+      _generation++;_loading=false;_debounce?.cancel();
+      _rows=[];
+      _debounce=Timer(const Duration(milliseconds:250),()=>unawaited(_load()));
+    }
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    _foreground=state==AppLifecycleState.resumed;
+    if(_foreground&&widget.active)unawaited(_load());
+  }
+  Future<void> _load() async{
+    final uid=_uid;
+    if(uid==null||_loading||!mounted)return;
+    _loading=true;
+    final generation=++_generation;
+    final client=http.Client();
+    try{
+      final token=await FirebaseAuth.instance.currentUser?.getIdToken();
+      if(token==null)return;
+      final req=http.Request('GET',Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{
+        'category':widget.kind==MayaCatalogKind.movies?'movies':widget.kind==MayaCatalogKind.series?'series':'all',
+        'q':widget.query.trim(),'page':'1',
+      }))..followRedirects=false;
+      req.headers['Authorization']='Bearer '+token;
+      final res=await client.send(req).timeout(const Duration(seconds:12));
+      if(res.statusCode!=200||(res.contentLength??0)>512*1024)return;
+      final bytes=<int>[];
+      await for(final chunk in res.stream.timeout(const Duration(seconds:8))){
+        if(bytes.length+chunk.length>512*1024)return;
+        bytes.addAll(chunk);
+      }
+      final raw=jsonDecode(utf8.decode(bytes));
+      if(raw is! Map||raw['success']!=true||raw['items'] is! List)return;
+      if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
+      final rows=(raw['items'] as List).whereType<Map>().where((r)=>r['draft']!=true&&r['id'] is String&&r['title'] is String)
+        .map((r)=>Map<String,dynamic>.from(r)).toList();
+      rows.sort((a,b)=>(b['publishedAt'] is num?b['publishedAt'] as num:0).compareTo(a['publishedAt'] is num?a['publishedAt'] as num:0));
+      setState(()=>_rows=rows.take(widget.query.isEmpty?12:24).toList());
+    }catch(_){}finally{
+      client.close();
+      if(generation==_generation)_loading=false;
+    }
+  }
+  @override void dispose(){
+    _generation++;_refresh?.cancel();_motion?.cancel();_debounce?.cancel();unawaited(_account?.cancel());
+    _scroll.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();
+  }
+  void _all()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const _MayaTelegramCinemaCatalog()));
+  @override Widget build(BuildContext context){
+    final uid=_uid;
+    if(uid==null||(_rows.isEmpty&&widget.query.isNotEmpty))return const SizedBox.shrink();
+    if(_rows.isEmpty)return Padding(padding:const EdgeInsets.symmetric(horizontal:14,vertical:5),
+      child:ListTile(contentPadding:const EdgeInsets.symmetric(horizontal:12),
+        leading:const Icon(Icons.auto_awesome_rounded,color:AppThemes.kGreen),
+        title:const Text('MayaJaal Premiere',style:TextStyle(fontWeight:FontWeight.w800)),
+        subtitle:const Text('Discover new channel releases'),
+        trailing:const Icon(Icons.chevron_right),onTap:_all));
+    return Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
+        const Icon(Icons.auto_awesome_rounded,color:AppThemes.kGreen,size:18),const SizedBox(width:7),
+        Expanded(child:Text(widget.query.isEmpty?'MayaJaal Premiere':'Channel matches',style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800))),
+        if(widget.query.isEmpty)IconButton(tooltip:_paused?'Resume carousel':'Pause carousel',onPressed:()=>setState(()=>_paused=!_paused),icon:Icon(_paused?Icons.play_arrow:Icons.pause,size:20)),
+        TextButton(onPressed:_all,child:const Text('View all')),
+      ])),
+      SizedBox(height:178,child:Listener(onPointerDown:(_)=>_touch=DateTime.now(),
+        onPointerMove:(_)=>_touch=DateTime.now(),child:ListView.separated(
+        controller:_scroll,scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16),
+        itemCount:_rows.length,separatorBuilder:(_,__)=>const SizedBox(width:10),
+        itemBuilder:(context,index){
+          final row=_rows[index],id=row['id'] as String,title=row['title'] as String;
+          final version=row['thumbnailVersion']?.toString()??'0';
+          Widget image()=>row['thumbnailAvailable']==true?_MayaOwnerCatalogThumb(
+            key:ValueKey(jsonEncode([uid,id,version])),uid:uid,id:id,version:version,ownerPreview:false)
+            :const Center(child:Icon(Icons.movie_filter_rounded,size:40,color:Colors.white30));
+          return SizedBox(width:156,child:InkWell(borderRadius:BorderRadius.circular(12),onTap:(){
+            if(!mayaTelegramNativeEnabled){_all();return;}
+            Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramWatchScreen(
+              uid:uid,id:id,title:title,details:row['quality']?.toString()??'',thumbnail:image())));
+          },child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Expanded(child:Container(width:156,clipBehavior:Clip.antiAlias,
+              decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(12),border:Border.all(color:AppThemes.kBorder)),
+              child:Stack(fit:StackFit.expand,children:[
+                Center(child:image()),
+                const Positioned(bottom:8,right:8,child:Icon(Icons.play_circle_fill,color:Colors.white,size:24)),
+              ]))),
+            const SizedBox(height:7),Text(title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
+          ])));
+        },
+      ))),
+      const MayaAdSlot(key:ValueKey('premiere_shelf_banner')),
+    ]));
+  }
 }
