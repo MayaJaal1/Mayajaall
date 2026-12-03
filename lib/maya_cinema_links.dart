@@ -11,20 +11,44 @@ class MayaCinemaLinkResolver {
   static const _browserAgent = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
   static Future<MayaCinemaMedia?> resolve(Iterable<Uri> candidates, {
     required Uri source, bool downloadOnly = false, http.Client? client,
+    Set<String> rejectedMedia = const {},
   }) async {
     final transport = client ?? http.Client();
     try {
-      return await _resolve(transport, candidates, source, downloadOnly).timeout(const Duration(seconds: 22));
+      // Race at most three independent mirror chains. A stalled first mirror
+      // must not delay a healthy alternate; each lane retains its own session.
+      final rejected = Set<String>.of(rejectedMedia);
+      final urls = candidates.toSet().take(8).toList();
+      if (urls.isEmpty) return null;
+      final result = Completer<MayaCinemaMedia?>();
+      var next = 0, finished = 0;
+      final workers = urls.length < 3 ? urls.length : 3;
+      Future<void> lane() async {
+        try {
+          while (!result.isCompleted && next < urls.length) {
+            final uri = urls[next++];
+            final media = await _resolve(transport, [uri], source, downloadOnly, rejected);
+            if (media != null && !result.isCompleted) result.complete(media);
+          }
+        } catch (_) {
+          // Transport may close after a different lane has won.
+        } finally {
+          finished++;
+          if (finished == workers && !result.isCompleted) result.complete(null);
+        }
+      }
+      for (var i = 0; i < workers; i++) { unawaited(lane()); }
+      return await result.future.timeout(const Duration(seconds: 22));
     } on TimeoutException { return null; }
     finally { if (client == null) transport.close(); }
   }
-  static Future<MayaCinemaMedia?> _resolve(http.Client client, Iterable<Uri> candidates, Uri source, bool downloadOnly) async {
+  static Future<MayaCinemaMedia?> _resolve(http.Client client, Iterable<Uri> candidates, Uri source, bool downloadOnly, Set<String> rejectedMedia) async {
     final queue = candidates.take(8).map((u) => (u, source)).toList();
     final visited = <String>{};
     final session = <String, String>{};
     while (queue.isNotEmpty && visited.length < 12) {
       final (uri, referer) = queue.removeAt(0);
-      if (!MayaCinemaMedia.publicHttps(uri) || !visited.add(uri.toString()) ||
+      if (!MayaCinemaMedia.publicHttps(uri) || rejectedMedia.contains(uri.toString()) || !visited.add(uri.toString()) ||
           RegExp(r'(^|[/_.-])(ads?|vast|preroll)([/_.-]|$)', caseSensitive: false).hasMatch(uri.path)) continue;
       final headers = <String, String>{
         'Referer': referer.toString().split(RegExp(r'[?#]')).first,

@@ -21,7 +21,7 @@ mixin MayaCinemaLocaleState<T extends StatefulWidget> on State<T> {
   @override void dispose() { languageNotifier.removeListener(_localeChanged); super.dispose(); }
 }
 String cinemaText(String key) {
-  const english = <String,String>{'all':'All languages','content':'Content language','audio':'Audio language','subtitles':'Subtitles','app':'App language','original':'Original audio','no_audio':'This video has no additional audio tracks.','no_subtitles':'No subtitles are available for this video.','off':'Off','download':'Download','checking':'Checking file availability…','none':'No downloadable file is available right now.','retry':'Retry','latest':'New arrivals','search':'Search movies and web series','movies':'Movies','series':'Web Series','play':'Play'};
+  const english = <String,String>{'all':'All languages','content':'Content language','audio':'Audio language','subtitles':'Subtitles','app':'App language','original':'Original audio','no_audio':'This video has no additional audio tracks.','no_subtitles':'No subtitles are available for this video.','off':'Off','download':'Download','checking':'Checking file availability…','none':'No downloadable file is available right now.','retry':'Retry','latest':'New arrivals','search':'Search movies, series or anime','movies':'Movies','series':'Web Series','play':'Play'};
   const hindi = <String,String>{'all':'सभी भाषाएँ','content':'वीडियो की भाषा','audio':'आवाज़ की भाषा','subtitles':'सबटाइटल','app':'ऐप की भाषा','original':'मूल आवाज़','no_audio':'इस वीडियो में दूसरी भाषा की आवाज़ उपलब्ध नहीं है।','no_subtitles':'इस वीडियो के सबटाइटल उपलब्ध नहीं हैं।','off':'बंद','download':'डाउनलोड','checking':'फ़ाइल की उपलब्धता जाँची जा रही है…','none':'अभी डाउनलोड करने योग्य फ़ाइल उपलब्ध नहीं है।','retry':'फिर कोशिश करें','latest':'नए जोड़े गए','search':'फ़िल्में और वेब सीरीज़ खोजें','movies':'फ़िल्में','series':'वेब सीरीज़','play':'चलाएँ'};
   if (const {'download', 'play'}.contains(key)) return tr(key);
   return (languageNotifier.value == 'Hindi' ? hindi[key] : null) ?? english[key] ?? key;
@@ -232,7 +232,7 @@ class _MayaCinemaDownloadSheetState extends State<_MayaCinemaDownloadSheet> {
         if (mounted) setState(() => _message = 'This download is unavailable. Try another available quality or refresh.');
         return;
       }
-      final media = await MayaCinemaProbe.verify(candidate);
+      final media = await MayaCinemaSession.verifyMedia(candidate);
       if (!mounted) return;
       if (!media.downloadable) {
         setState(() => _message = 'This source is streaming-only; no downloadable file is available.');

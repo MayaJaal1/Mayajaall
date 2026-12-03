@@ -1,5 +1,9 @@
+import 'maya_catalog_search.dart';
+import 'maya_playback_health.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'maya_catalog_referral.dart';
+export 'maya_catalog_referral.dart';
 
 import 'package:html/parser.dart' as html;
 import 'package:html/dom.dart' as dom;
@@ -11,6 +15,7 @@ part 'maya_catalog_sources.dart';
 part 'maya_catalog_feed.dart';
 part 'maya_catalog_display.dart';
 part 'maya_catalog_library.dart';
+part 'maya_catalog_paging.dart';
 
 enum MayaCatalogKind { all, movies, series }
 
@@ -41,6 +46,7 @@ class MayaCatalogSource {
 
   static bool isWatchUri(Uri? uri, [Uri? origin]) {
     if (uri == null) return false;
+    if (origin == null && MayaCatalogReferral.isLink(uri)) return true;
     if (origin == null && MayaCatalogProviders.isTitle(uri)) return true;
     if (!sameOrigin(uri, origin)) return false;
     final p = uri.pathSegments;
@@ -336,6 +342,9 @@ class MayaCatalogRepository {
   final bool persist;
   final bool additionalSources;
   static Future<String> Function(Uri)? renderDocument;
+  static Future<String> Function(Uri, int)? renderCatalog;
+  final _renderedCatalog = MayaRenderedCatalog();
+  final _linkedCatalog = MayaLinkedCatalog();
   final DateTime Function() now;
   final updates = StreamController<MayaCatalogPage>.broadcast();
   final Map<String,int> _firstSeen={};
@@ -445,6 +454,11 @@ class MayaCatalogRepository {
       // Index every page, not just the progressive first-page feed. Keep
       // the unfiltered metadata available to subsequent title searches.
       await this._hydrateLocalFeed();
+      if(uri.queryParameters['page']!='1'){
+        for(final title in result.items)_firstSeen.putIfAbsent(title.uri.toString(),()=>0);
+      }
+      result = MayaCatalogPage(items: this._rankSearch(result.items, uri.queryParameters['q'] ?? ''),
+        page: result.page, nextPage: result.nextPage, total: result.total, stale: result.stale);
       this._rememberFeed(result.items);
       if (language.isNotEmpty) {
         result = await this._languagePage(result, language);

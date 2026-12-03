@@ -2,16 +2,18 @@ part of 'main.dart';
 
 class MayaCinemaHomeShelf extends StatefulWidget {
   final bool active;
+  final bool readyOnly;
   final String? title;
   final int startIndex;
-  const MayaCinemaHomeShelf({super.key,this.active=true,this.title,this.startIndex=0});
+  const MayaCinemaHomeShelf({super.key,this.active=true,this.title,this.startIndex=0,this.readyOnly=false});
   @override State<MayaCinemaHomeShelf> createState()=>_MayaCinemaHomeShelfState();
 }
-class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCinemaLocaleState<MayaCinemaHomeShelf> {
+class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with WidgetsBindingObserver, MayaCinemaLocaleState<MayaCinemaHomeShelf> {
   StreamSubscription<MayaCatalogPage>? _feed;
   Timer? _refresh;
   StreamSubscription<MayaCatalogPage>? _shelfUpdates;
   List<MayaCatalogTitle> _items=[];
+  List<MayaCatalogTitle> _sourceItems=[];
   List<MayaCatalogTitle> _visibleItems=[];
   int _rankingGeneration=0;
   Timer? _advanceTimer;
@@ -25,6 +27,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
       (ModalRoute.of(context)?.isCurrent??false);
 
   void _scheduleAdvance() {
+    if (widget.readyOnly) return;
     if (_advanceTimer?.isActive??false) return;
     _advanceTimer=Timer(const Duration(seconds:4), () => unawaited(_advanceLatest()));
   }
@@ -61,7 +64,8 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   }
   void _applyShelf(MayaCatalogPage page) {
     if (!mounted || page.items.isEmpty) return;
-    final items=MayaCatalogDisplay.distinct(page.items);
+    _sourceItems=MayaCatalogDisplay.distinct(page.items);
+    final items=_sourceItems.where((t)=>!widget.readyOnly||MayaPlaybackHealth.rank(t.uri)>0).toList();
     setState(() { _items=items; _visibleItems=items; });
     unawaited(_rankShelf());
     _scheduleAdvance();
@@ -101,13 +105,31 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
     }catch(_){}
   }
   @override void initState() {
-    super.initState();
+    super.initState();WidgetsBinding.instance.addObserver(this);MayaPlaybackHealth.changes.addListener(_healthChanged);unawaited(MayaPlaybackHealth.load().then((_)=>_healthChanged()));
     _shelfUpdates=MayaCatalogRepository.shared.updates.stream.listen(_applyShelf);
     _listen();
     _refresh=Timer.periodic(const Duration(seconds:30),(_){if(widget.active&&(ModalRoute.of(context)?.isCurrent??false)&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)_listen(force:true);});
   }
+  void _healthChanged(){if(mounted&&widget.readyOnly&&_sourceItems.isNotEmpty)_applyShelf(MayaCatalogPage(items:_sourceItems,page:1));}
   void _listen({bool force=false}){_feed?.cancel();_feed=MayaCatalogRepository.shared.watchPage(force:force).listen(_applyShelf,onError:(Object _){});}
-  @override void dispose() {_rankingGeneration++;_advanceTimer?.cancel();_refresh?.cancel();_feed?.cancel();_shelfUpdates?.cancel();super.dispose();}
+  @override void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && widget.active) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_canAdvance) _listen(force:true);
+      });
+    } else {
+      _advanceTimer?.cancel();
+    }
+  }
+  @override void didUpdateWidget(covariant MayaCinemaHomeShelf oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) {
+      WidgetsBinding.instance.addPostFrameCallback((_) { if (_canAdvance) _listen(force:true); });
+    } else if (!widget.active) {
+      _advanceTimer?.cancel();
+    }
+  }
+  @override void dispose() {WidgetsBinding.instance.removeObserver(this);MayaPlaybackHealth.changes.removeListener(_healthChanged);_rankingGeneration++;_advanceTimer?.cancel();_refresh?.cancel();_feed?.cancel();_shelfUpdates?.cancel();super.dispose();}
   @override Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     if(_items.isNotEmpty) ...[
       Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[

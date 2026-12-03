@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:path_provider/path_provider.dart';
 import 'live_wait.dart';
 import 'package:better_player/better_player.dart';
 import 'package:flutter/material.dart';
@@ -48,19 +51,36 @@ Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async 
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('rendered catalog follows public card routes and keeps their posters',(tester) async {
-    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking public catalog cards'))));
-    const home='https://7reels.cc/';
-    const document="""<html><body><div data-movie-card="true" role="link" aria-label="Movie fixture" onclick="history.pushState({},'', '/movie/424242/watch')"><img alt="Movie fixture" src="https://7reels.cc/poster.jpg"><p>2026</p></div></body></html>""";
-    final nativeRead=const MethodChannel('mayajaal/cinema').invokeMethod<String>('readDocument',{
-      'source':home,'documentMode':true,'titlePage':false,'documentGroup':'integration:public-cards',
-      'catalogScript':mayaCatalogCardScript,'debugDocuments':{home:document},
+  testWidgets('Android reward identity is stable and is not the firmware build label',(tester) async {
+    const bridge=MethodChannel('mayajaal/share');
+    final first=await bridge.invokeMethod<String>('rewardDeviceId');
+    final second=await bridge.invokeMethod<String>('rewardDeviceId');
+    expect(first,matches(RegExp(r'^[a-fA-F0-9]{16}$')));
+    expect(first,isNot('0000000000000000'));
+    expect(second,first);
+  });
+  testWidgets('public catalog resumes past twelve cards and follows the real next route',(tester) async {
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking public catalog paging'))));
+    const home='https://7reels.cc/movies?sort=recent&page=1',next='https://7reels.cc/movies?sort=recent&page=9';
+    String card(int id)=>'<div data-movie-card="true" role="link" onclick="history.pushState({},\'\', \'/movie/$id/watch\')"><img alt="Movie $id" src="https://7reels.cc/poster$id.jpg"><p>2026</p></div>';
+    final documents={home:'<html><body>'+List.generate(13,(i)=>card(424200+i)).join()+'<button onclick="history.pushState({},\'\', \'?sort=recent&page=9\')">Next</button></body></html>',
+      next:'<html><body>'+card(999999)+'<button disabled>Next</button></body></html>'};
+    final paging=MayaRenderedCatalog(),cache=MayaDocumentCache();final reads=<String>[];
+    Future<String> read(Uri uri,int offset)=>cache.load(uri.replace(fragment:'offset-$offset'),(_) async {
+      reads.add('${uri.queryParameters['page']}:$offset');
+      return (await const MethodChannel('mayajaal/cinema').invokeMethod<String>('readDocument',{
+        'source':uri.toString(),'documentMode':true,'titlePage':false,'documentGroup':'integration:cards:$uri:$offset',
+        'catalogScript':mayaCatalogCardsAt(offset),'debugDocuments':documents,
+      }))!;
     });
-    final html=await waitWithLiveFrames(tester,MayaDocumentCache().load(Uri.parse(home),(_) async=>(await nativeRead)!),timeout:const Duration(seconds:25));
-    final page=MayaCatalogProviders.parsePage(html,Uri.parse(home));
-    expect(page.items.length,1);expect(page.items.single.uri.toString(),'https://7reels.cc/movie/424242/watch');
-    expect(page.items.single.poster,'https://7reels.cc/poster.jpg');expect(page.items.single.year,'2026');
-  },timeout:const Timeout(Duration(seconds:40)));
+    final first=await waitWithLiveFrames(tester,paging.read(first:Uri.parse(home),page:1,kind:MayaCatalogKind.movies,read:read),timeout:const Duration(seconds:25));
+    final rest=await waitWithLiveFrames(tester,paging.read(first:Uri.parse(home),page:2,kind:MayaCatalogKind.movies,read:read),timeout:const Duration(seconds:25));
+    final further=await waitWithLiveFrames(tester,paging.read(first:Uri.parse(home),page:3,kind:MayaCatalogKind.movies,read:read),timeout:const Duration(seconds:25));
+    expect(first.items.length,12);expect(rest.items.length,1);expect(further.items.length,1);
+    expect(rest.items.single.uri.path,'/movie/424212/watch');expect(further.items.single.uri.path,'/movie/999999/watch');
+    expect(first.items.every((e)=>e.year=='2026'&&e.poster.isNotEmpty),isTrue);
+    expect(first.nextPage,2);expect(rest.nextPage,3);expect(further.nextPage,isNull);expect(reads,['1:0','1:12','9:0']);
+  },timeout:const Timeout(Duration(seconds:90)));
 
   testWidgets('hidden preview resolves a nested frame and hands off buffered video with audio',(tester) async {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Ten-second preview'))));
@@ -79,6 +99,24 @@ void main() {
     });
     addTearDown(session.dispose);
     await verifyPlaying(tester,session);
+    final media=await session.media;
+    final context=media.headers[MayaCinemaSession.mediaHeader]!;
+    final temp=await getTemporaryDirectory();final file=File('${temp.path}/maya-complete-download.part');
+    addTearDown(() async{if(await file.exists())await file.delete();});
+    final result=await waitWithLiveFrames(tester,MayaCinemaTransfer.download(context,media.url,file.path,'fixture-complete',(_){}),timeout:const Duration(seconds:30));
+    final expected=await rootBundle.load('integration_test/assets/dual_audio.mp4');
+    expect(result['format'],'mp4');expect(result['size'],expected.lengthInBytes);
+    expect(crypto.sha256.convert(await file.readAsBytes()).toString(),crypto.sha256.convert(expected.buffer.asUint8List(expected.offsetInBytes,expected.lengthInBytes)).toString());
+    final invalid=File('${temp.path}/maya-invalid-download.part');
+    addTearDown(() async{if(await invalid.exists())await invalid.delete();});
+    PlatformException? rejection;
+    try {
+      await waitWithLiveFrames(tester,MayaCinemaTransfer.download(context,Uri.parse('https://raw.githubusercontent.com/MayaJaal1/Mayajaall/$revision/pubspec.yaml'),invalid.path,'fixture-invalid',(_){}),timeout:const Duration(seconds:30));
+    } on PlatformException catch(error) { rejection=error; }
+    expect(rejection,isNotNull,reason:'A text page must not be accepted as a complete video.');
+    expect(rejection!.code,'MEDIA_SOURCE');
+    expect(rejection.message,contains('not a complete video file'));
+    expect(await invalid.exists(),isFalse);
   },timeout:const Timeout(Duration(minutes:3)));
 
   testWidgets('an advertised player opens normally at top level after an unsupported frame',(tester) async {

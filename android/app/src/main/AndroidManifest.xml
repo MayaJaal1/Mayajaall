@@ -96,6 +96,7 @@
                 <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/s/"/>
                 <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/channel/"/>
                 <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/cinema-share/"/>
+                <data android:scheme="https" android:host="mayajaal.online" android:pathPrefix="/cinema-share/"/>
             </intent-filter>
 
             <!-- CUSTOM SCHEME -->

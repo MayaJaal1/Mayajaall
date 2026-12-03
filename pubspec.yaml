@@ -1,7 +1,7 @@
 name: mayajaal
 description: Mayajaal App
 publish_to: 'none'
-version: 1.8.1+200
+version: 1.9.0+937
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -18,6 +18,8 @@ dependencies:
   webview_flutter_android: 4.10.1
   html: 0.15.6
   video_player: ^2.8.2
+  handy_tdlib_next: 2.3.16
+  flutter_secure_storage: 9.2.4
   better_player: 0.0.84
   http: ^1.2.1
   share_plus: 10.1.4

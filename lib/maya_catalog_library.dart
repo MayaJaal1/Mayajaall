@@ -5,8 +5,24 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
     .replaceAll(RegExp(r'[^a-z0-9\u0080-\uffff]+'),' ').trim();
   /// Resolve the same published title to a player catalog when an imported
   /// series only links season archives, or a source's embed is unavailable.
-  Future<MayaCatalogDetail> libraryDetail(Uri source,{bool force=false}) async {
-    final original=await detail(source,force:force);
+  Future<MayaCatalogDetail> libraryDetail(Uri source,{bool force=false,MayaCatalogTitle? knownTitle,String audioLanguage=''}) async {
+    late final MayaCatalogDetail original;
+    try {original=await detail(source,force:force);}
+    catch(_) {
+      // A real clicked catalog record can still identify the title when its
+      // detail page fails. Reuse strict matching, never invent a media URL.
+      if(knownTitle!=null && knownTitle.uri==source && knownTitle.title.trim().isNotEmpty &&
+          MayaCatalogSource.isWatchUri(source) && !MayaCatalogReferral.isLink(source)) {
+        final hint=MayaCatalogDetail(title:knownTitle,
+          externalId:source.host=='7reels.cc'?source.pathSegments[1]:'',
+          selectedSeason:int.tryParse(source.queryParameters['season']??source.queryParameters['s']??'')??1);
+        final alternate=await matchingDetail(hint,source:source,
+          requireEpisodes:knownTitle.kind==MayaCatalogKind.series&&!source.queryParameters.containsKey('episode')&&!source.queryParameters.containsKey('e'),
+          audioLanguage:audioLanguage);
+        if(alternate!=null)return alternate;
+      }
+      rethrow;
+    }
     final primary=MayaCatalogSource.sameOrigin(source,origin);
     final needsEpisodes=original.title.kind==MayaCatalogKind.series && original.episodes.isEmpty;
     // This supplied CinemaLux title is the Hindi S20 season folder. Its

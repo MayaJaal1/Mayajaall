@@ -125,6 +125,16 @@ class MayaCinemaProbe {
     }
     return '';
   }
+  /// A download must contain a real file header, even if its MIME/extension
+  /// says video. An HLS playlist is playable but is not a complete offline file.
+  static String downloadFormat(List<int> prefix, {Uri? uri}) {
+    final format = formatForBytes(prefix, uri: uri);
+    if (!const {'mp4', 'mkv', 'webm'}.contains(format)) {
+      throw const MayaCinemaSourceException('The download did not return a video file.');
+    }
+    return format;
+  }
+
   static Future<MayaCinemaMedia> verify(
     MayaCinemaMedia media, {
     http.Client? client,

@@ -26,4 +26,15 @@ void main(){
     newer=true;clock=clock.add(const Duration(minutes:1));
     expect((await repo.watchPage(force:true).last).items.first.title,'New Film');
   });
+  test('older titles discovered on later pages do not replace fresh arrivals',() async {
+    var clock=DateTime.utc(2026,12,2);
+    final repo=MayaCatalogRepository(persist:false,clock:()=>clock,client:MockClient((request) async=>cinemaResponse(cinemaListing([
+      request.url.queryParameters['page']=='2'?cinemaCard('older-page','Older catalog page'):cinemaCard('fresh','Fresh arrival'),
+    ]),200)));
+    await repo.watchPage().last;
+    clock=clock.add(const Duration(minutes:1));await repo.page(page:2);
+    clock=clock.add(const Duration(minutes:1));
+    expect((await repo.watchPage(force:true).last).items.first.title,'Fresh arrival');
+  });
+
 }
