@@ -13,6 +13,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   Timer? _refresh;
   StreamSubscription<MayaCatalogPage>? _shelfUpdates;
   List<MayaCatalogTitle> _items=[];
+  List<MayaCatalogTitle> _sourceItems=[];
   List<MayaCatalogTitle> _visibleItems=[];
   int _rankingGeneration=0;
   Timer? _advanceTimer;
@@ -26,6 +27,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
       (ModalRoute.of(context)?.isCurrent??false);
 
   void _scheduleAdvance() {
+    if (widget.readyOnly) return;
     if (_advanceTimer?.isActive??false) return;
     _advanceTimer=Timer(const Duration(seconds:4), () => unawaited(_advanceLatest()));
   }
@@ -62,7 +64,8 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   }
   void _applyShelf(MayaCatalogPage page) {
     if (!mounted || page.items.isEmpty) return;
-    final items=MayaCatalogDisplay.distinct(page.items).where((t)=>!widget.readyOnly||MayaPlaybackHealth.rank(t.uri)>0).toList();
+    _sourceItems=MayaCatalogDisplay.distinct(page.items);
+    final items=_sourceItems.where((t)=>!widget.readyOnly||MayaPlaybackHealth.rank(t.uri)>0).toList();
     setState(() { _items=items; _visibleItems=items; });
     unawaited(_rankShelf());
     _scheduleAdvance();
@@ -102,13 +105,14 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
     }catch(_){}
   }
   @override void initState() {
-    super.initState();
+    super.initState();MayaPlaybackHealth.changes.addListener(_healthChanged);
     _shelfUpdates=MayaCatalogRepository.shared.updates.stream.listen(_applyShelf);
     _listen();
     _refresh=Timer.periodic(const Duration(seconds:30),(_){if(widget.active&&(ModalRoute.of(context)?.isCurrent??false)&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)_listen(force:true);});
   }
+  void _healthChanged(){if(mounted&&widget.readyOnly&&_sourceItems.isNotEmpty)_applyShelf(MayaCatalogPage(items:_sourceItems,page:1));}
   void _listen({bool force=false}){_feed?.cancel();_feed=MayaCatalogRepository.shared.watchPage(force:force).listen(_applyShelf,onError:(Object _){});}
-  @override void dispose() {_rankingGeneration++;_advanceTimer?.cancel();_refresh?.cancel();_feed?.cancel();_shelfUpdates?.cancel();super.dispose();}
+  @override void dispose() {MayaPlaybackHealth.changes.removeListener(_healthChanged);_rankingGeneration++;_advanceTimer?.cancel();_refresh?.cancel();_feed?.cancel();_shelfUpdates?.cancel();super.dispose();}
   @override Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     if(_items.isNotEmpty) ...[
       Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[

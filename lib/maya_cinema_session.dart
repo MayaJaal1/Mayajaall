@@ -266,7 +266,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
     _buffered = _prebuffer(value);
     try { await _buffered; }
     catch (_) { _controller?.dispose(forceDispose:true);_controller=null;resolved=null;_buffered=null;rethrow; }
-    if (!_disposed && !_media.isCompleted) _media.complete(value);
+    if (!_disposed && !_media.isCompleted) {
+      _media.complete(value);
+      unawaited(MayaPlaybackHealth.record(source,true,prepared:true).catchError((Object _){}));
+    }
   }
   Future<void> _prebuffer(MayaCinemaMedia value) async {
     final controller = BetterPlayerController(const BetterPlayerConfiguration(

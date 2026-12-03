@@ -35,6 +35,15 @@ void main() {
     () {
       final now = DateTime(2026, 12, 3);
       expect(MayaPlaybackEvidence(true, now).rank(now), 2);
+      expect(MayaPlaybackEvidence(true, now, prepared: true).rank(now), 1);
+      expect(
+        MayaPlaybackEvidence(
+          true,
+          now,
+          prepared: true,
+        ).rank(now.add(const Duration(minutes: 31))),
+        0,
+      );
       expect(MayaPlaybackEvidence(false, now).rank(now), -1);
       expect(
         MayaPlaybackEvidence(
