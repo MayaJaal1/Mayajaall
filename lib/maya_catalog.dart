@@ -1319,55 +1319,59 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   }
 
   List<Widget> _catalogCards(BuildContext context) {
-    final widgets = <Widget>[];
+    final widgets=<Widget>[];
+    final cards=<Widget>[];
     String? previousGroup;
     int? previousSeason;
-    for (final row in _rows) {
-      final group = _seriesKey(row);
-      final season = row['season'] is int ? row['season'] as int : null;
-      if (group != null && previousGroup != group) {
-        widgets.add(Padding(
-          padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
-          child: Text(row['seriesTitle'] as String,
-            style: Theme.of(context).textTheme.titleLarge),
-        ));
-      }
-      if (group != null && (group != previousGroup || season != previousSeason)) {
-        widgets.add(Padding(
-          padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
-          child: Text(season == null ? 'Season unspecified' : 'Season $season',
-            style: Theme.of(context).textTheme.titleSmall),
-        ));
-      }
-      widgets.add(Card(
-        key: ValueKey(row['id']),
-        child: ListTile(
-          leading: row['thumbnailAvailable'] == true &&
-              _catalogUid != null
-            ? _MayaOwnerCatalogThumb(
-                key: ValueKey(jsonEncode([_catalogUid,row['id'],row['draft'],row['thumbnailVersion']])),
-                ownerPreview: row['draft'] == true,
-                uid: _catalogUid!,
-                id: row['id'] as String,
-                version: row['thumbnailVersion']?.toString() ?? '0')
-            : const SizedBox(width: 86, height: 56,
-                child: Icon(Icons.movie_outlined)),
-          title: Text(group == null ? row['title'] as String : _episodeLabel(row)),
-          subtitle: Text(row['draft'] == true ? 'Private draft · ' + _details(row) : _details(row)),
-          trailing: const Icon(Icons.play_circle_outline, color: AppThemes.kGreen, size: 30),
-          onTap: () => _openTelegramNative(row),
-        ),
-      ));
-      previousGroup = group;
-      previousSeason = season;
+    void flush(){
+      if(cards.isEmpty)return;
+      widgets.add(Wrap(spacing:12,runSpacing:16,children:List<Widget>.of(cards)));
+      cards.clear();
     }
+    final available=MediaQuery.sizeOf(context).width-24;
+    final width=available<248?((available-12)/2).clamp(72.0,118.0).toDouble():118.0;
+    final height=width*161/118;
+    for(final row in _rows){
+      final group=_seriesKey(row);
+      final season=row['season'] is int?row['season'] as int:null;
+      if(group!=previousGroup||(group!=null&&season!=previousSeason)){
+        flush();
+        if(group!=null&&group!=previousGroup)widgets.add(Padding(
+          padding:const EdgeInsets.fromLTRB(4,18,4,8),
+          child:Text(row['seriesTitle'] as String,style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800))));
+        if(group!=null)widgets.add(Padding(padding:const EdgeInsets.fromLTRB(4,4,4,10),
+          child:Text(season==null?'Season unspecified':'Season '+season.toString(),style:const TextStyle(color:Colors.white60,fontSize:13))));
+      }
+      final id=row['id'] as String,version=row['thumbnailVersion']?.toString()??'0';
+      cards.add(SizedBox(key:ValueKey(id),width:width,child:InkWell(
+        onTap:()=>_openTelegramNative(row),borderRadius:BorderRadius.circular(13),
+        child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:width,height:height,child:Stack(fit:StackFit.expand,children:[
+            const ColoredBox(color:AppThemes.kCardBg),
+            if(row['thumbnailAvailable']==true&&_catalogUid!=null)
+              _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_catalogUid,id,row['draft'],version])),
+                uid:_catalogUid!,id:id,version:version,ownerPreview:row['draft']==true,width:width,height:height)
+            else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:32)),
+            const Positioned(right:8,bottom:8,child:Icon(Icons.play_circle_fill,color:Colors.white,size:27,shadows:[Shadow(color:Colors.black,blurRadius:8)])),
+          ]))),
+          const SizedBox(height:7),
+          Text(group==null?row['title'] as String:_episodeLabel(row),maxLines:2,overflow:TextOverflow.ellipsis,
+            style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
+          const SizedBox(height:4),
+          Text(_details(row),maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:10,color:Colors.white54)),
+          if(row['draft']==true)const Text('Private preview',style:TextStyle(fontSize:10,color:AppThemes.kDimGreen)),
+        ]),
+      )));
+      previousGroup=group;previousSeason=season;
+    }
+    flush();
     return widgets;
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
-    appBar: AppBar(title: const MayaBrandTitle(section: 'Cinema'), actions: [
+    appBar: AppBar(title: const MayaBrandTitle(section: 'Premiere'), actions: [
       IconButton(
         tooltip: 'Connect Telegram',
         icon: const Icon(Icons.login_rounded),
