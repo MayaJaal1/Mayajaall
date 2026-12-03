@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_telegram_playback.dart';
 
-Map<String,dynamic> approval()=>{'success':true,'playback':{
+Map<String,dynamic> approval()=>{'success':true,'playback':<String,dynamic>{
   'id':'owned_fixture_1','chatId':-1001234,'supergroupId':1234,'messageId':12,
   'size':1000,'fileUniqueId':'fixture_identity','mimeType':'video/mp4',
   'title':'Original test clip','sourceFingerprint':List.filled(64,'a').join(),
