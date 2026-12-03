@@ -1,0 +1,70 @@
+name: Prepare Telegram Android native library
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/telegram-native-library.yml'
+permissions:
+  contents: read
+concurrency:
+  group: telegram-native-library
+  cancel-in-progress: false
+jobs:
+  tdlib:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+    env:
+      TD_COMMIT: d18edaa2992e9caf2968d44b5fb8bec52ebd1e66
+      NDK_VERSION: 28.2.13676358
+      OPENSSL_VERSION: openssl-3.5.10
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - name: Install upstream build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y default-jdk g++ git gperf make perl php-cli unzip wget cmake ninja-build
+      - name: Fetch pinned official TDLib source
+        run: |
+          set -euo pipefail
+          git init td
+          git -C td remote add origin https://github.com/tdlib/td.git
+          git -C td fetch --depth=1 origin "$TD_COMMIT"
+          git -C td checkout --detach FETCH_HEAD
+          test "$(git -C td rev-parse HEAD)" = "$TD_COMMIT"
+      - name: Build official Android JSON interface
+        working-directory: td/example/android
+        run: |
+          set -e
+          ./fetch-sdk.sh SDK "$NDK_VERSION"
+          ./build-openssl.sh SDK "$NDK_VERSION" openssl "$OPENSSL_VERSION"
+          ./build-tdlib.sh SDK "$NDK_VERSION" openssl c++_static JSON 26 "${{ matrix.abi }}"
+      - name: Verify native library and record provenance
+        working-directory: td/example/android
+        run: |
+          set -euo pipefail
+          abi="${{ matrix.abi }}"
+          mkdir -p "$GITHUB_WORKSPACE/output/$abi"
+          so="tdlib/libs/$abi/libtdjson.so"
+          test -s "$so"
+          nm -D --defined-only "$so" > symbols.txt
+          for symbol in td_create_client_id td_send td_receive td_execute; do
+            grep -Eq "[[:space:]]${symbol}$" symbols.txt
+          done
+          readelf -h "$so"
+          cp "$so" "$GITHUB_WORKSPACE/output/$abi/"
+          cp ../../LICENSE_1_0.txt "$GITHUB_WORKSPACE/output/$abi/TDLib-LICENSE.txt"
+          cd "$GITHUB_WORKSPACE/output/$abi"
+          sha256sum libtdjson.so > SHA256SUMS
+          printf 'TDLib commit: %s\nNDK: %s\nOpenSSL: %s\nABI: %s\n' "$TD_COMMIT" "$NDK_VERSION" "$OPENSSL_VERSION" "$abi" > BUILD-INFO.txt
+      - name: Upload candidate library (not a production APK)
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-tdjson-${{ matrix.abi }}
+          path: output/${{ matrix.abi }}/
+          if-no-files-found: error
+          retention-days: 14
