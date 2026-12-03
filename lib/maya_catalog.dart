@@ -1655,10 +1655,10 @@ Widget _mayaPremiereWatch(String uid,String id,{String title='MayaJaal Premiere'
   return MayaTelegramWatchScreen(uid:uid,id:id,title:title,details:details,
     thumbnail:_MayaOwnerCatalogThumb(uid:uid,id:id,version:version,ownerPreview:false,
       width:double.infinity,height:double.infinity,fit:BoxFit.contain),
-    onPlaybackStarted:() async{
+    onPlaybackStarted:(approvedTitle) async{
       if(FirebaseAuth.instance.currentUser?.uid!=uid)return;
       await WatchHistory.recordPlayback({'id':'premiere_'+id,'url':source,
-        'title':title,'uploader':'MayaJaal Premiere','thumbnail':'','thumbnailVersion':version,
+        'title':approvedTitle,'uploader':'MayaJaal Premiere','thumbnail':'','thumbnailVersion':version,
         'time':DateTime.now().toIso8601String()});
     });
 }
