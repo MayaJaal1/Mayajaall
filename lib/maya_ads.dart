@@ -11,7 +11,7 @@ class MayaAds {
   // Enable only after verifying non-targeted delivery, audience and regional privacy requirements.
   static const contextualApproved = bool.fromEnvironment('MAYA_ADS_CONTEXTUAL_APPROVED');
   static const startEnabled = bool.fromEnvironment('MAYA_STARTIO_ENABLED');
-  static const inmobiEnabled = bool.fromEnvironment('MAYA_INMOBI_ENABLED');
+  static const inmobiEnabled = false; // Start.io only.
   static const startContextualApproved = bool.fromEnvironment('MAYA_STARTIO_CONTEXTUAL_APPROVED');
   static const _bridge = MethodChannel('mayajaal/ads');
   static const _oldConsentKey = 'maya_ads_live_consent_v2';
@@ -311,7 +311,7 @@ class _AdsSettingsState extends State<_AdsSettings> {
       const SizedBox(height: 16),
       const Text('Advertising and data privacy', style: TextStyle(fontSize: 22, color: Colors.white, fontWeight: FontWeight.w700)),
       const SizedBox(height: 12),
-      const Text('MayaJaal is supported by ads. Limited advertising is automatic where permitted. Start.io and InMobi may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. You can choose whether to allow optional ad data processing. If you decline, SDKs that require your permission will not be used. Core features remain available.', style: TextStyle(color: Colors.white70, height: 1.5)),
+      const Text('MayaJaal is supported by ads. Limited advertising is automatic where permitted. Start.io may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. You can choose whether to allow optional ad data processing. If you decline, SDKs that require your permission will not be used. Core features remain available.', style: TextStyle(color: Colors.white70, height: 1.5)),
       if (MayaAds.available && (MayaAds.startEnabled || MayaAds.inmobiEnabled)) ...[
         const SizedBox(height: 24),
         Text(MayaAds.consent == true ? 'Data choice: permission granted' : MayaAds.consent == false ? 'Data choice: permission declined' : 'Data choice: not set', style: const TextStyle(color: Colors.white70)),
@@ -468,7 +468,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
 /// Elapsed foreground watch time, not the seekable media position.
 /// Each threshold is consumed at most once in the current video screen.
 class MayaVideoAdSchedule {
-  static const seconds = <int>[10, 60, 600, 1200, 2400, 4800, 9600, 15000];
+  static const seconds = <int>[10, 60, 300, 900, 1800, 3600, 7200, 14400, 18000, 30000];
   int _elapsedMs = 0;
   int _next = 0;
   int? add(int elapsedMs) {
