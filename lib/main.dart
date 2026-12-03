@@ -6589,6 +6589,8 @@ class _HomeScreenState extends State<HomeScreen>
 
               MayaCatalogShelf(active:widget.adsActive),
 
+              MayaAdSlot(key: const ValueKey('home_after_catalog'), placement: 'Home catalog footer', active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
+
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
@@ -13391,6 +13393,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _lastAdTick = tick;
         _lastAdPosition = position;
         final active =
+            !widget.privateTelegram &&
             !_adBreakRunning &&
             !_resumeAdBusy &&
             _resumeAdPosition == null &&
@@ -15513,7 +15516,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               children: [
                 if (_cinema && _nextLookup) _episodeBar(),
                 if (_social && (_qualityUrl??widget.videoUrl).isNotEmpty) _MayaFileFactsLabel(url:Uri.parse(_qualityUrl??widget.videoUrl)),
-                const MayaAdSlot(key: ValueKey('player_banner')),
+                if (!widget.privateTelegram) const MayaAdSlot(key: ValueKey('player_banner')),
                 Text(
                   widget.title,
                   style: const TextStyle(
