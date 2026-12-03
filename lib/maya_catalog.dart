@@ -98,6 +98,14 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
           ),
         ),
       ),
+      ListTile(
+        leading: Icon(Icons.video_library_outlined, color: _cinemaAccent(context)),
+        title: const Text('Telegram Cinema'),
+        subtitle: const Text('Approved channel videos'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => const _MayaTelegramCinemaCatalog())),
+      ),
       _CinemaFilters(value: _kind, onChanged: (kind) => setState(() => _kind = kind)),
       MayaCinemaLanguageFilter(value: _contentLanguage, onChanged: (value) => setState(() => _contentLanguage = value)),
       const MayaAdSlot(key: ValueKey('cinema_search_banner')),
@@ -1115,4 +1123,151 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
       ])),
     );
   }
+}
+
+
+class _MayaTelegramCinemaCatalog extends StatefulWidget {
+  const _MayaTelegramCinemaCatalog();
+  @override
+  State<_MayaTelegramCinemaCatalog> createState() => _MayaTelegramCinemaCatalogState();
+}
+
+class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> {
+  final _search = TextEditingController();
+  final _rows = <Map<String, dynamic>>[];
+  String _category = 'all', _error = '';
+  bool _loading = true;
+  int _generation = 0;
+  int? _nextPage;
+  Timer? _debounce;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _debounce?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({bool more = false}) async {
+    if (more && (_loading || _nextPage == null)) return;
+    final page = more ? _nextPage! : 1;
+    final generation = ++_generation;
+    setState(() {
+      _loading = true;
+      _error = '';
+      if (!more) {
+        _rows.clear();
+        _nextPage = null;
+      }
+    });
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      final token = await user?.getIdToken();
+      if (token == null) throw StateError('Sign in required');
+      final uri = Uri.https('www.mayajaal.online', '/api/telegram-cinema/catalog', {
+        'category': _category, 'q': _search.text.trim(), 'page': '$page',
+      });
+      final response = await http.get(uri, headers: {
+        'Authorization': 'Bearer $token', 'Accept': 'application/json',
+      }).timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200 || response.bodyBytes.length > 512 * 1024) {
+        throw StateError('Catalog unavailable');
+      }
+      final data = jsonDecode(response.body);
+      if (data is! Map || data['success'] != true || data['items'] is! List) {
+        throw StateError('Catalog unavailable');
+      }
+      if (!mounted || generation != _generation) return;
+      if (FirebaseAuth.instance.currentUser?.uid != user?.uid) {
+        throw StateError('Account changed');
+      }
+      final rows = (data['items'] as List).whereType<Map>().where((row) =>
+        row['id'] is String && row['title'] is String)
+        .map((row) => Map<String, dynamic>.from(row)).toList();
+      setState(() {
+        final ids = _rows.map((row) => row['id']).toSet();
+        _rows.addAll(rows.where((row) => ids.add(row['id'])));
+        final next = data['nextPage'];
+        _nextPage = next is int && next > page ? next : null;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _error = 'Telegram catalog unavailable. Check login and refresh.';
+        _loading = false;
+      });
+    }
+  }
+
+  String _duration(dynamic seconds) {
+    final n = seconds is num ? seconds.toInt().clamp(0, 86400).toInt() : 0;
+    return (n ~/ 3600).toString() + 'h ' + ((n % 3600) ~/ 60).toString() + 'm';
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppThemes.kBg,
+    appBar: AppBar(title: const Text('Telegram Cinema'), actions: [
+      IconButton(tooltip: 'Refresh catalog', icon: const Icon(Icons.refresh),
+        onPressed: () => unawaited(_load())),
+    ]),
+    body: Column(children: [
+      Padding(
+        padding: const EdgeInsets.all(12),
+        child: TextField(controller: _search, maxLength: 200,
+          decoration: const InputDecoration(hintText: 'Search approved videos',
+            prefixIcon: Icon(Icons.search), counterText: ''),
+          onChanged: (_) {
+            _debounce?.cancel();
+            _debounce = Timer(const Duration(milliseconds: 350), () {
+              if (mounted) unawaited(_load());
+            });
+          }),
+      ),
+      SingleChildScrollView(scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(children: [
+          for (final item in const [('all','All'),('movies','Movies'),
+            ('series','Web Series'),('anime','Anime'),('video','Videos')])
+            Padding(padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(label: Text(item.$2), selected: _category == item.$1,
+                onSelected: (_) {
+                  setState(() => _category = item.$1);
+                  unawaited(_load());
+                })),
+        ]),
+      ),
+      if (_loading) const LinearProgressIndicator(),
+      if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error)),
+      Expanded(child: RefreshIndicator(
+        onRefresh: () => _load(),
+        child: ListView(physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(12), children: [
+          if (_rows.isEmpty && !_loading && _error.isEmpty)
+            const Padding(padding: EdgeInsets.all(24),
+              child: Text('No approved videos have been published yet.')),
+          for (final row in _rows)
+            Card(child: ListTile(
+              leading: const Icon(Icons.movie_outlined),
+              title: Text(row['title'] as String),
+              subtitle: Text(row['category'].toString() + ' · ' + _duration(row['duration'])),
+              trailing: const Icon(Icons.info_outline),
+              onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Telegram native playback is not available yet.'))),
+            )),
+          if (_nextPage != null)
+            TextButton(onPressed: _loading ? null : () => unawaited(_load(more: true)),
+              child: const Text('Load more')),
+        ]),
+      )),
+    ]),
+  );
 }
