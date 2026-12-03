@@ -1366,6 +1366,10 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   }
 
   void _openTelegramNative(Map<String, dynamic> row) {
+    if(row['draft']!=true && row['playbackAvailable']==true) {
+      mayaSpotlightDetails(context,row);
+      return;
+    }
     final url = _telegramPost(row);
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || uid != _catalogUid) return;
@@ -1572,6 +1576,10 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
     }catch(_){}finally{if(generation==_generation)_busy=false;}
   }
   void _open([Map<String,dynamic>? row]){
+    if(row!=null && row['draft']!=true && row['playbackAvailable']==true) {
+      mayaSpotlightDetails(context,row);
+      return;
+    }
     final uid=FirebaseAuth.instance.currentUser?.uid;
     if(row!=null&&uid!=null&&uid==_uid){
       final raw=row['telegramMessageUrl'];

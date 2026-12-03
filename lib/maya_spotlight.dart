@@ -59,7 +59,43 @@ class MayaSpotlightApi {
   }
 }
 
+final _mayaPremiereOpening = <String>{};
+
 void mayaSpotlightDetails(BuildContext context, Map<String, dynamic> row) {
+  unawaited(_mayaOpenPremiere(context,row));
+}
+
+Future<void> _mayaOpenPremiere(BuildContext context, Map<String, dynamic> row) async {
+  final user = FirebaseAuth.instance.currentUser;
+  if (row['draft'] != true && row['playbackAvailable'] == true) {
+    if (user == null || row['id'] is! String) return;
+    final key = '${user.uid}:${row['id']}';
+    if (!_mayaPremiereOpening.add(key)) return;
+    try {
+      final token = await user.getIdToken();
+      if(token == null) throw StateError('Sign in required');
+      final response = await http.get(Uri.https('www.mayajaal.online',
+        '/api/telegram-cinema/catalog', {'playback':row['id'] as String}),
+        headers:{'Authorization':'Bearer $token','Accept':'application/json'})
+        .timeout(const Duration(seconds:18));
+      if(!context.mounted || FirebaseAuth.instance.currentUser?.uid != user.uid)return;
+      if(response.statusCode != 200 || response.bodyBytes.length > 16384)throw StateError('Hosted video unavailable');
+      final data=jsonDecode(response.body);
+      final url=data is Map && data['success']==true && data['playbackUrl'] is String
+        ? Uri.tryParse(data['playbackUrl'] as String):null;
+      if(url==null || url.scheme!='https' || url.host!='www.mayajaal.online' ||
+        url.hasPort || url.userInfo.isNotEmpty || url.hasFragment ||
+        !RegExp(r'^/v/[a-f0-9]{8}$').hasMatch(url.path) ||
+        url.queryParametersAll.length!=1 || url.queryParametersAll['t']?.length!=1 ||
+        !RegExp(r'^\d{9,12}\.[a-f0-9]{6,64}$').hasMatch(url.queryParameters['t']??''))
+        throw StateError('Invalid playback link');
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>_mayaLinkScreen(url.toString())));
+    } catch (_) {
+      if(context.mounted && FirebaseAuth.instance.currentUser?.uid==user.uid)
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Video unavailable. Refresh the catalog or try again later.')));
+    } finally { _mayaPremiereOpening.remove(key); }
+    return;
+  }
   final uid = FirebaseAuth.instance.currentUser?.uid;
   final raw = row['telegramMessageUrl'];
   final url = raw is String ? Uri.tryParse(raw) : null;
