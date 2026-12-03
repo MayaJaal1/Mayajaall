@@ -6,6 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'maya_media_tracks.dart';
+import 'maya_ads.dart';
 import 'maya_telegram_cinema_auth.dart';
 import 'maya_telegram_session.dart';
 import 'maya_telegram_playback.dart';
@@ -29,7 +30,15 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
   MayaTelegramPlaybackDescriptor? _descriptor;
   StreamSubscription<Map<String,dynamic>>? _updates;
   StreamSubscription<User?>? _account;
-  Timer? _timer,_saveTimer;
+  Timer? _timer,_saveTimer,_adTicker;
+  final _adSchedule=MayaVideoAdSchedule();
+  final _watchClock=Stopwatch()..start();
+  int _lastWatchTick=0;
+  int? _lastWatchPosition;
+  bool _adRunning=false;
+  int _watchMs=0;
+  Future<String?>? _firstAd;
+  bool _firstAdRequested=false;
   bool _busy=false,_stopped=false,_foreground=true,_ready=false;
   Future<void>? _cleanupFuture;
   int _seconds=10;
@@ -53,6 +62,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
       setState(()=>_seconds--);
       if(_seconds==0&&_ready)unawaited(_startPlaying());
     });
+    _adTicker=Timer.periodic(const Duration(milliseconds:350),(_)=>_watchAdTick());
     unawaited(_loadApproval());
   }
 
@@ -228,6 +238,44 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
     try{await _player?.play();}catch(_){if(_valid)setState(()=>_error='Playback could not start.');}
   }
 
+  void _watchAdTick() {
+    final tick=_watchClock.elapsedMilliseconds,elapsed=tick-_lastWatchTick;
+    _lastWatchTick=tick;
+    final value=_player?.videoPlayerController?.value;
+    final position=value?.position.inMilliseconds,previous=_lastWatchPosition;
+    _lastWatchPosition=position;
+    if(!_valid||!_foreground||_adRunning||!_ready||_seconds>0||value?.isPlaying!=true||
+        value?.isBuffering==true||position==null||previous==null||
+        !(ModalRoute.of(context)?.isCurrent??false)||elapsed<=0||elapsed>1200||
+        position-previous<=0||position-previous>elapsed*3+350)return;
+    _watchMs+=elapsed;
+    if(_watchMs>=2000&&_watchMs<10000&&!_firstAdRequested&&MayaAds.canShow){
+      _firstAdRequested=true;_firstAd=MayaAds.preloadFirstVideo(context);
+    }
+    final due=_adSchedule.add(elapsed);
+    if(due!=null&&MayaAds.canShow)unawaited(_showWatchAd(due));
+  }
+
+  Future<void> _showWatchAd(int due) async {
+    if(_adRunning||!_valid)return;
+    _adRunning=true;
+    final player=_player;
+    var paused=false;
+    try{
+      await MayaAds.videoTransition(context,placement:'channel playback '+due.toString()+'s',
+        prepared:due==10?_firstAd:null,
+        mayDisplay:()=>_valid&&_foreground&&identical(player,_player)&&player?.videoPlayerController?.value.isPlaying==true,
+        beforeDisplay:() async{
+          if(player!=null&&identical(player,_player)){await player.pause();paused=true;}
+        });
+    }finally{
+      _adRunning=false;
+      if(paused&&_valid&&_foreground&&identical(player,_player)){
+        try{await player?.play();}catch(_){}
+      }
+    }
+  }
+
   Future<void> _audio() async {
     if(!_valid||_player==null)return;
     final texture=_player!.videoPlayerController?.textureId;
@@ -246,7 +294,7 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
   Future<void> _cleanup()=>_cleanupFuture??=_releaseResources();
 
   Future<void> _releaseResources() async {
-    _timer?.cancel();_saveTimer?.cancel();
+    _timer?.cancel();_saveTimer?.cancel();_adTicker?.cancel();
     try{await _savePosition();}catch(_){}
     final player=_player;_player=null;
     player?.dispose(forceDispose:true);
@@ -285,13 +333,14 @@ class _MayaTelegramWatchScreenState extends State<MayaTelegramWatchScreen> with 
       TelegramCinemaStep.password,TelegramCinemaStep.email,TelegramCinemaStep.emailCode}.contains(step);
     final showPlayer=_ready&&_seconds==0&&_player!=null;
     return Scaffold(
-      appBar:AppBar(title:const Text('MayaJaal · Telegram Cinema'),actions:[
+      appBar:AppBar(title:const Text('MayaJaal Premiere'),actions:[
         if(showPlayer)IconButton(icon:const Icon(Icons.audiotrack),tooltip:'Audio language',onPressed:_audio),
       ]),
       body:SafeArea(child:ListView(padding:const EdgeInsets.all(18),children:[
         if(showPlayer)AspectRatio(aspectRatio:16/9,child:BetterPlayer(controller:_player!))
         else if(widget.thumbnail!=null)SizedBox(height:160,child:Center(child:widget.thumbnail))
         else const SizedBox(height:120,child:Icon(Icons.movie_outlined,size:70)),
+        const MayaAdSlot(key:ValueKey('premiere_watch_banner')),
         const SizedBox(height:16),
         Text(widget.title,style:Theme.of(context).textTheme.titleLarge),
         const SizedBox(height:6),Text(widget.details),
