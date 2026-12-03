@@ -3,6 +3,12 @@ import 'package:mayajaal/maya_catalog_data.dart';
 
 void main() {
   final id='a'*36;
+  test('saved alias cards preserve the full token and reject a foreign or mismatched stored URL', () {
+    const url='https://www.mayajaal.online/v/deadbeef?t=9999999999.abcdef0123';
+    expect(MayaCatalogReferral.storedAlias({'url':url},'deadbeef'),url);
+    expect(MayaCatalogReferral.storedAlias({'url':url},'badc0ffe'),isNull);
+    expect(MayaCatalogReferral.storedAlias({'url':'https://evil.example/movie'},'deadbeef'),isNull);
+  });
   test('branded aliases accept only a first-party signed URL without extra parameters', () {
     expect(MayaCatalogReferral.isAlias(Uri.parse('https://www.mayajaal.online/v/deadbeef?t=9999999999.abcdef0123')),isTrue);
     for(final value in ['https://evil.example/v/deadbeef?t=9999999999.abcdef0123',

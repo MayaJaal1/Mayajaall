@@ -15559,7 +15559,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         onTap: () {
           SoundService.playClick();
           Haptic.medium();
-          final url = '$kBackendBaseUrl/v/$id';
+          final url = MayaCatalogReferral.storedAlias(v,id) ?? '$kBackendBaseUrl/v/$id';
           Navigator.pushReplacement(
             context,
             MaterialPageRoute(builder: (_) => _mayaPlaybackEntry(url)),
@@ -16139,10 +16139,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                                         context,
                                         MaterialPageRoute(
                                           builder:
-                                              (_) => StreamPreviewScreen(
-                                                targetUrl:
-                                                    '$kBackendBaseUrl/v/$id',
-                                              ),
+                                              (_) => _mayaLinkScreen(MayaCatalogReferral.storedAlias(vid,id) ?? '$kBackendBaseUrl/v/$id'),
                                         ),
                                       );
                                     },

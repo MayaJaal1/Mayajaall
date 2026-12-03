@@ -1,6 +1,10 @@
 /// Only first-party referral identities enter the authenticated resolver.
 class MayaCatalogReferral {
   static final _id = RegExp(r'^[a-f0-9]{36}$');
+  static String? storedAlias(Map row, String id) {
+    final uri=Uri.tryParse('${row['url']??''}');
+    return isAlias(uri)&&uri!.path=='/v/$id'?uri.toString():null;
+  }
   static bool isAlias(Uri? uri) => uri != null && uri.scheme == 'https' &&
     uri.port == 443 && uri.userInfo.isEmpty && !uri.hasFragment &&
     const {'mayajaal.online','www.mayajaal.online'}.contains(uri.host) &&
