@@ -1034,6 +1034,11 @@ Widget buildMediaThumbnail(
   void Function(String base64Thumb)? onFrameCaptured,
 }) {
   final cinemaSource=Uri.tryParse(sourceUrl);
+  final premiereId=_mayaPremiereId(cinemaSource);
+  final uid=FirebaseAuth.instance.currentUser?.uid;
+  if(premiereId!=null&&uid!=null)return _MayaOwnerCatalogThumb(
+    key:ValueKey(uid+':'+premiereId),uid:uid,id:premiereId,version:'0',ownerPreview:false,
+    width:double.infinity,height:double.infinity,fit:BoxFit.contain);
   if(loopPreview&&cinemaSource!=null&&MayaCatalogSource.isWatchUri(cinemaSource))return MayaCinemaLoopPreview(source:cinemaSource,title:title,poster:thumb??'',fit:fit);
   if (loopPreview && (videoUrl.isNotEmpty || _isSocialLink(sourceUrl))) {
     return VideoLoopThumbnail(
@@ -6546,9 +6551,9 @@ class _HomeScreenState extends State<HomeScreen>
               _MayaChannelSpotlight(active:widget.adsActive),
 
               MayaCinemaHomeShelf(active:widget.adsActive),
+              MayaAdSlot(key:const ValueKey('home_discovery_banner'),active:widget.adsActive && MediaQuery.of(context).viewInsets.bottom==0),
 
               // A separate sponsored slot below the stream URL input.
-              MayaAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
               const SizedBox(height: 10),
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -8589,9 +8594,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   ),
                   const SizedBox(height: 12),
 
-                  const MayaAdSlot(key: ValueKey('waiting_above_play')),
-                  const SizedBox(height: 8),
-                  const MayaAdSlot(key: ValueKey('waiting_below_play')),
+                  const MayaAdSlot(key: ValueKey('preview_details_banner')),
                   const SizedBox(height: 14),
 
                   Container(
@@ -12896,6 +12899,12 @@ Duration _mayaSourceDuration(dynamic seconds, [String label = '']) {
 
 Widget _mayaPlaybackEntry(String source) {
   final local = Uri.tryParse(source);
+  final premiereId=_mayaPremiereId(local);
+  if(premiereId!=null){
+    final uid=FirebaseAuth.instance.currentUser?.uid;
+    if(uid!=null&&mayaTelegramNativeEnabled)return _mayaPremiereWatch(uid,premiereId);
+    return const _MayaTelegramCinemaCatalog();
+  }
   if (_mayaCatalogShareId(local) != null) return _mayaLinkScreen(source);
   if (MayaCatalogSource.isWatchUri(local)) {
     return MayaCatalogDetailScreen(source: local!);
