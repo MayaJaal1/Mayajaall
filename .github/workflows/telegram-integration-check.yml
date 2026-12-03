@@ -1,5 +1,9 @@
 name: Test complete Telegram integration candidate
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/telegram-integration-check.yml'
   workflow_run:
     workflows: ["Prepare Telegram Android native library"]
     types: [completed]
@@ -20,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == '813f1aab8d89a66d8ac5368cbd46d1a968178a96')
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == '813f1aab8d89a66d8ac5368cbd46d1a968178a96')
     runs-on: ubuntu-latest
     steps:
     - name: Checkout exact staging source
@@ -32,7 +36,7 @@ jobs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-        LIBRARY_RUN: ${{ github.event.workflow_run.id || inputs.native_run_id }}
+        LIBRARY_RUN: ${{ github.event.workflow_run.id || inputs.native_run_id || '47165398454' }}
       run: |
         set -euo pipefail
         [[ "$LIBRARY_RUN" =~ ^[0-9]+$ ]]
@@ -50,7 +54,7 @@ jobs:
       with:
         github-token: ${{ github.token }}
         repository: ${{ github.repository }}
-        run-id: ${{ github.event.workflow_run.id || inputs.native_run_id }}
+        run-id: ${{ github.event.workflow_run.id || inputs.native_run_id || '47165398454' }}
         pattern: telegram-tdjson-*
         path: candidate-libraries
     - name: Verify native libraries and prepare Android packaging
