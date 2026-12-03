@@ -321,22 +321,27 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
                 textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60)),
             )),
           ),
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            sliver: SliverLayoutBuilder(builder: (context, constraints) {
-              final count = (constraints.crossAxisExtent / 145).floor().clamp(2, 6).toInt();
-              return SliverGrid(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: count, crossAxisSpacing: 12, mainAxisSpacing: 18,
-                  childAspectRatio: .56,
-                ),
-                delegate: SliverChildBuilderDelegate(
-                  (context, i) => _CinemaPoster(item: _items[i], repository: widget.repository),
-                  childCount: _items.length,
-                ),
-              );
-            }),
-          ),
+          for (var offset = 0; offset < _items.length; offset += 12) ...[
+            if (offset > 0) SliverToBoxAdapter(child: MayaAdSlot(
+              key: ValueKey('catalog_feed_banner_'+offset.toString()), placement: 'catalog between titles')),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverLayoutBuilder(builder: (context, constraints) {
+                final count = (constraints.crossAxisExtent / 145).floor().clamp(2, 6).toInt();
+                final base=offset;
+                return SliverGrid(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: count, crossAxisSpacing: 12, mainAxisSpacing: 18,
+                    childAspectRatio: .56,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (context, i) => _CinemaPoster(item: _items[base+i], repository: widget.repository),
+                    childCount: math.min(12,_items.length-base),
+                  ),
+                );
+              }),
+            ),
+          ],
           SliverToBoxAdapter(child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 22),
             child: Center(child: _more
