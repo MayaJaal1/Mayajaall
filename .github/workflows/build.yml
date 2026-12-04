@@ -41,6 +41,18 @@ jobs:
           exit 1
         fi
         echo "Production build; Start.io: $START_APPROVED / InMobi: $INMOBI_APPROVED" | tee -a "$GITHUB_STEP_SUMMARY"
+    - name: Verify Telegram application configuration
+      shell: bash
+      env:
+        TG_ID: ${{ vars.MAYA_TELEGRAM_API_ID || secrets.MAYA_TELEGRAM_API_ID || vars.TELEGRAM_API_ID || secrets.TELEGRAM_API_ID }}
+        TG_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH || secrets.TELEGRAM_API_HASH }}
+      run: |
+        set -euo pipefail
+        if [[ ! "$TG_ID" =~ ^[1-9][0-9]{0,9}$ || ! "$TG_HASH" =~ ^[a-fA-F0-9]{32}$ ]]; then
+          echo "::error::Telegram native login requires valid application credentials. Configure MAYA_TELEGRAM_API_ID and MAYA_TELEGRAM_API_HASH (legacy TELEGRAM_API_ID and TELEGRAM_API_HASH also supported)."
+          exit 1
+        fi
+        echo "Telegram application configuration verified (values not printed)." >> "$GITHUB_STEP_SUMMARY"
     - name: Verify required files
       shell: bash
       run: |
@@ -585,8 +597,8 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
-        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID }}
-        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH }}
+        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID || secrets.MAYA_TELEGRAM_API_ID || vars.TELEGRAM_API_ID || secrets.TELEGRAM_API_ID }}
+        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH || secrets.TELEGRAM_API_HASH }}
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
@@ -635,8 +647,8 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
-        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID }}
-        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH }}
+        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID || secrets.MAYA_TELEGRAM_API_ID || vars.TELEGRAM_API_ID || secrets.TELEGRAM_API_ID }}
+        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH || secrets.TELEGRAM_API_HASH }}
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}

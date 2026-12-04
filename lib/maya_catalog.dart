@@ -1238,8 +1238,10 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         if (!mounted || generation != _generation) return;
         setState(() {
           _loading = false;
-          _rows.clear();
-          _nextPage = null;
+          if ((!quiet && !more) || response.statusCode == 401 || response.statusCode == 403) {
+            _rows.clear();
+            _nextPage = null;
+          }
           _error = switch (response.statusCode) {
             401 => 'Catalog login not accepted. Sign in with your MayaJaal Google account.',
             403 => 'Private preview is not permitted for this account. Check the configured owner UID.',
@@ -1277,9 +1279,11 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     } catch (_) {
       if (!mounted || generation != _generation) return;
       setState(() {
-        _rows.clear();
-        _nextPage = null;
-        _error = 'Telegram catalog unavailable. Check login and refresh.';
+        if ((!quiet && !more) || FirebaseAuth.instance.currentUser?.uid != _catalogUid) {
+          _rows.clear();
+          _nextPage = null;
+        }
+        _error = 'Catalog connection failed. Check your internet connection and retry.';
         _loading = false;
       });
     }
@@ -1426,7 +1430,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         ]),
       ),
       if (_loading) const LinearProgressIndicator(),
-
+      if (_catalogStatus.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Text(_catalogStatus, style: const TextStyle(fontSize: 12, color: Colors.white60))),
       if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error)),
       Expanded(child: RefreshIndicator(
         onRefresh: () => _load(),
@@ -1434,7 +1439,17 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
           padding: const EdgeInsets.all(12), children: [
           if (_rows.isEmpty && !_loading && _error.isEmpty)
             Padding(padding: const EdgeInsets.all(24),
-              child: const Text('No verified playable titles on this page. Refresh or load more.')),
+              child: Column(children: [
+                const Text('No verified playable titles on this page.'),
+                const SizedBox(height: 8),
+                const Text('Your own Telegram channels are available separately after you connect your Telegram account.'),
+                TextButton.icon(icon: const Icon(Icons.login), label: const Text('Connect Telegram'),
+                  onPressed: () {
+                    final uid = FirebaseAuth.instance.currentUser?.uid;
+                    if (uid == null || uid != _catalogUid) return;
+                    Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => MayaTelegramNativeScreen(uid: uid)));
+                  }),
+              ])),
           ..._catalogCards(context),
           if (_nextPage != null)
             TextButton(onPressed: _loading ? null : () => unawaited(_load(more: true)),

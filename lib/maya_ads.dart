@@ -322,6 +322,24 @@ class _AdsSettingsState extends State<_AdsSettings> {
       if (busy) const LinearProgressIndicator(),
       if (message.isNotEmpty) Text(message, style: const TextStyle(color: Colors.white70)),
       const SizedBox(height: 24),
+      const Text('Start.io delivery diagnostics (local)', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
+      SelectableText(MayaAds.eligibilityStatus),
+      SelectableText('Build: ads ${MayaAds.enabled ? 'enabled' : 'disabled'} · Start.io ${MayaAds.startEnabled ? 'enabled' : 'disabled'}'),
+      ValueListenableBuilder<String>(valueListenable: MayaAds.deliveryStatus,
+        builder: (_, status, __) => SelectableText(status)),
+      ValueListenableBuilder<Map<String, String>>(valueListenable: MayaAds.slotStatuses,
+        builder: (_, slots, __) => SelectableText(slots.isEmpty ? 'No visible ad slot requested yet.' :
+          slots.entries.map((e) => '${e.key}: ${e.value}').join('\n'),
+          style: const TextStyle(color: Colors.white54, fontSize: 12))),
+      OutlinedButton(onPressed: busy || !MayaAds.permitted || MayaAds.breakActive ? null : () async {
+        setState(() { busy = true; message = ''; });
+        try {
+          final ready = await MayaAds.retryAds();
+          if (mounted) setState(() => message = ready ? 'SDK ready. Return to a screen with an ad slot.' :
+            'Ad retry unavailable or unsuccessful. Check status above; retry after 60 seconds.');
+        } finally { if (mounted) setState(() => busy = false); }
+      }, child: const Text('Retry Start.io connection')),
+      const SizedBox(height: 20),
       const Text('Playback ad diagnostics (local)', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
       ValueListenableBuilder<List<String>>(
         valueListenable: MayaAds.videoHistory,

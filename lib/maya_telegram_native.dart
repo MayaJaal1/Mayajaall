@@ -91,7 +91,10 @@ class _TdSession {
     out.send(jsonEncode({'@type': type, ...fields, '@extra': key}));
     try {
       final result = await pending.future.timeout(timeout);
-      if (result['@type'] == 'error') throw StateError('Telegram request failed');
+      if (result['@type'] == 'error') {
+        final code=result['code'];
+        throw StateError(code is int ? 'Telegram request failed (code $code)' : 'Telegram request failed');
+      }
       return result;
     } finally {
       _pending.remove(key);
@@ -232,6 +235,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   int? _chatId;
   String _chatTitle='',_videoTitle='';
   bool _browseBusy=false;
+  bool _hasOlderMessages=false;
   bool _downloading=false;
   final _imageCache=<int,Future<String?>>{};
   static const _officialBots=['MayaJaalBulkConverterbot','Mayajaalfilebot'];
@@ -442,7 +446,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _input.clear();
     setState(()=>_busy=true);
     try{await _td.request(type,fields);}
-    catch(_){if(_valid)setState(()=>_status='Telegram did not accept the input. Try again.');}
+    catch(e){if(_valid)setState(()=>_status='Telegram did not accept the input. '+(e is StateError?e.message.toString():'Check your connection.')+' Try again.');}
     finally{if(_valid)setState(()=>_busy=false);}
   }
 
@@ -473,15 +477,22 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }catch(_){if(_valid)setState(()=>_status='Unable to load chats. Use refresh to retry.');}
     finally{if(_valid)setState(()=>_browseBusy=false);}
   }
-  Future<void> _loadMessages(Map<String,dynamic> chat) async {
+  Future<void> _loadMessages(Map<String,dynamic> chat, {bool older=false}) async {
     if(!_valid||_browseBusy||chat['id'] is! int)return;
     final id=chat['id'] as int;
-    setState((){_browseBusy=true;_chatId=id;_chatTitle=chat['title']?.toString()??'Chat';_messages=[];_status='';});
+    if(older&&(_chatId!=id||_messages.isEmpty||!_hasOlderMessages))return;
+    final cursor=older?_messages.last['id']:0;
+    if(cursor is! int)return;
+    setState((){_browseBusy=true;_chatId=id;_chatTitle=chat['title']?.toString()??'Chat';
+      if(!older){_messages=[];_hasOlderMessages=false;}_status='';});
     try{
-      final data=await _td.request('getChatHistory',{'chat_id':id,'from_message_id':0,'offset':0,'limit':50,'only_local':false});
+      final data=await _td.request('getChatHistory',{'chat_id':id,'from_message_id':cursor,'offset':0,'limit':50,'only_local':false});
       if(!_valid||_chatId!=id)return;
       final messages=data['messages'];
-      if(messages is List)setState(()=>_messages=messages.whereType<Map<String,dynamic>>().toList());
+      if(messages is! List)throw StateError('Invalid chat history');
+      final seen=_messages.map((m)=>m['id']).toSet();
+      final next=messages.whereType<Map<String,dynamic>>().where((m)=>m['id'] is int&&seen.add(m['id'])).toList();
+      setState((){_messages.addAll(next);_hasOlderMessages=next.isNotEmpty;});
     }catch(_){if(_valid)setState(()=>_status='Messages unavailable. Check your Telegram access.');}
     finally{if(_valid)setState(()=>_browseBusy=false);}
   }
@@ -520,7 +531,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           subtitle:Text(chat['maya_official_bot']!=null?'MayaJaal official bot':chat['unread_count'] is int&&(chat['unread_count'] as int)>0?chat['unread_count'].toString()+' unread':'Telegram',style:const TextStyle(color:Colors.white54,fontSize:12)),
           trailing:const Icon(Icons.chevron_right),
           onTap:_browseBusy?null:()=>unawaited(_loadMessages(chat))));
-      }):ListView.builder(itemCount:_messages.length,itemBuilder:(context,index){
+      }):ListView.builder(itemCount:_messages.length+(_hasOlderMessages?1:0),itemBuilder:(context,index){
+        if(index==_messages.length)return TextButton(
+          onPressed:_browseBusy?null:()=>unawaited(_loadMessages({'id':_chatId,'title':_chatTitle},older:true)),
+          child:const Text('Load older messages and videos'));
         final message=_messages[index];final video=_isVideo(message);
         final text=_messageText(message);
         return Card(margin:const EdgeInsets.symmetric(horizontal:12,vertical:5),child:ListTile(
