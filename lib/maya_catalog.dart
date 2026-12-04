@@ -1405,16 +1405,17 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
     appBar: AppBar(title: const MayaBrandTitle(section: 'Premiere'), actions: [
-      IconButton(
-        tooltip: 'Connect Telegram',
-        icon: const Icon(Icons.login_rounded),
-        onPressed: () {
-          final uid = FirebaseAuth.instance.currentUser?.uid;
-          if (uid == null || uid != _catalogUid) return;
-          Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
-            MayaTelegramNativeScreen(uid: uid)));
+      if (_ownerAvailable) PopupMenuButton<bool>(
+        tooltip:'Catalog administration',
+        onSelected:(preview){
+          if(_loading||preview==_ownerPreview)return;
+          setState(()=>_ownerPreview=preview);
+          unawaited(_load());
         },
-      ),
+        itemBuilder:(_)=>const [
+          PopupMenuItem(value:false,child:Text('Public Premiere')),
+          PopupMenuItem(value:true,child:Text('Private catalog preview')),
+        ]),
       IconButton(tooltip: 'Refresh catalog', icon: const Icon(Icons.refresh),
         onPressed: () => unawaited(_load())),
     ]),
@@ -1444,22 +1445,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
                 })),
         ]),
       ),
-      Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:OutlinedButton.icon(
-        icon:const Icon(Icons.video_library_outlined),label:const Text('My Telegram channel videos'),
-        onPressed:(){
-          final uid=FirebaseAuth.instance.currentUser?.uid;
-          if(uid==null||uid!=_catalogUid)return;
-          Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(uid:uid,videosOnly:true)));
-        })),
-      if (_ownerAvailable) Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:TextButton.icon(
-        icon:Icon(_ownerPreview?Icons.public:Icons.lock_outline),
-        label:Text(_ownerPreview?'View public Premiere':'Owner preview (private)'),
-        onPressed:_loading?null:(){
-          setState(()=>_ownerPreview=!_ownerPreview);
-          unawaited(_load());
-        })),
       if (_loading) const LinearProgressIndicator(),
-      if (_catalogStatus.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      if (_ownerPreview && _catalogStatus.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         child: Text(_catalogStatus, style: const TextStyle(fontSize: 12, color: Colors.white60))),
       if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error)),
       Expanded(child: RefreshIndicator(
@@ -1469,15 +1456,12 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
           if (_rows.isEmpty && !_loading && _error.isEmpty)
             Padding(padding: const EdgeInsets.all(24),
               child: Column(children: [
-                const Text('No verified playable titles on this page.'),
-                const SizedBox(height: 8),
-                const Text('Your own Telegram channels are available separately after you connect your Telegram account.'),
-                TextButton.icon(icon: const Icon(Icons.login), label: const Text('Connect Telegram'),
-                  onPressed: () {
-                    final uid = FirebaseAuth.instance.currentUser?.uid;
-                    if (uid == null || uid != _catalogUid) return;
-                    Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => MayaTelegramNativeScreen(uid: uid)));
-                  }),
+                const Icon(Icons.movie_outlined,size:40,color:Colors.white54),
+                const SizedBox(height:12),
+                Text(_ownerPreview?'No imported videos found.':_search.text.trim().isNotEmpty||_category!='all'?'No matching titles.':'No published videos available yet.',textAlign:TextAlign.center),
+                if(_ownerAvailable&&!_ownerPreview&&_search.text.trim().isEmpty&&_category=='all')
+                  const Padding(padding:EdgeInsets.only(top:8),child:Text('Check channel import and publication on the server.',textAlign:TextAlign.center,style:TextStyle(color:Colors.white60))),
+                TextButton.icon(icon:const Icon(Icons.refresh),label:const Text('Refresh'),onPressed:()=>unawaited(_load())),
               ])),
           ..._catalogCards(context),
           if (_nextPage != null)
