@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
 import 'package:path_provider/path_provider.dart';
-import 'main.dart' show MayaBrandTitle, NativeVideoPlayerScreen, AppThemes;
+import 'main.dart' show MayaBrandTitle, NativeVideoPlayerScreen, AppThemes, MayaDownloads;
 import 'package:firebase_auth/firebase_auth.dart';
 
 void _tdWorker(SendPort parent) async {
@@ -225,6 +225,114 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   int? _chatId;
   String _chatTitle='',_videoTitle='';
   bool _browseBusy=false;
+  bool _downloading=false;
+  final _imageCache=<int,Future<String?>>{};
+  static const _officialBots=['MayaJaalBulkConverterbot','Mayajaalfilebot'];
+
+  Future<String?> _loadImage(Map file) async {
+    if(!_valid||file['id'] is! int)return null;
+    final size=file['size'];
+    if(size is num&&size>2*1024*1024)return null;
+    try{
+      final result=await _td.request('downloadFile',{'file_id':file['id'],'priority':8,'offset':0,'limit':0,'synchronous':true},const Duration(seconds:20));
+      if(!_valid)return null;
+      final local=result['local'];
+      if(local is! Map||local['is_downloading_completed']!=true||local['path'] is! String)return null;
+      final path=local['path'] as String;
+      final image=File(path);
+      if(path.isEmpty||!await image.exists()||await image.length()>2*1024*1024)return null;
+      return path;
+    }catch(_){return null;}
+  }
+  Widget _image(Map? file,Widget fallback,{double width=56,double height=56}){
+    if(file==null||file['id'] is! int)return fallback;
+    final id=file['id'] as int;
+    if(_imageCache.length>=160&&!_imageCache.containsKey(id))_imageCache.remove(_imageCache.keys.first);
+    return FutureBuilder<String?>(future:_imageCache.putIfAbsent(id,()=>_loadImage(file)),builder:(context,snapshot){
+      final path=snapshot.data;
+      if(path==null||!_valid)return fallback;
+      return ClipRRect(borderRadius:BorderRadius.circular(10),child:Image.file(File(path),width:width,height:height,fit:BoxFit.contain,errorBuilder:(_,__,___)=>fallback));
+    });
+  }
+  Map? _messageImage(Map<String,dynamic> message){
+    final content=message['content'];
+    if(content is! Map)return null;
+    if(content['@type']=='messagePhoto'){
+      final photo=content['photo'];
+      final sizes=photo is Map?photo['sizes']:null;
+      if(sizes is List){
+        for(final size in sizes){
+          if(size is Map&&size['photo'] is Map)return size['photo'] as Map;
+        }
+      }
+    }
+    final media=content['@type']=='messageVideo'?content['video']:content['document'];
+    final thumb=media is Map?media['thumbnail']:null;
+    return thumb is Map&&thumb['file'] is Map?thumb['file'] as Map:null;
+  }
+  Map? _videoMedia(Map<String,dynamic> message){
+    final content=message['content'];
+    if(content is! Map)return null;
+    final media=content['@type']=='messageVideo'?content['video']:
+        content['@type']=='messageDocument'?content['document']:null;
+    if(media is! Map)return null;
+    final mime=media['mime_type']?.toString().toLowerCase()??'';
+    final name=media['file_name']?.toString().toLowerCase()??'';
+    if(!mime.startsWith('video/')&&!(mime=='application/octet-stream'&&RegExp(r'\.(mp4|mkv|webm|mov)$').hasMatch(name)))return null;
+    return media;
+  }
+  Map? _videoFile(Map<String,dynamic> message){
+    final media=_videoMedia(message);
+    final file=media?['video']??media?['document'];
+    return file is Map?file:null;
+  }
+  String _videoSize(Map<String,dynamic> message){
+    final size=_videoFile(message)?['size'];
+    if(size is! num||size<=0)return 'Size unavailable';
+    return (size/1048576).toStringAsFixed(1)+' MiB';
+  }
+  Future<void> _downloadVideo(Map<String,dynamic> message) async {
+    if(!_valid||_opening||_downloading||message['can_be_saved']!=true)return;
+    final media=_videoMedia(message),file=_videoFile(message);
+    if(media==null||file==null||file['id'] is! int)return;
+    final name=media['file_name']?.toString()??'Telegram video';
+    final allow=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Save video for offline viewing?'),
+      content:Text('Only save content you have permission to download. '+_videoSize(message)),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Download'))]));
+    if(allow!=true||!_valid||_downloading||_opening)return;
+    setState((){_downloading=true;_status='Downloading to MayaJaal…';});
+    File? partial;
+    try{
+      final result=await _td.request('downloadFile',{'file_id':file['id'],'priority':16,'offset':0,'limit':0,'synchronous':true},const Duration(minutes:20));
+      if(!_valid)return;
+      final local=result['local'];
+      if(local is! Map||local['is_downloading_completed']!=true||local['path'] is! String)throw StateError('Incomplete file');
+      final source=File(local['path'] as String);
+      final length=await source.length();
+      if(length<=0||(result['size'] is int&&(result['size'] as int)>0&&length!=result['size']))throw StateError('Incomplete file');
+      final mime=media['mime_type']?.toString()??'';
+      final ext=RegExp(r'\.(mp4|mkv|webm|mov)$',caseSensitive:false).firstMatch(name)?.group(0)?.toLowerCase()??
+          (mime=='video/x-matroska'?'.mkv':mime=='video/webm'?'.webm':mime=='video/quicktime'?'.mov':mime=='video/mp4'?'.mp4':null);
+      if(ext==null)throw StateError('Unsupported format');
+      final clean=name.replaceAll(RegExp(r'[^\p{L}\p{N} ._()-]',unicode:true),'_').trim();
+      final title=String.fromCharCodes(clean.runes.take(100));
+      final base=title.isEmpty?'Telegram video':title;
+      final filename=base.toLowerCase().endsWith(ext)?base:base+ext;
+      final dir=await MayaDownloads.directory(widget.uid);
+      final target=dir.path+'/'+DateTime.now().microsecondsSinceEpoch.toString()+'_'+filename;
+      partial=File(target+'.part');
+      await source.copy(partial.path);
+      if(!_valid||await partial.length()!=length)throw StateError('Download interrupted');
+      await partial.rename(target);
+      partial=null;
+      if(_valid)setState(()=>_status='Saved in MayaJaal Downloads.');
+    }catch(_){if(_valid)setState(()=>_status='Download did not complete. Check storage and retry.');}
+    finally{
+      try{if(partial!=null&&await partial.exists())await partial.delete();}catch(_){}
+      if(_valid)setState(()=>_downloading=false);
+    }
+  }
   bool get _browse=>widget.messageUrl.isEmpty;
   bool _busy=false,_ownsSession=false,_opening=false,_stopped=false,_waitingSession=false;
   int _seconds=10;
@@ -345,7 +453,16 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           try{chats.add(await _td.request('getChat',{'chat_id':id}));}catch(_){}
         }
       }
-      if(_valid)setState(()=>_chats=chats);
+      final official=<Map<String,dynamic>>[];
+      for(final username in _officialBots){
+        if(!_valid)return;
+        try{
+          final chat=await _td.request('searchPublicChat',{'username':username});
+          if(chat['id'] is int)official.add({...chat,'maya_official_bot':username});
+        }catch(_){}
+      }
+      final idsSeen=official.map((chat)=>chat['id']).toSet();
+      if(_valid)setState(()=>_chats=[...official,...chats.where((chat)=>!idsSeen.contains(chat['id']))]);
     }catch(_){if(_valid)setState(()=>_status='Unable to load chats. Use refresh to retry.');}
     finally{if(_valid)setState(()=>_browseBusy=false);}
   }
@@ -368,11 +485,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     return text is Map ? (text['text']?.toString()??'') : '';
   }
   bool _isVideo(Map<String,dynamic> message){
-    final content=message['content'];
-    if(content is! Map)return false;
-    return content['@type']=='messageVideo' ||
-        (content['@type']=='messageDocument' && content['document'] is Map &&
-          (content['document']['mime_type']?.toString()??'').startsWith('video/'));
+    return _videoMedia(message)!=null;
   }
   Future<void> _closeVideo() async {
     _clock?.cancel();
@@ -393,25 +506,29 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       Expanded(child:_chatId==null?ListView.builder(itemCount:chats.length,itemBuilder:(context,index){
         final chat=chats[index];
         return Card(margin:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:ListTile(
-          leading:CircleAvatar(radius:24,backgroundColor:AppThemes.kGreen.withValues(alpha:.13),child:Text((chat['title']?.toString()??'Chat').trim().isEmpty?'?':(chat['title']?.toString()??'Chat').trim().characters.first.toUpperCase(),style:const TextStyle(color:AppThemes.kGreen,fontWeight:FontWeight.w700))),
+          leading:_image(chat['photo'] is Map&&chat['photo']['small'] is Map?chat['photo']['small'] as Map:null,
+            CircleAvatar(radius:24,backgroundColor:AppThemes.kGreen.withValues(alpha:.13),child:Text((chat['title']?.toString()??'Chat').trim().isEmpty?'?':(chat['title']?.toString()??'Chat').trim().characters.first.toUpperCase(),style:const TextStyle(color:AppThemes.kGreen,fontWeight:FontWeight.w700)))),
+
           title:Text(chat['title']?.toString()??'Chat',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w600,fontSize:16)),
-          subtitle:Text(chat['unread_count'] is int&&(chat['unread_count'] as int)>0?chat['unread_count'].toString()+' unread':'Telegram',style:const TextStyle(color:Colors.white54,fontSize:12)),
+          subtitle:Text(chat['maya_official_bot']!=null?'MayaJaal official bot':chat['unread_count'] is int&&(chat['unread_count'] as int)>0?chat['unread_count'].toString()+' unread':'Telegram',style:const TextStyle(color:Colors.white54,fontSize:12)),
           trailing:const Icon(Icons.chevron_right),
           onTap:_browseBusy?null:()=>unawaited(_loadMessages(chat))));
       }):ListView.builder(itemCount:_messages.length,itemBuilder:(context,index){
         final message=_messages[index];final video=_isVideo(message);
         final text=_messageText(message);
         return Card(margin:const EdgeInsets.symmetric(horizontal:12,vertical:5),child:ListTile(
-          leading:Icon(video?Icons.play_circle_outline:Icons.chat_bubble_outline),
-          title:Text(text.isEmpty?(video?'Video':'Telegram message'):text),
-          subtitle:video?const Text('Play in MayaJaal'):null,
-          onTap:video&&message['can_be_saved']==true?()=>unawaited(_openVideo(message)):null));
+          leading:_image(_messageImage(message),Icon(video?Icons.play_circle_outline:Icons.chat_bubble_outline)),
+          title:Text(text.isEmpty?(video?(_videoMedia(message)?['file_name']?.toString()??'Video'):'Telegram message'):text),
+          subtitle:video?Text(_videoSize(message)+' · '+(message['can_be_saved']==true?'Play in MayaJaal':'Telegram protected media')):null,
+          trailing:video&&message['can_be_saved']==true?IconButton(tooltip:'Download video',icon:const Icon(Icons.download_outlined),onPressed:_downloading||_opening?null:()=>unawaited(_downloadVideo(message))):null,
+          onTap:video&&message['can_be_saved']==true&&!_downloading?()=>unawaited(_openVideo(message)):null));
       })),
     ]);
   }
   Future<void> _openVideo([Map<String,dynamic>? selected]) async {
-    if(_opening||!_valid)return;
+    if(_opening||_downloading||!_valid)return;
     _opening=true;
+    _seconds=10;
     try{
       setState(()=>_status='Checking your channel access…');
       final info=selected==null?await _td.request('getMessageLinkInfo',{'url':widget.messageUrl}):null;
@@ -423,13 +540,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       _videoTitle=message is Map<String,dynamic>?_messageText(message):'';
       final content=message['content'];
       if(content is! Map)throw StateError('Not a video');
-      final media=content['@type']=='messageVideo'?content['video']:
-          content['@type']=='messageDocument'?content['document']:null;
-      if(media is! Map||media['mime_type'] is! String||
-          !(media['mime_type'] as String).startsWith('video/'))throw StateError('Unsupported media');
-      final file=media[content['@type']=='messageVideo'?'video':'document'];
+      final typed=Map<String,dynamic>.from(message);
+      final media=_videoMedia(typed);
+      if(media==null)throw StateError('Unsupported media');
+      final file=_videoFile(typed);
       if(file is! Map||file['id'] is! int||file['size'] is! int||(file['size'] as int)<=0)throw StateError('No media file');
-      final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,media['mime_type'] as String);
+      final declaredMime=media['mime_type']?.toString()??'';
+      final name=media['file_name']?.toString().toLowerCase()??'';
+      final mime=declaredMime.startsWith('video/')?declaredMime:name.endsWith('.mkv')?'video/x-matroska':name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':'video/mp4';
+      final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
       _range=range;
       final url=await range.start();
       if(!_valid)return;
@@ -453,6 +572,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(!_browse&&mounted)Navigator.of(context).pop();
     }catch(_){
       _clock?.cancel();
+      await _closeVideo();
       if(_valid)setState(()=>_status='Video unavailable. Check Telegram channel membership, content permissions and device codec support.');
     }
   }
