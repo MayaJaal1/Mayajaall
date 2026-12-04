@@ -7931,8 +7931,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool _isTeraBox = false;
   bool _isCinema = false;
   MayaCinemaSession? _previewCinema;
-  bool _previewAdRequested = false;
-  Future<String?>? _previewAd;
+  bool _previewHandedOff = false;
   bool _previewForeground = true;
   final MayaPreviewClock _previewClock = MayaPreviewClock();
 
@@ -8003,7 +8002,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         uri: Uri.parse(widget.targetUrl), title: _videoTitle))['id'].toString();
       _uploaderName = 'Cinema';
       _startCountdown();
-      _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'');
+      _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'',exclusive:true);
       unawaited(_loadCinemaPreview());
     } else if (_isTeraBox) {
       _rawId = 'terabox_stream_${DateTime.now().millisecondsSinceEpoch}';
@@ -8136,10 +8135,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         _countdown = _previewClock.remaining;
         if (_previewClock.ready) { timer.cancel(); _isReadyToPlay = true; }
       });
-      if (!_previewAdRequested && _countdown <= 8) {
-        _previewAdRequested = true;
-        _previewAd = MayaAds.preloadFirstVideo(context);
-      }
       // The timer unlocks Play; only a user tap starts playback.
     });
   }
@@ -8148,7 +8143,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
-    if (!_loadingPlayback) _previewCinema?.dispose();
+    if (!_previewHandedOff) _previewCinema?.dispose();
     super.dispose();
   }
 
@@ -8311,10 +8306,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     if (_isCinema) {
       setState(() => _loadingPlayback = true);
       try {
-        if (_previewAd != null) {
-          await MayaAds.videoTransition(context, placement: 'cinema preview complete',
-            prepared: _previewAd!.timeout(const Duration(milliseconds: 500), onTimeout: () => null));
-        }
         if (!mounted) return;
         // Metadata is optional. Transfer the session independently of the
         // displayed quality/runtime and leave stream validation to the player.
@@ -8323,8 +8314,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         final session = existing != null && existing.isReusableFor(
           Uri.parse(widget.targetUrl), widget.preferredAudio ?? '')
             ? existing
-            : MayaCinemaSession.prepare(Uri.parse(widget.targetUrl), audioLanguage: widget.preferredAudio ?? '');
+            : MayaCinemaSession.prepare(Uri.parse(widget.targetUrl), audioLanguage: widget.preferredAudio ?? '',exclusive:true);
+        if (!identical(existing,session)) existing?.dispose();
         _previewCinema = session;
+        _previewHandedOff = true;
         await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
           videoUrl: '', title: _videoTitle, uploader: 'Cinema',
           sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,preferredAudio:widget.preferredAudio,
@@ -8422,10 +8415,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       backgroundColor: AppThemes.kBg,
       body: Stack(
         children: [
-          const MatrixRain(opacity: 0.25),
           SafeArea(
             child: SingleChildScrollView(
-              padding: EdgeInsets.symmetric(horizontal: ((MediaQuery.of(context).size.width - 320) / 2).clamp(0.0, 14.0).toDouble(), vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: Column(
                 children: [
                   SizedBox(
@@ -8566,7 +8558,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                           fit: StackFit.expand,
                           alignment: Alignment.center,
                           children: [
-                            _isCinema?MayaCinemaLoopPreview(source:Uri.parse(widget.targetUrl),title:_videoTitle,poster:_thumbnailUrl,audioLanguage:widget.preferredAudio??'',autoStart:true):buildMediaThumbnail(
+                            _isCinema?_MayaPoster(thumb:_thumbnailUrl,title:_videoTitle,isSmall:false,sourceUrl:widget.targetUrl,fit:BoxFit.cover):buildMediaThumbnail(
                                 _thumbnailUrl.isNotEmpty ? _thumbnailUrl : null,
                                 _videoTitle,
                                 _streamUrl,
@@ -8632,7 +8624,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                       ),
                       child: Center(
                         child: Text(
-                          'PLEASE WAIT $_countdown SEC...',
+                          'Preparing video · $_countdown s',
                           style: const TextStyle(
                             color: Colors.white54,
                             fontSize: 13,
@@ -8827,6 +8819,8 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
     },
   );
 }
+
+Widget mayaTelegramLinkScreen(String target) => _mayaLinkScreen(target);
 
 Widget _mayaLinkScreen(String target) {
   final uri = Uri.tryParse(target);
@@ -13112,7 +13106,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if(duration<=Duration.zero)return;
     final left=duration-_position;
     if(_nextEpisode!=null && _nextCinema==null && left<=const Duration(seconds:30) && left>Duration.zero) {
-      _nextCinema=MayaCinemaSession.prepare(_nextEpisode!.uri,audioLanguage:_chosenAudio??'');
+      _nextCinema=MayaCinemaSession.prepare(_nextEpisode!.uri,audioLanguage:_chosenAudio??'',exclusive:true);
     }
     if(!_playing && _position>=duration-const Duration(milliseconds:250))unawaited(_playNextEpisode(automatic:true));
   }
@@ -13133,7 +13127,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final warmed = _nextCinema;
     if (warmed == null || !warmed.isReusableFor(episode.uri, _chosenAudio ?? '')) {
       warmed?.dispose();
-      _nextCinema = MayaCinemaSession.prepare(episode.uri, audioLanguage: _chosenAudio ?? '');
+      _nextCinema = MayaCinemaSession.prepare(episode.uri, audioLanguage: _chosenAudio ?? '',exclusive:true);
     }
     final detail=_cinemaSession?.detail;
     final series=(detail?.title.title ?? widget.title).replaceFirst(RegExp(r' · S\d+.*$'),'');
@@ -13631,7 +13625,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       if (_cinema) {
         // Resolve a fresh stream within the same player.
         _cinemaSession?.dispose();
-        _cinemaSession = MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl),force:true,audioLanguage:_chosenAudio??'');
+        _cinemaSession = MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl),force:true,audioLanguage:_chosenAudio??'',exclusive:true);
         _qualityUrl = null;
       }
       if (_social) {
@@ -13864,7 +13858,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     String realVideoUrl = (_qualityUrl ?? widget.videoUrl).trim();
     if (_cinema && realVideoUrl.isEmpty) {
       final pending = Completer<MayaCinemaMedia?>();
-      final session = _cinemaSession ??= MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl),audioLanguage:_chosenAudio??'');
+      if (_cinemaSession?.isDisposed==true) _cinemaSession=null;
+      final session = _cinemaSession ??= MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl),audioLanguage:_chosenAudio??'',exclusive:true);
       setState(() => _cinemaPreparation = pending);
       try {
         final media = await session.media.timeout(const Duration(seconds: 120));

@@ -62,7 +62,13 @@ class MayaCinemaSession with WidgetsBindingObserver {
     return indexed.map((e)=>e.value).toList();
   }
   static MayaCinemaSession prepare(Uri source, {bool force = false, MayaCatalogRepository? repository,
-      Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage=''}) {
+      Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage='', bool exclusive=false}) {
+    if (exclusive) {
+      final session=MayaCinemaSession._(source,repository ?? MayaCatalogRepository.shared,debugDocuments,debugMinimumDuration,audioLanguage:audioLanguage);
+      WidgetsBinding.instance.addObserver(session);
+      unawaited(session._start());
+      return session;
+    }
     final key = source.toString()+'|audio='+audioLanguage;
     final cached = _sessions[key];
     if (!force && cached != null && !cached._disposed && !cached._claimed && !cached._failed && DateTime.now().difference(cached.created) < const Duration(minutes: 2)) return cached;

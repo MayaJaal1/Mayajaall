@@ -1429,6 +1429,13 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
                 })),
         ]),
       ),
+      Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:OutlinedButton.icon(
+        icon:const Icon(Icons.video_library_outlined),label:const Text('My Telegram channel videos'),
+        onPressed:(){
+          final uid=FirebaseAuth.instance.currentUser?.uid;
+          if(uid==null||uid!=_catalogUid)return;
+          Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(uid:uid,videosOnly:true)));
+        })),
       if (_loading) const LinearProgressIndicator(),
       if (_catalogStatus.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         child: Text(_catalogStatus, style: const TextStyle(fontSize: 12, color: Colors.white60))),
