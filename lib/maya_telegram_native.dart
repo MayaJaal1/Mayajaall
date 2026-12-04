@@ -11,7 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
 import 'package:path_provider/path_provider.dart';
-import 'main.dart' show MayaBrandTitle, NativeVideoPlayerScreen, AppThemes, MayaDownloads, mayaTelegramLinkScreen;
+import 'main.dart' show MayaBrandTitle, NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, mayaTelegramLinkScreen;
 import 'package:firebase_auth/firebase_auth.dart';
 
 void _tdWorker(SendPort parent) async {
@@ -234,7 +234,6 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   final _compose=TextEditingController();
   bool _sending=false;
   Map<String,dynamic>? _replyTo;
-  Completer<bool>? _playGate;
   StreamSubscription<String>? _authSub;
   StreamSubscription<Map<String,dynamic>>? _messageSub;
   StreamSubscription<User?>? _userSub;
@@ -363,8 +362,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   }
   bool get _browse=>widget.messageUrl.isEmpty;
   bool _busy=false,_ownsSession=false,_opening=false,_stopped=false,_waitingSession=false;
-  int _seconds=10;
-  Timer? _clock;
+
   bool get _valid=>mounted&&!_stopped&&FirebaseAuth.instance.currentUser?.uid==widget.uid;
   @override void initState(){
     super.initState();
@@ -587,11 +585,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     return _videoMedia(message)!=null;
   }
   Future<void> _closeVideo() async {
-    _clock?.cancel();
-    final gate=_playGate;_playGate=null;if(gate!=null&&!gate.isCompleted)gate.complete(false);
     final range=_range;_range=null;
     await range?.close();
-    if(_valid)setState((){_opening=false;_seconds=10;_status='';});
+    if(_valid)setState((){_opening=false;_status='';});
   }
   Future<void> _sendText() async {
     final id=_chatId,text=_compose.text.trim(),replyId=_replyTo?['id'];
@@ -712,7 +708,6 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _openVideo([Map<String,dynamic>? selected]) async {
     if(_opening||_downloading||!_valid)return;
     _opening=true;
-    _seconds=10;
     try{
       setState(()=>_status='Checking your channel access…');
       final info=selected==null?await _resolvePremiereMessage():null;
@@ -721,12 +716,16 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(message is! Map)throw StateError('Message unavailable');
       // Do not export protected or paid media through a custom HTTP bridge.
       if(message['can_be_saved']!=true)throw StateError('Protected media');
-      _videoTitle=message is Map<String,dynamic>?_messageText(message):'';
       final content=message['content'];
       if(content is! Map)throw StateError('Not a video');
       final typed=Map<String,dynamic>.from(message);
       final media=_videoMedia(typed);
       if(media==null)throw StateError('Unsupported media');
+      final filename=media['file_name']?.toString().trim()??'';
+      final caption=_messageText(typed).split('\n').first.trim();
+      _videoTitle=filename.isNotEmpty?filename:caption.isNotEmpty?caption:widget.title;
+      final image=_messageImage(typed);
+      final posterFuture=image==null?Future<String?>.value(null):_loadImage(image);
       final file=_videoFile(typed);
       if(file is! Map||file['id'] is! int||file['size'] is! int||(file['size'] as int)<=0)throw StateError('No media file');
       final declaredMime=media['mime_type']?.toString()??'';
@@ -745,28 +744,21 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(!_valid||!identical(_range,range))return;
       final url=await range.start();
       if(!_valid)return;
-      setState(()=>_status='Preparing Telegram video…');
-      final gate=Completer<bool>();_playGate=gate;
-      _clock=Timer.periodic(const Duration(seconds:1),(timer){
-        if(!_valid){timer.cancel();return;}
-        if(WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed||ModalRoute.of(context)?.isCurrent!=true)return;
-        if(_seconds>0)setState(()=>_seconds--);
-        if(_seconds==0)timer.cancel();
-      });
-      if(!await gate.future||!_valid||!identical(_range,range))return;
-      _playGate=null;_clock?.cancel();
       final duration=media['duration'];
+      final seconds=duration is int&&duration>0?duration:0;
+      final poster=await posterFuture.timeout(const Duration(seconds:3),onTimeout:()=>null);
+      if(!_valid||!identical(_range,range))return;
       final title=_videoTitle.trim().isNotEmpty?_videoTitle.trim():widget.title;
-      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>NativeVideoPlayerScreen(
-        videoUrl:url.toString(),title:title,uploader:'Telegram',
-        sourcePageUrl:'',videoId:'',privateTelegram:true,
-        sourceDuration:Duration(seconds:duration is int&&duration>0?duration:0),
+      final details=[_videoSize(typed),if(seconds>0)'${seconds~/3600}h ${(seconds%3600)~/60}m'].join(' · ');
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>StreamPreviewScreen.telegram(
+        localTelegramPoster:poster??'',localTelegramDetails:details,
+        player:NativeVideoPlayerScreen(videoUrl:url.toString(),title:title,uploader:'Telegram',
+          sourcePageUrl:'',videoId:'',privateTelegram:true,sourceDuration:Duration(seconds:seconds)),
       )));
       if(!_valid)return;
       await _closeVideo();
       if(!_browse&&mounted)Navigator.of(context).pop();
     }catch(e){
-      _clock?.cancel();
       await _closeVideo();
       if(_valid)setState(()=>_status=e is StateError&&e.message.toString().startsWith('Telegram video access')
         ?'This video is not available to your Telegram account.'
@@ -775,7 +767,6 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   }
   @override void dispose(){
     _stopped=true;
-    _clock?.cancel();final gate=_playGate;_playGate=null;if(gate!=null&&!gate.isCompleted)gate.complete(false);
     _input.dispose();_search.dispose();_compose.dispose();
     unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());unawaited(_messageSub?.cancel());
     unawaited(()async{
@@ -803,10 +794,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
           if(!_ownsSession&&!_waitingSession&&!_opening) TextButton(onPressed:()=>unawaited(_start()),child:const Text('Retry connection')),
           if(!_browse&&!_opening&&_state=='authorizationStateReady') TextButton(onPressed:()=>unawaited(_openVideo()),child:const Text('Retry video')),
-          if(_opening&&_seconds>0)Text('Preparing · '+_seconds.toString()+' seconds'),
-          if(_opening&&_seconds==0&&_playGate!=null) FilledButton.icon(
-            icon:const Icon(Icons.play_arrow_rounded),label:const Text('Play video'),
-            onPressed:(){final gate=_playGate;if(gate!=null&&!gate.isCompleted)gate.complete(true);}),
+          if(_opening)const Padding(padding:EdgeInsets.only(top:16),child:CircularProgressIndicator()),
           if(input)...[
             const SizedBox(height:16),
             TextField(controller:_input,obscureText:password||(!phone&&!email),

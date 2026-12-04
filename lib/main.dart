@@ -7912,15 +7912,23 @@ class StreamPreviewScreen extends StatefulWidget {
   final String targetUrl;
   final String initialTitle, initialThumbnail;
   final String? preferredAudio;
+  // Local Telegram streams are scoped to the current native session and never
+  // enter the link resolver, persistent history, or sharing workflow.
+  final NativeVideoPlayerScreen? localTelegramPlayer;
+  final String localTelegramPoster, localTelegramDetails;
   const StreamPreviewScreen({super.key, required this.targetUrl,
-    this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio});
+    this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio})
+    :localTelegramPlayer=null,localTelegramPoster='',localTelegramDetails='';
+  const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen player,
+    this.localTelegramPoster='',this.localTelegramDetails=''})
+    :localTelegramPlayer=player,targetUrl='',initialTitle='',initialThumbnail='',preferredAudio=null;
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
 }
 
 class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver, MayaResumeRoute<StreamPreviewScreen> {
-  @override Map<String,dynamic> get resumePlace=>{'type':'preview','source':widget.targetUrl,'title':_videoTitle,'poster':_thumbnailUrl,'audio':widget.preferredAudio,'tab':mayaResumeObserver.tab};
+  @override Map<String,dynamic> get resumePlace=>widget.localTelegramPlayer!=null?{'type':'tab','tab':mayaResumeObserver.tab}:{'type':'preview','source':widget.targetUrl,'title':_videoTitle,'poster':_thumbnailUrl,'audio':widget.preferredAudio,'tab':mayaResumeObserver.tab};
   String _streamUrl = '';
   String _videoTitle = 'MayaJaal Video';
   String _uploaderName = '@mayajaal';
@@ -7994,6 +8002,14 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       return;
     }
 
+    final local=widget.localTelegramPlayer;
+    if(local!=null){
+      _videoTitle=local.title;
+      _uploaderName=local.uploader;
+      _videoSize=widget.localTelegramDetails;
+      _startCountdown();
+      return;
+    }
     _isTeraBox = TeraBoxResolver.isTeraBoxLink(widget.targetUrl);
 
     _isCinema = MayaCatalogSource.isWatchUri(Uri.tryParse(widget.targetUrl));
@@ -8303,6 +8319,18 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   Future<void> _launchNativePlayer() async {
     if (_loadingPlayback || !_isReadyToPlay) return;
+    final local=widget.localTelegramPlayer;
+    if(local!=null){
+      setState(()=>_loadingPlayback=true);
+      // Keep the parent Telegram screen alive while both routes are open.
+      // A replacement would complete its preview future and close the stream.
+      try{
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>local));
+      }finally{
+        if(mounted&&ModalRoute.of(context)?.isCurrent==true)Navigator.of(context).pop();
+      }
+      return;
+    }
     if (_isCinema) {
       setState(() => _loadingPlayback = true);
       try {
@@ -8421,7 +8449,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     return Scaffold(
       backgroundColor:AppThemes.kBg,
       appBar:AppBar(title:const MayaBrandTitle(section:'Preview'),actions:[
-        IconButton(tooltip:'Share video',icon:const Icon(Icons.share_outlined),onPressed:_shareStreamDirect),
+        if(widget.localTelegramPlayer==null) IconButton(tooltip:'Share video',icon:const Icon(Icons.share_outlined),onPressed:_shareStreamDirect),
         IconButton(tooltip:'Home',icon:const Icon(Icons.home_outlined),onPressed:_goToHome),
       ]),
       body:SafeArea(child:SingleChildScrollView(
@@ -8430,7 +8458,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           ClipRRect(borderRadius:BorderRadius.circular(14),child:AspectRatio(aspectRatio:16/9,
             child:Stack(fit:StackFit.expand,children:[
               const ColoredBox(color:Colors.black),
-              _isCinema?_MayaPoster(thumb:_thumbnailUrl,title:_videoTitle,isSmall:false,sourceUrl:widget.targetUrl,fit:BoxFit.contain):
+              if(widget.localTelegramPlayer!=null)
+                (widget.localTelegramPoster.isNotEmpty
+                  ?Image.file(File(widget.localTelegramPoster),fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38)))
+                  :const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38)))
+              else _isCinema?_MayaPoster(thumb:_thumbnailUrl,title:_videoTitle,isSmall:false,sourceUrl:widget.targetUrl,fit:BoxFit.contain):
                 buildMediaThumbnail(_thumbnailUrl.isNotEmpty?_thumbnailUrl:null,_videoTitle,_streamUrl,
                   sourceUrl:widget.targetUrl,loopPreview:true,onFrameCaptured:(b64){
                     if(mounted&&_capturedThumbB64.isEmpty)setState(()=>_capturedThumbB64=b64);
