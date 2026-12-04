@@ -7,6 +7,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
 import 'package:path_provider/path_provider.dart';
@@ -232,6 +233,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   final _input=TextEditingController();
   final _compose=TextEditingController();
   bool _sending=false;
+  Map<String,dynamic>? _replyTo;
+  Completer<bool>? _playGate;
   StreamSubscription<String>? _authSub;
   StreamSubscription<Map<String,dynamic>>? _messageSub;
   StreamSubscription<User?>? _userSub;
@@ -475,7 +478,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _loadChats() async {
     if(!_valid||_browseBusy||_sending)return;
     _compose.clear();
-    setState((){_browseBusy=true;_status='';_chatId=null;_messages=[];});
+    setState((){_replyTo=null;_browseBusy=true;_status='';_chatId=null;_messages=[];});
     try{
       try { await _td.request('loadChats',{'chat_list':{'@type':'chatListMain'},'limit':100}); } catch(_) {}
       final result=await _td.request('getChats',{'chat_list':{'@type':'chatListMain'},'limit':100});
@@ -503,7 +506,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _loadMessages(Map<String,dynamic> chat, {bool older=false}) async {
     if(!_valid||_browseBusy||_sending||chat['id'] is! int)return;
     final id=chat['id'] as int;
-    if(_chatId!=id)_compose.clear();
+    if(_chatId!=id){_compose.clear();_replyTo=null;}
     if(older&&(_chatId!=id||_messages.isEmpty||!_hasOlderMessages))return;
     final cursor=older?_messages.last['id']:0;
     if(cursor is! int)return;
@@ -531,20 +534,23 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   }
   Future<void> _closeVideo() async {
     _clock?.cancel();
+    final gate=_playGate;_playGate=null;if(gate!=null&&!gate.isCompleted)gate.complete(false);
     final range=_range;_range=null;
     await range?.close();
     if(_valid)setState((){_opening=false;_seconds=10;_status='';});
   }
   Future<void> _sendText() async {
-    final id=_chatId,text=_compose.text.trim();
+    final id=_chatId,text=_compose.text.trim(),replyId=_replyTo?['id'];
     if(!_valid||id==null||text.isEmpty||_sending||widget.videosOnly)return;
     setState(()=>_sending=true);
     try {
-      final message=await _td.request('sendMessage',{'chat_id':id,'input_message_content':{
+      final message=await _td.request('sendMessage',{'chat_id':id,
+        if(replyId is int)'reply_to':{'@type':'inputMessageReplyToMessage','message_id':replyId},
+        'input_message_content':{
         '@type':'inputMessageText','text':{'@type':'formattedText','text':text,'entities':[]}}});
       if(!_valid||_chatId!=id)return;
       setState((){
-        if(_compose.text.trim()==text)_compose.clear();
+        if(_compose.text.trim()==text){_compose.clear();_replyTo=null;}
         if(message['@type']=='message'&&!_messages.any((m)=>m['id']==message['id']))_messages.insert(0,message);
         _status='';
       });
@@ -558,6 +564,20 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(uri!=null&&!result.contains(uri))result.add(uri);
     }
     return result;
+  }
+  Future<void> _messageOptions(Map<String,dynamic> message) async{
+    if(widget.videosOnly||!_valid)return;
+    final text=_messageText(message);
+    await showModalBottomSheet<void>(context:context,builder:(ctx)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      ListTile(leading:const Icon(Icons.reply),title:const Text('Reply'),onTap:(){
+        Navigator.pop(ctx);
+        if(_valid)setState(()=>_replyTo=message);
+      }),
+      if(text.isNotEmpty&&message['can_be_saved']==true) ListTile(leading:const Icon(Icons.copy),title:const Text('Copy text'),onTap:() async{
+        Navigator.pop(ctx);await Clipboard.setData(ClipboardData(text:text));
+      }),
+      if(_isVideo(message)&&message['can_be_saved']==true) ListTile(leading:const Icon(Icons.download),title:const Text('Download video'),onTap:(){Navigator.pop(ctx);unawaited(_downloadVideo(message));}),
+    ])));
   }
   Widget _browser(){
     final query=_search.text.trim().toLowerCase();
@@ -594,8 +614,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           ]),
           subtitle:video?Text(_videoSize(message)+' · '+(message['can_be_saved']==true?'Play in MayaJaal':'Telegram protected media')):null,
           trailing:video&&message['can_be_saved']==true?IconButton(tooltip:'Download video',icon:const Icon(Icons.download_outlined),onPressed:_downloading||_opening?null:()=>unawaited(_downloadVideo(message))):null,
+          onLongPress:widget.videosOnly?null:()=>unawaited(_messageOptions(message)),
           onTap:video&&message['can_be_saved']==true&&!_downloading?()=>unawaited(_openVideo(message)):null));
       })),
+      if(_chatId!=null&&!widget.videosOnly&&_replyTo!=null) ListTile(
+        dense:true,leading:const Icon(Icons.reply),title:Text(_messageText(_replyTo!),maxLines:1,overflow:TextOverflow.ellipsis),
+        trailing:IconButton(icon:const Icon(Icons.close),onPressed:()=>setState(()=>_replyTo=null))),
       if(_chatId!=null&&!widget.videosOnly) SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(8),child:Row(children:[
         Expanded(child:TextField(controller:_compose,minLines:1,maxLines:4,decoration:const InputDecoration(hintText:'Message'))),
         IconButton(tooltip:'Send message',onPressed:_sending?null:_sendText,icon:_sending?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.send_rounded,color:AppThemes.kGreen)),
@@ -639,13 +663,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final url=await range.start();
       if(!_valid)return;
       setState(()=>_status='Preparing Telegram video…');
-      final preview=Future<void>.delayed(const Duration(seconds:10));
-      _clock=Timer.periodic(const Duration(seconds:1),(_){
-        if(_valid&&_seconds>0)setState(()=>_seconds--);
+      final gate=Completer<bool>();_playGate=gate;
+      _clock=Timer.periodic(const Duration(seconds:1),(timer){
+        if(!_valid){timer.cancel();return;}
+        if(WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed||ModalRoute.of(context)?.isCurrent!=true)return;
+        if(_seconds>0)setState(()=>_seconds--);
+        if(_seconds==0)timer.cancel();
       });
-      await preview;
-      if(!_valid||!identical(_range,range))return;
-      _clock?.cancel();
+      if(!await gate.future||!_valid||!identical(_range,range))return;
+      _playGate=null;_clock?.cancel();
       final duration=media['duration'];
       final title=_videoTitle.trim().isNotEmpty?_videoTitle.trim():widget.title;
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>NativeVideoPlayerScreen(
@@ -664,7 +690,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   }
   @override void dispose(){
     _stopped=true;
-    _clock?.cancel();_input.dispose();_search.dispose();_compose.dispose();
+    _clock?.cancel();final gate=_playGate;_playGate=null;if(gate!=null&&!gate.isCompleted)gate.complete(false);
+    _input.dispose();_search.dispose();_compose.dispose();
     unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());unawaited(_messageSub?.cancel());
     unawaited(()async{
       try{await _range?.close();}
@@ -690,7 +717,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           const SizedBox(height:6),Text(_opening?'Preparing your video':'Connect Telegram',style:const TextStyle(fontSize:20,fontWeight:FontWeight.w600,color:AppThemes.kGreen)),
           const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
           if(!_ownsSession&&!_waitingSession&&!_opening) TextButton(onPressed:()=>unawaited(_start()),child:const Text('Retry connection')),
-          if(_opening&&_seconds>0)Text('Starting in '+_seconds.toString()+' seconds'),
+          if(_opening&&_seconds>0)Text('Preparing · '+_seconds.toString()+' seconds'),
+          if(_opening&&_seconds==0&&_playGate!=null) FilledButton.icon(
+            icon:const Icon(Icons.play_arrow_rounded),label:const Text('Play video'),
+            onPressed:(){final gate=_playGate;if(gate!=null&&!gate.isCompleted)gate.complete(true);}),
           if(input)...[
             const SizedBox(height:16),
             TextField(controller:_input,obscureText:password||(!phone&&!email),

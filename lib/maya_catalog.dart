@@ -1235,14 +1235,19 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       final user = FirebaseAuth.instance.currentUser;
       final token = await user?.getIdToken();
       if (token == null) throw StateError('Sign in required');
-      final uri = Uri.https('www.mayajaal.online', '/api/telegram-cinema/catalog', {
-        'category': _category, 'q': _search.text.trim(), 'page': '$page',
-        if (_ownerPreview) 'view':'owner' else 'ready':'1',
-        if (!_ownerPreview) 'sort':'release',
-      });
-      final response = await http.get(uri, headers: {
-        'Authorization': 'Bearer $token', 'Accept': 'application/json',
-      }).timeout(const Duration(seconds: 15));
+      Future<http.Response> request(bool owner)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{
+        'category':_category,'q':_search.text.trim(),'page':'$page',
+        if(owner)'view':'owner' else 'ready':'1',if(!owner)'sort':'release',
+      }),headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
+      http.Response response;
+      if(!_viewChosen&&!_ownerPreview&&!more){
+        final candidate=await request(true);
+        if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=user?.uid)return;
+        _viewChosen=true;
+        if(candidate.statusCode==200){
+          _ownerPreview=true;response=candidate;
+        }else{response=await request(false);}
+      }else{response=await request(_ownerPreview);}
       if (response.statusCode != 200 || response.bodyBytes.length > 512 * 1024) {
         if (!mounted || generation != _generation) return;
         setState(() {
@@ -1540,14 +1545,16 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       if(token==null||user?.uid!=uid)return;
       Future<http.Response> getPage(Map<String,String> query)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',query),
         headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
-      final response=await getPage({'category':'all','page':'1','ready':'1','sort':'release'});
+      final privateFirst=await getPage({'view':'owner','page':'1','sort':'latest'});
+      if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
+      final response=privateFirst.statusCode==200?privateFirst:await getPage({'category':'all','page':'1','ready':'1','sort':'release'});
       if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
       if(response.statusCode==401||response.statusCode==403){setState(()=>_items=[]);return;}
       if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
       dynamic data=jsonDecode(response.body);
       if(data is! Map||data['success']!=true||data['items'] is! List)return;
-      bool owner=false;
-      if(data['ownerPreviewAvailable']==true){
+      bool owner=data['ownerPreview']==true&&privateFirst.statusCode==200;
+      if(!owner&&data['ownerPreviewAvailable']==true){
         final privateResponse=await getPage({'view':'owner','page':'1','sort':'latest'});
         if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
         if(privateResponse.statusCode==200&&privateResponse.bodyBytes.length<=512*1024){
