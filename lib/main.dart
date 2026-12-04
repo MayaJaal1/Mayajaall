@@ -6548,7 +6548,7 @@ class _HomeScreenState extends State<HomeScreen>
 
               _MayaPremiereShelf(active:widget.adsActive),
 
-              MayaCinemaHomeShelf(active:widget.adsActive),
+              // Only verified Premiere media is promoted on Home. Other titles remain browsable through the catalog tabs.
 
               // A separate sponsored slot below the stream URL input.
               MayaAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
