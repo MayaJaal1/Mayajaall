@@ -315,7 +315,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final ext=RegExp(r'\.(mp4|mkv|webm|mov)$',caseSensitive:false).firstMatch(name)?.group(0)?.toLowerCase()??
           (mime=='video/x-matroska'?'.mkv':mime=='video/webm'?'.webm':mime=='video/quicktime'?'.mov':mime=='video/mp4'?'.mp4':null);
       if(ext==null)throw StateError('Unsupported format');
-      final clean=name.replaceAll(RegExp(r'[^\p{L}\p{N} ._()-]',unicode:true),'_').trim();
+      final clean=name.replaceAll(RegExp(r'[\x00-\x1f\x7f/\\:*?"<>|]'),'_').trim();
       final title=String.fromCharCodes(clean.runes.take(100));
       final base=title.isEmpty?'Telegram video':title;
       final filename=base.toLowerCase().endsWith(ext)?base:base+ext;
@@ -550,6 +550,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final mime=declaredMime.startsWith('video/')?declaredMime:name.endsWith('.mkv')?'video/x-matroska':name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':'video/mp4';
       final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
       _range=range;
+      // A reported size does not prove that Telegram can deliver bytes.
+      // Verify a small initial segment using the authenticated local session.
+      final probeCount=min(65536,file['size'] as int);
+      await _td.request('downloadFile',{'file_id':file['id'],'priority':32,'offset':0,'limit':probeCount,'synchronous':true},const Duration(seconds:45));
+      if(!_valid||!identical(_range,range))return;
+      final probe=await _td.request('readFilePart',{'file_id':file['id'],'offset':0,'count':probeCount});
+      final data=probe['data'];
+      if(data is! String||base64Decode(data).isEmpty)throw StateError('Video bytes unavailable');
+      if(!_valid||!identical(_range,range))return;
       final url=await range.start();
       if(!_valid)return;
       setState(()=>_status='Preparing Telegram video…');
