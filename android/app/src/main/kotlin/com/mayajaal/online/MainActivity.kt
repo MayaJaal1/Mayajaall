@@ -56,6 +56,25 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/pip")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "enter" -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                            !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val params = android.app.PictureInPictureParams.Builder()
+                                    .setAspectRatio(android.util.Rational(16, 9)).build()
+                                result.success(enterPictureInPictureMode(params))
+                            } catch (_: Exception) { result.success(false) }
+                        }
+                    }
+                    "active" -> result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode)
+                    else -> result.notImplemented()
+                }
+            }
         shareChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/share")
         shareChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
