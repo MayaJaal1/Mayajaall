@@ -13302,8 +13302,43 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if(mounted && _playbackAttempt==0)await _initVideo(startPosition:resume,playWhenReady:!widget.restorePaused);
   }
 
+  static const _pipChannel = MethodChannel('mayajaal/pip');
+  bool _pipRequested = false;
+  Future<void> _enterVideoPip() async {
+    if (!Platform.isAndroid || widget.privateTelegram || !_isInitialized ||
+        _hasError || !_playing || _pipRequested) return;
+    setState(() => _pipRequested = true);
+    try {
+      // Render video-only before Android captures the activity.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final entered = await _pipChannel.invokeMethod<bool>('enter') ?? false;
+      if (!entered && mounted) {
+        setState(() => _pipRequested = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Picture-in-picture is not available or is disabled in Android settings.')));
+      }
+    } catch (_) {
+      if (mounted) setState(() => _pipRequested = false);
+    }
+  }
+  Future<void> _resumeFromPip() async {
+    try {
+      final active = await _pipChannel.invokeMethod<bool>('active') ?? false;
+      if (mounted && !active && _pipRequested) {
+        setState(() => _pipRequested = false);
+      }
+    } catch (_) {
+      if (mounted && _pipRequested) setState(() => _pipRequested = false);
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_pipRequested) {
+      if (state == AppLifecycleState.resumed) unawaited(_resumeFromPip());
+      return;
+    }
     if (state != AppLifecycleState.resumed) {
       unawaited(_saveWatchProgress(force:true));
       if (_isInitialized && !_hasError && !_resumeAdBusy &&
@@ -15291,6 +15326,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (_pipRequested) {
+      return Scaffold(backgroundColor: Colors.black,
+        body: SizedBox.expand(child: _buildUnifiedPlayback()));
+    }
     if (_isFullscreen)
       return WillPopScope(
         onWillPop: () async {
@@ -15308,6 +15347,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       appBar: AppBar(
         title: const MayaBrandTitle(section: 'Player'),
         actions: [
+          if (!widget.privateTelegram && Platform.isAndroid)
+            IconButton(tooltip: 'Picture in picture', icon: const Icon(Icons.picture_in_picture_alt),
+              onPressed: _isInitialized && !_hasError && _playing ? _enterVideoPip : null),
           IconButton(
             tooltip: cinemaText('audio'),
             icon: const Icon(Icons.translate),
