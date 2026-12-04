@@ -226,7 +226,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   String _chatTitle='',_videoTitle='';
   bool _browseBusy=false;
   bool get _browse=>widget.messageUrl.isEmpty;
-  bool _busy=false,_ownsSession=false,_opening=false,_stopped=false;
+  bool _busy=false,_ownsSession=false,_opening=false,_stopped=false,_waitingSession=false;
   int _seconds=10;
   Timer? _clock;
   bool get _valid=>mounted&&!_stopped&&FirebaseAuth.instance.currentUser?.uid==widget.uid;
@@ -247,8 +247,16 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(mounted)setState(()=>_status='Telegram application credentials are not configured in this build.');
       return;
     }
-    if (_sessionBusy) {
-      if(mounted)setState(()=>_status='Another Telegram session is closing. Reopen this video.');
+    if(!_valid||_ownsSession||_waitingSession)return;
+    _waitingSession=true;
+    if(_sessionBusy&&mounted)setState(()=>_status='Reconnecting to your Telegram session…');
+    for(var attempt=0;_sessionBusy&&_valid&&attempt<100;attempt++){
+      await Future<void>.delayed(const Duration(milliseconds:400));
+    }
+    _waitingSession=false;
+    if(!_valid)return;
+    if(_sessionBusy){
+      setState(()=>_status='Telegram is still in use. Close the other Telegram screen, then retry.');
       return;
     }
     _sessionBusy=true;
@@ -454,7 +462,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());
     unawaited(()async{
       try{await _range?.close();}
-      finally{if(_ownsSession){await _td.close();_sessionBusy=false;}}
+      finally{if(_ownsSession){try{await _td.close();}finally{_sessionBusy=false;}}}
     }());
     super.dispose();
   }
@@ -475,6 +483,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           const SizedBox(height:20),const Text('MayaJaal',style:TextStyle(fontFamily:'Roboto',fontSize:34,fontWeight:FontWeight.w800,letterSpacing:-1.2)),
           const SizedBox(height:6),Text(_opening?'Preparing your video':'Connect Telegram',style:const TextStyle(fontSize:20,fontWeight:FontWeight.w600,color:AppThemes.kGreen)),
           const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
+          if(!_ownsSession&&!_waitingSession&&!_opening) TextButton(onPressed:()=>unawaited(_start()),child:const Text('Retry connection')),
           if(_opening&&_seconds>0)Text('Starting in '+_seconds.toString()+' seconds'),
           if(input)...[
             const SizedBox(height:16),
