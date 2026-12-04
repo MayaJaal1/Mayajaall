@@ -1479,7 +1479,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       final p=_scroll.position;
       if(!p.hasContentDimensions||p.maxScrollExtent<=0||p.isScrollingNotifier.value)return;
       if(_items.length<2)return;
-      final cycle=_items.length*72.0;
+      final cycle=_items.length*112.0;
       // Decreasing the scroll offset moves posters from left to right.
       // Repeated identical cycles make the wrap visually continuous.
       if(p.maxScrollExtent<cycle*2)return;
@@ -1529,8 +1529,8 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
     return Padding(padding:const EdgeInsets.fromLTRB(14,8,14,12),child:Material(
       color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(16),
       clipBehavior:Clip.antiAlias,
-      child:SizedBox(height:82,child:Column(children:[
-        SizedBox(height:29,child:InkWell(onTap:()=>_open(),child:Padding(
+      child:SizedBox(height:_items.isEmpty?82:178,child:Column(children:[
+        SizedBox(height:35,child:InkWell(onTap:()=>_open(),child:Padding(
           padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[
             const Icon(Icons.auto_awesome_rounded,color:AppThemes.kGreen,size:15),
             const SizedBox(width:7),
@@ -1542,12 +1542,13 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
         ))),
         if(_items.isEmpty) Expanded(child:InkWell(onTap:()=>_open(),child:const Center(
           child:Text('No verified releases available yet',style:TextStyle(fontSize:12,color:Colors.white60))))),
+        if(_items.isNotEmpty) const Padding(padding:EdgeInsets.fromLTRB(12,0,12,4),child:Align(alignment:Alignment.centerLeft,child:Text('TOP 12 · LATEST VERIFIED RELEASES',style:TextStyle(color:AppThemes.kDimGreen,fontSize:10,fontWeight:FontWeight.w700,letterSpacing:.6)))),
         if(_items.isNotEmpty) Expanded(child:LayoutBuilder(builder:(context,box){
-          final repeat=_items.length<2?1:(box.maxWidth/(_items.length*72)).ceil()+4;
+          final repeat=_items.length<2?1:(box.maxWidth/(_items.length*112)).ceil()+4;
           return Listener(
             onPointerDown:(_)=>_touching=true,onPointerUp:(_)=>_touching=false,onPointerCancel:(_)=>_touching=false,
             child:ListView.builder(controller:_scroll,scrollDirection:Axis.horizontal,
-              padding:const EdgeInsets.only(left:10,right:10,bottom:7),itemExtent:72,
+              padding:const EdgeInsets.only(left:10,right:10,bottom:7),itemExtent:112,
               itemCount:_items.length*repeat,itemBuilder:(context,index){
                 final row=_items[index%_items.length];final id=row['id'] as String;final version=row['thumbnailVersion']?.toString()??'0';
                 return Padding(padding:const EdgeInsets.only(right:8),child:Tooltip(message:row['title'] as String,child:InkWell(
@@ -1555,7 +1556,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
                   child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(fit:StackFit.expand,children:[
                     const ColoredBox(color:AppThemes.kBg),
                     if(row['thumbnailAvailable']==true&&_uid!=null)
-                      _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_uid,id,version,index])),uid:_uid!,id:id,version:version,ownerPreview:false,width:64,height:46,fit:BoxFit.contain)
+                      _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_uid,id,version,index])),uid:_uid!,id:id,version:version,ownerPreview:false,width:104,height:116,fit:BoxFit.contain)
                     else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:20)),
                     const Positioned(bottom:3,right:3,child:Icon(Icons.play_circle_fill,color:Colors.white,size:15,shadows:[Shadow(color:Colors.black,blurRadius:5)])),
                   ])),
