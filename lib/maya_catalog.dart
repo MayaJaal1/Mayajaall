@@ -1153,11 +1153,9 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
     final data=jsonDecode(response.body);
     if(data is Map&&data['success']==true&&data['playbackMode']=='telegram'){
       final message=Uri.tryParse(data['messageUrl']?.toString()??'');
-      final invite=Uri.tryParse(data['inviteLink']?.toString()??'');
       bool valid(Uri? u,RegExp path)=>u!=null&&u.scheme=='https'&&u.host=='t.me'&&!u.hasPort&&u.userInfo.isEmpty&&!u.hasQuery&&!u.hasFragment&&path.hasMatch(u.path);
       if(!valid(message,RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$')))throw StateError('Invalid Telegram source');
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(uid:uid,messageUrl:message.toString(),
-        inviteLink:valid(invite,RegExp(r'^/(?:\+|joinchat/)[A-Za-z0-9_-]{8,128}$'))?invite.toString():'',
         title:row['title']?.toString()??'Telegram',videosOnly:true)));
       return;
     }
