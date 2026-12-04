@@ -554,15 +554,27 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         }
       }
       _imageCache.clear();
+      // TDLib may return only a single locally available post while it
+      // fetches history. Advance the cursor instead of treating that as a page.
       final collected=<Map<String,dynamic>>[];
-      for(var attempt=0;attempt<3;attempt++){
-        final data=await _td.request('getChatHistory',{'chat_id':id,'from_message_id':cursor,'offset':0,'limit':50,'only_local':false});
+      final seen=<int>{};
+      var from=cursor, emptyReads=0;
+      for(var attempt=0;attempt<6&&collected.length<35;attempt++){
+        final data=await _td.request('getChatHistory',{'chat_id':id,'from_message_id':from,'offset':0,'limit':50,'only_local':false},const Duration(seconds:15));
         if(!_valid||_chatId!=id)return;
         final messages=data['messages'];
         if(messages is! List)throw StateError('Invalid chat history');
-        collected.addAll(messages.whereType<Map<String,dynamic>>().where((m)=>m['id'] is int&&(!older||m['id']!=cursor)));
-        if(collected.isNotEmpty||attempt==2)break;
-        await Future<void>.delayed(const Duration(milliseconds:500));
+        final next=messages.whereType<Map<String,dynamic>>().where((m){
+          final mid=m['id'];return mid is int&&mid>0&&(from==0||mid<from)&&seen.add(mid);
+        }).toList();
+        if(next.isEmpty){
+          if(++emptyReads>=2)break;
+          await Future<void>.delayed(const Duration(milliseconds:500));
+          continue;
+        }
+        emptyReads=0;
+        collected.addAll(next);
+        from=next.map((m)=>m['id'] as int).reduce((a,b)=>a<b?a:b);
       }
       if(!_valid||_chatId!=id)return;
       setState((){
@@ -651,7 +663,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           trailing:const Icon(Icons.chevron_right),
           onTap:_browseBusy?null:()=>unawaited(_loadMessages(chat))));
       }):RefreshIndicator(onRefresh:()=>_loadMessages({'id':_chatId,'title':_chatTitle}),child:ListView.builder(
-        physics:const AlwaysScrollableScrollPhysics(),itemCount:displayed.length+(_hasOlderMessages?1:0),itemBuilder:(context,index){
+        reverse:true,physics:const AlwaysScrollableScrollPhysics(),itemCount:displayed.length+(_hasOlderMessages?1:0),itemBuilder:(context,index){
         if(index==displayed.length)return TextButton(
           onPressed:_browseBusy?null:()=>unawaited(_loadMessages({'id':_chatId,'title':_chatTitle},older:true)),
           child:const Text('Load older messages and videos'));
