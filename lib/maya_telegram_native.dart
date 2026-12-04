@@ -41,6 +41,7 @@ class _TdSession {
   final _commands = Completer<SendPort>();
   final _pending = <int, Completer<Map<String, dynamic>>>{};
   final authUpdates = StreamController<String>.broadcast();
+  final messageUpdates = StreamController<Map<String,dynamic>>.broadcast();
   final closed = Completer<void>();
   Isolate? _worker;
   int _serial = 0;
@@ -60,6 +61,7 @@ class _TdSession {
           if (result is! Map<String, dynamic>) return;
           final key = result['@extra'];
           if (key is int) _pending.remove(key)?.complete(result);
+          if (const ['updateNewMessage','updateMessageSendSucceeded','updateMessageSendFailed'].contains(result['@type']) && !messageUpdates.isClosed) messageUpdates.add(result);
           if (result['@type'] == 'updateAuthorizationState') {
             final state = result['authorization_state'];
             if (state is Map) _auth(state['@type']?.toString() ?? '');
@@ -115,6 +117,7 @@ class _TdSession {
     _worker?.kill(priority: Isolate.immediate);
     _inbox.close();
     await authUpdates.close();
+    await messageUpdates.close();
   }
 }
 
@@ -225,11 +228,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   static const _apiId=int.fromEnvironment('MAYA_TELEGRAM_API_ID');
   static const _apiHash=String.fromEnvironment('MAYA_TELEGRAM_API_HASH');
   static const _storage=FlutterSecureStorage();
-  final _td=_TdSession();
+  _TdSession _td=_TdSession();
   final _input=TextEditingController();
   final _compose=TextEditingController();
   bool _sending=false;
   StreamSubscription<String>? _authSub;
+  StreamSubscription<Map<String,dynamic>>? _messageSub;
   StreamSubscription<User?>? _userSub;
   _TelegramRangeStream? _range;
   String _state='',_status='Connecting to Telegram…';
@@ -385,9 +389,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _ownsSession=true;
     try {
       _authSub=_td.authUpdates.stream.listen((state)=>unawaited(_auth(state)));
+      _messageSub=_td.messageUpdates.stream.listen(_onMessageUpdate);
       await _td.start();
     } catch (_) {
-      if(_valid)setState(()=>_status='Telegram native connection failed. Close and retry.');
+      await _authSub?.cancel();await _messageSub?.cancel();
+      try{await _td.close();}finally{
+        if(_ownsSession){_ownsSession=false;_sessionBusy=false;}
+        if(_valid){_td=_TdSession();setState(()=>_status='Telegram native connection failed. Retry connection.');}
+      }
     }
   }
 
@@ -453,8 +462,19 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     finally{if(_valid)setState(()=>_busy=false);}
   }
 
+  void _onMessageUpdate(Map<String,dynamic> update){
+    final message=update['message'];
+    if(!_valid||_chatId==null||message is! Map<String,dynamic>||message['chat_id']!=_chatId||message['id'] is! int)return;
+    setState((){
+      final old=update['old_message_id'];
+      _messages.removeWhere((m)=>m['id']==message['id']||(old is int&&m['id']==old));
+      _messages.insert(0,message);
+      if(update['@type']=='updateMessageSendFailed')_status='Telegram could not deliver a message.';
+    });
+  }
   Future<void> _loadChats() async {
-    if(!_valid||_browseBusy)return;
+    if(!_valid||_browseBusy||_sending)return;
+    _compose.clear();
     setState((){_browseBusy=true;_status='';_chatId=null;_messages=[];});
     try{
       try { await _td.request('loadChats',{'chat_list':{'@type':'chatListMain'},'limit':100}); } catch(_) {}
@@ -481,8 +501,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     finally{if(_valid)setState(()=>_browseBusy=false);}
   }
   Future<void> _loadMessages(Map<String,dynamic> chat, {bool older=false}) async {
-    if(!_valid||_browseBusy||chat['id'] is! int)return;
+    if(!_valid||_browseBusy||_sending||chat['id'] is! int)return;
     final id=chat['id'] as int;
+    if(_chatId!=id)_compose.clear();
     if(older&&(_chatId!=id||_messages.isEmpty||!_hasOlderMessages))return;
     final cursor=older?_messages.last['id']:0;
     if(cursor is! int)return;
@@ -644,7 +665,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   @override void dispose(){
     _stopped=true;
     _clock?.cancel();_input.dispose();_search.dispose();_compose.dispose();
-    unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());
+    unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());unawaited(_messageSub?.cancel());
     unawaited(()async{
       try{await _range?.close();}
       finally{if(_ownsSession){try{await _td.close();}finally{_sessionBusy=false;}}}
