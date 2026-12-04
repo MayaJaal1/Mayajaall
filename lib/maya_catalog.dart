@@ -1132,7 +1132,15 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
 
 
 Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic> row, String uid) async {
-  if(row['draft']==true||row['playbackAvailable']!=true)return;
+  if(FirebaseAuth.instance.currentUser?.uid!=uid)return;
+  if(row['draft']==true){
+    final link=Uri.tryParse(row['messageUrl']?.toString()??'');
+    final allowed=link!=null&&link.scheme=='https'&&link.host=='t.me'&&!link.hasPort&&link.userInfo.isEmpty&&!link.hasQuery&&!link.hasFragment&&RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$').hasMatch(link.path);
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(uid:uid,
+      messageUrl:allowed?link.toString():'',title:row['title']?.toString()??'Telegram',videosOnly:true)));
+    return;
+  }
+  if(row['playbackAvailable']!=true)return;
   try {
     final user=FirebaseAuth.instance.currentUser;
     if(user==null||user.uid!=uid)return;
@@ -1229,7 +1237,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       if (token == null) throw StateError('Sign in required');
       final uri = Uri.https('www.mayajaal.online', '/api/telegram-cinema/catalog', {
         'category': _category, 'q': _search.text.trim(), 'page': '$page',
-        'ready': '1', 'sort': 'release',
+        if (_ownerPreview) 'view':'owner' else 'ready':'1',
+        if (!_ownerPreview) 'sort':'release',
       });
       final response = await http.get(uri, headers: {
         'Authorization': 'Bearer $token', 'Accept': 'application/json',
@@ -1261,8 +1270,15 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       if (FirebaseAuth.instance.currentUser?.uid != user?.uid) {
         throw StateError('Account changed');
       }
+      if (!_viewChosen && !_ownerPreview && data['ownerPreviewAvailable']==true) {
+        _viewChosen=true;
+        setState(()=>_ownerPreview=true);
+        await _load();
+        return;
+      }
       final rows = (data['items'] as List).whereType<Map>().where((row) =>
-        row['draft'] != true && row['playbackAvailable'] == true && row['id'] is String && row['title'] is String)
+        (_ownerPreview ? row['draft']==true : row['draft']!=true&&row['playbackAvailable']==true) && row['id'] is String && row['title'] is String &&
+        (_category=='all'||row['category']==_category))
         .map((row) => Map<String, dynamic>.from(row)).toList();
       setState(() {
         _ownerAvailable = data['ownerPreviewAvailable'] == true;
@@ -1522,15 +1538,27 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       final user=FirebaseAuth.instance.currentUser;
       final token=await user?.getIdToken();
       if(token==null||user?.uid!=uid)return;
-      final uri=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'category':'all','page':'1','ready':'1','sort':'release'});
-      final response=await http.get(uri,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
+      Future<http.Response> getPage(Map<String,String> query)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',query),
+        headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
+      final response=await getPage({'category':'all','page':'1','ready':'1','sort':'release'});
       if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
       if(response.statusCode==401||response.statusCode==403){setState(()=>_items=[]);return;}
       if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
-      final data=jsonDecode(response.body);
+      dynamic data=jsonDecode(response.body);
       if(data is! Map||data['success']!=true||data['items'] is! List)return;
+      bool owner=false;
+      if(data['ownerPreviewAvailable']==true){
+        final privateResponse=await getPage({'view':'owner','page':'1','sort':'latest'});
+        if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
+        if(privateResponse.statusCode==200&&privateResponse.bodyBytes.length<=512*1024){
+          final privateData=jsonDecode(privateResponse.body);
+          if(privateData is Map&&privateData['success']==true&&privateData['ownerPreview']==true&&privateData['items'] is List){
+            data=privateData;owner=true;
+          }
+        }
+      }
       final seen=<String>{};
-      final rows=(data['items'] as List).whereType<Map>().where((row)=>row['draft']!=true&&row['playbackAvailable']==true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String))
+      final rows=(data['items'] as List).whereType<Map>().where((row)=>(owner?row['draft']==true:row['draft']!=true&&row['playbackAvailable']==true)&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String))
         .map((row)=>Map<String,dynamic>.from(row)).toList();
       int time(Map<String,dynamic> row)=>row['publishedAt'] is num?(row['publishedAt'] as num).toInt():0;
       rows.sort((a,b){final order=(b['releaseDate']?.toString()??'').compareTo(a['releaseDate']?.toString()??'');return order!=0?order:time(b).compareTo(time(a));});
@@ -1564,7 +1592,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
         ))),
         if(_items.isEmpty) Expanded(child:InkWell(onTap:()=>_open(),child:const Center(
           child:Text('No verified releases available yet',style:TextStyle(fontSize:12,color:Colors.white60))))),
-        if(_items.isNotEmpty) const Padding(padding:EdgeInsets.fromLTRB(12,0,12,4),child:Align(alignment:Alignment.centerLeft,child:Text('TOP 12 · LATEST VERIFIED RELEASES',style:TextStyle(color:AppThemes.kDimGreen,fontSize:10,fontWeight:FontWeight.w700,letterSpacing:.6)))),
+        if(_items.isNotEmpty) Padding(padding:const EdgeInsets.fromLTRB(12,0,12,4),child:Align(alignment:Alignment.centerLeft,child:Text(_items.first['draft']==true?'TOP 12 · CONNECTED CHANNEL (PRIVATE)':'TOP 12 · LATEST VERIFIED RELEASES',style:const TextStyle(color:AppThemes.kDimGreen,fontSize:10,fontWeight:FontWeight.w700,letterSpacing:.6)))),
         if(_items.isNotEmpty) Expanded(child:LayoutBuilder(builder:(context,box){
           final repeat=_items.length<2?1:(box.maxWidth/(_items.length*112)).ceil()+4;
           return Listener(
@@ -1573,16 +1601,22 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
               padding:const EdgeInsets.only(left:10,right:10,bottom:7),itemExtent:112,
               itemCount:_items.length*repeat,itemBuilder:(context,index){
                 final row=_items[index%_items.length];final id=row['id'] as String;final version=row['thumbnailVersion']?.toString()??'0';
-                return Padding(padding:const EdgeInsets.only(right:8),child:Tooltip(message:row['title'] as String,child:InkWell(
+                return AnimatedBuilder(animation:_scroll,builder:(context,child){
+                  final offset=_scroll.hasClients?_scroll.offset:0.0;
+                  final x=index*112.0-offset;
+                  final wave=math.sin(x/85.0);
+                  final transform=Matrix4.identity()..setEntry(3,2,.0015)..translate(0.0,wave*5.0)..rotateY(wave*.20)..scale(0.94+wave*.035);
+                  return Transform(transform:transform,alignment:Alignment.center,child:child);
+                },child:Padding(padding:const EdgeInsets.only(right:8),child:Tooltip(message:row['title'] as String,child:InkWell(
                   onTap:()=>_open(row),borderRadius:BorderRadius.circular(8),
                   child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(fit:StackFit.expand,children:[
                     const ColoredBox(color:AppThemes.kBg),
                     if(row['thumbnailAvailable']==true&&_uid!=null)
-                      _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_uid,id,version,index])),uid:_uid!,id:id,version:version,ownerPreview:false,width:104,height:116,fit:BoxFit.contain)
+                      _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_uid,id,version,index])),uid:_uid!,id:id,version:version,ownerPreview:row['draft']==true,width:104,height:116,fit:BoxFit.contain)
                     else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:20)),
                     const Positioned(bottom:3,right:3,child:Icon(Icons.play_circle_fill,color:Colors.white,size:15,shadows:[Shadow(color:Colors.black,blurRadius:5)])),
                   ])),
-                )));
+                ))));
               }),
           );
         })),

@@ -8577,6 +8577,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                                 !_isResolving &&
                                 _resolveError.isEmpty)
                               _buildProfessionalCountdown(),
+                            if (_isReadyToPlay && (_isCinema || (!_isResolving && _resolveError.isEmpty)))
+                              Center(child: Material(color:Colors.black87,shape:const CircleBorder(),child:IconButton(
+                                tooltip:'Play video',iconSize:52,color:Colors.white,
+                                onPressed:_loadingPlayback?null:()=>unawaited(_launchNativePlayer()),
+                                icon:_loadingPlayback?const SizedBox(width:32,height:32,child:CircularProgressIndicator(strokeWidth:3)):const Icon(Icons.play_arrow_rounded)))),
                             Positioned(
                               top: 6,
                               left: 6,
