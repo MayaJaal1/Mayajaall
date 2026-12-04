@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
@@ -121,7 +122,7 @@ class _TelegramRangeStream {
   final String _nonce = List.generate(24, (_) => Random.secure().nextInt(256)
       .toRadixString(16).padLeft(2, '0')).join();
   HttpServer? _server;
-  int _generation = 0;
+  Future<void> _readQueue = Future<void>.value();
   bool _closed = false;
   _TelegramRangeStream(this.td, this.fileId, this.size, this.mime);
 
@@ -168,20 +169,27 @@ class _TelegramRangeStream {
       }
       response.contentLength=last-first+1;
       if (request.method=='HEAD') return;
-      final generation=++_generation;
       var offset=first;
-      while (!_closed && generation==_generation && offset<=last) {
+      while (!_closed && offset<=last) {
         final count=min(1024*1024,last-offset+1);
-        await td.request('downloadFile', {
-          'file_id':fileId,'priority':32,'offset':offset,'limit':count,'synchronous':true,
-        }, const Duration(seconds:60));
-        if (_closed || generation!=_generation) return;
-        final data=await td.request('readFilePart', {'file_id':fileId,'offset':offset,'count':count});
-        final encoded=data['data'];
-        if (encoded is! String) throw StateError('Video range unavailable');
-        final bytes=base64Decode(encoded);
-        if (bytes.isEmpty || bytes.length>count) throw StateError('Invalid video range');
-        if (_closed || generation!=_generation) return;
+        final previous=_readQueue;
+        final gate=Completer<void>();
+        _readQueue=gate.future;
+        late Uint8List bytes;
+        try {
+          await previous;
+          if(_closed)return;
+          await td.request('downloadFile',{
+            'file_id':fileId,'priority':32,'offset':offset,'limit':count,'synchronous':true,
+          },const Duration(seconds:90));
+          if(_closed)return;
+          final data=await td.request('readFilePart',{'file_id':fileId,'offset':offset,'count':count});
+          final encoded=data['data'];
+          if(encoded is! String)throw StateError('Video range unavailable');
+          bytes=base64Decode(encoded);
+          if(bytes.isEmpty||bytes.length>count)throw StateError('Invalid video range');
+        }finally{gate.complete();}
+        if(_closed)return;
         response.add(bytes);
         await response.flush();
         offset+=bytes.length;
@@ -195,7 +203,6 @@ class _TelegramRangeStream {
 
   Future<void> close() async {
     _closed=true;
-    _generation++;
     await _server?.close(force:true);
     try { await td.request('cancelDownloadFile',{'file_id':fileId,'only_if_pending':false}); } catch (_) {}
     try { await td.request('deleteFile',{'file_id':fileId}); } catch (_) {}
@@ -262,7 +269,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final sizes=photo is Map?photo['sizes']:null;
       if(sizes is List){
         for(final size in sizes){
-          if(size is Map&&size['photo'] is Map)return size['photo'] as Map;
+          if(size is Map&&size['photo'] is Map){final f=size['photo'] as Map;final n=f['size'];if(n is num&&n>0&&n<=2*1024*1024)return f;}
         }
       }
     }
@@ -278,7 +285,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(media is! Map)return null;
     final mime=media['mime_type']?.toString().toLowerCase()??'';
     final name=media['file_name']?.toString().toLowerCase()??'';
-    if(!mime.startsWith('video/')&&!(mime=='application/octet-stream'&&RegExp(r'\.(mp4|mkv|webm|mov)$').hasMatch(name)))return null;
+    if(!mime.startsWith('video/')&&!((mime.isEmpty||mime=='application/octet-stream'||mime=='binary/octet-stream')&&RegExp(r'\.(mp4|mkv|webm|mov|m4v)$').hasMatch(name)))return null;
     return media;
   }
   Map? _videoFile(Map<String,dynamic> message){
@@ -582,7 +589,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }catch(_){
       _clock?.cancel();
       await _closeVideo();
-      if(_valid)setState(()=>_status='Video unavailable. Check Telegram channel membership, content permissions and device codec support.');
+      if(_valid)setState(()=>_status='Video unavailable. Check Telegram channel membership, content permissions and device codec support. Tap the video again to retry, or use Download if permitted.');
     }
   }
   @override void dispose(){
