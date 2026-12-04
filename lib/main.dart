@@ -8401,336 +8401,65 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     );
   }
 
-  Widget _buildProfessionalCountdown()=>Positioned(top:10,right:10,child:Container(
-    padding:const EdgeInsets.symmetric(horizontal:10,vertical:7),
-    decoration:BoxDecoration(color:Colors.black87,borderRadius:BorderRadius.circular(20),border:Border.all(color:AppThemes.kRed.withOpacity(.65))),
-    child:Row(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.timer_outlined,size:15,color:Colors.white70),const SizedBox(width:5),Text('$_countdown s',style:const TextStyle(color:Colors.white,fontWeight:FontWeight.w700))]),
-  ));
+  Widget _buildProfessionalCountdown()=>Center(child:Container(
+    width:88,height:88,decoration:BoxDecoration(color:Colors.black87,shape:BoxShape.circle,
+      border:Border.all(color:Colors.white12)),
+    child:Stack(alignment:Alignment.center,children:[
+      SizedBox(width:76,height:76,child:CircularProgressIndicator(value:(10-_countdown)/10,
+        strokeWidth:3,color:AppThemes.kGreen,backgroundColor:Colors.white24)),
+      Column(mainAxisSize:MainAxisSize.min,children:[
+        Text('$_countdown',style:const TextStyle(color:Colors.white,fontSize:30,fontWeight:FontWeight.w800)),
+        const Text('SEC',style:TextStyle(color:Colors.white60,fontSize:10,letterSpacing:1.2)),
+      ]),
+    ])));
 
   Widget _buildRedSnakePlayButton()=>MayaSnakePlayButton(key:const ValueKey('preview_manual_play'),onPressed:_launchNativePlayer,loading:_loadingPlayback);
 
   @override
   Widget build(BuildContext context) {
+    final canPlay=_isReadyToPlay&&(_isCinema||(!_isResolving&&_resolveError.isEmpty));
     return Scaffold(
-      backgroundColor: AppThemes.kBg,
-      body: Stack(
-        children: [
-          SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              child: Column(
-                children: [
-                  SizedBox(
-                    width: double.infinity,
-                    height: 44,
-                    child: OutlinedButton.icon(
-                      onPressed: _goToHome,
-                      icon: const Icon(
-                        Icons.home,
-                        color: Colors.white54,
-                        size: 18,
-                      ),
-                      label: const Text(
-                        'GO TO HOME PAGE',
-                        style: TextStyle(
-                          color: Colors.white54,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 1.2,
-                        ),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        side: const BorderSide(
-                          color: AppThemes.kBorder,
-                          width: 1.2,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(22),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-
-                  Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(
-                          Icons.arrow_back_ios_new,
-                          color: AppThemes.kGreen,
-                          size: 18,
-                        ),
-                        onPressed: () {
-                          SoundService.playClick();
-                          Haptic.light();
-                          Navigator.pop(context);
-                        },
-                      ),
-                      const SizedBox(width: 6),
-                      Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          color: Colors.black,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: AppThemes.kGreen,
-                            width: 1.5,
-                          ),
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(7),
-                          child: Image.asset(
-                            'assets/icon/logo.png',
-                            fit: BoxFit.cover,
-                            errorBuilder:
-                                (c, e, s) => const Icon(
-                                  Icons.change_history,
-                                  color: AppThemes.kGreen,
-                                  size: 18,
-                                ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'Maya',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.white,
-                          fontFamily: 'sans-serif',
-                        ),
-                      ),
-                      const Text(
-                        'Jaal',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w900,
-                          color: AppThemes.kGreen,
-                          fontFamily: 'sans-serif',
-                        ),
-                      ),
-                      const Spacer(),
-                      Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(color: AppThemes.kBorder),
-                        ),
-                        child: const Icon(
-                          Icons.verified_user_rounded,
-                          color: AppThemes.kGreen,
-                          size: 16,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: AppThemes.kCardBg,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color:
-                            _isReadyToPlay
-                                ? AppThemes.kGreen
-                                : AppThemes.kNeonCyan.withOpacity(0.5),
-                        width: 1.5,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: (_isReadyToPlay
-                                  ? AppThemes.kGreen
-                                  : AppThemes.kNeonCyan)
-                              .withOpacity(0.1),
-                          blurRadius: 20,
-                        ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: AspectRatio(
-                        aspectRatio: 16 / 9,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          alignment: Alignment.center,
-                          children: [
-                            _isCinema?_MayaPoster(thumb:_thumbnailUrl,title:_videoTitle,isSmall:false,sourceUrl:widget.targetUrl,fit:BoxFit.cover):buildMediaThumbnail(
-                                _thumbnailUrl.isNotEmpty ? _thumbnailUrl : null,
-                                _videoTitle,
-                                _streamUrl,
-                                sourceUrl:widget.targetUrl,
-                                loopPreview: true,
-                                onFrameCaptured: (b64) {
-                                  if (!mounted) return;
-                                  if (_capturedThumbB64.isEmpty) {
-                                    setState(() => _capturedThumbB64 = b64);
-                                  }
-                                },
-                              ),
-                            if(_isResolving)const Positioned(bottom:12,left:12,right:12,child:Text('Loading video details…',style:TextStyle(color:Colors.white70,fontSize:11))),
-                            if(_resolveError.isNotEmpty)Positioned(bottom:12,left:12,right:12,child:Text(_resolveError,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:11))),
-                            if (!_isReadyToPlay &&
-                                !_isResolving &&
-                                _resolveError.isEmpty)
-                              _buildProfessionalCountdown(),
-                            if (_isReadyToPlay && (_isCinema || (!_isResolving && _resolveError.isEmpty)))
-                              Center(child: Material(color:Colors.black87,shape:const CircleBorder(),child:IconButton(
-                                tooltip:'Play video',iconSize:52,color:Colors.white,
-                                onPressed:_loadingPlayback?null:()=>unawaited(_launchNativePlayer()),
-                                icon:_loadingPlayback?const SizedBox(width:32,height:32,child:CircularProgressIndicator(strokeWidth:3)):const Icon(Icons.play_arrow_rounded)))),
-                            Positioned(
-                              top: 6,
-                              left: 6,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 5,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.black54,
-                                  borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(
-                                    color: AppThemes.kGreen,
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: const Text(
-                                  'Preview',
-                                  style: TextStyle(
-                                    color: AppThemes.kGreen,
-                                    fontSize: 8.5,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  const MayaAdSlot(key: ValueKey('waiting_above_play')),
-                  const SizedBox(height: 16),
-                  if (_isReadyToPlay && (_isCinema || (!_isResolving && _resolveError.isEmpty)))
-                    _buildRedSnakePlayButton()
-                  else if (!_isResolving && _resolveError.isEmpty)
-                    Container(
-                      width: double.infinity,
-                      height: 58,
-                      decoration: BoxDecoration(
-                        color: Colors.white10,
-                        borderRadius: BorderRadius.circular(29),
-                      ),
-                      child: Center(
-                        child: Text(
-                          'Preparing video · $_countdown s',
-                          style: const TextStyle(
-                            color: Colors.white54,
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.5,
-                          ),
-                        ),
-                      ),
-                    ),
-
-                  const SizedBox(height: 16),
-                  const MayaAdSlot(key: ValueKey('waiting_below_play')),
-                  const SizedBox(height: 14),
-
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
-                    decoration: BoxDecoration(
-                      color: AppThemes.kCardBg,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: AppThemes.kBorder),
-                    ),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      const Row(children: [
-                        Icon(Icons.movie_filter_outlined, color: AppThemes.kGreen, size: 18),
-                        SizedBox(width: 8),
-                        Text('Video details', style: TextStyle(fontFamily: 'Roboto', fontSize: 15,
-                          fontWeight: FontWeight.w700, letterSpacing: .1)),
-                      ]),
-                      const SizedBox(height: 14),
-                      const Text('File name', style: TextStyle(fontFamily: 'Roboto', fontSize: 12,
-                        fontWeight: FontWeight.w500, color: Colors.white60)),
-                      const SizedBox(height: 5),
-                      Text(_videoTitle, maxLines: 3, overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontFamily: 'Roboto', fontSize: 16,
-                          fontWeight: FontWeight.w700, height: 1.35, color: Colors.white)),
-                      const SizedBox(height: 14),
-                      const Divider(height: 1, color: Colors.white12),
-                      const SizedBox(height: 14),
-                      LayoutBuilder(builder: (context, constraints) {
-                        final wide = constraints.maxWidth >= 280 && MediaQuery.textScalerOf(context).scale(1) <= 1.3;
-                        final uploader = _previewDetailFact(Icons.person_outline_rounded, 'Uploaded by',
-                          _uploaderName, verified: _isOwnerVerified);
-                        final size = _previewDetailFact(Icons.sd_storage_outlined,
-                          _isCinema ? 'Quality / duration' : 'File size',
-                          _videoSize.isNotEmpty ? _videoSize : 'Not available');
-                        if (!wide) return Column(children: [uploader, const SizedBox(height: 14), size]);
-                        return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Expanded(child: uploader),
-                          const SizedBox(width: 14),
-                          Expanded(child: size),
-                        ]);
-                      }),
-                      if (_videoAge.isNotEmpty) ...[
-                        const SizedBox(height: 14),
-                        const Divider(height: 1, color: Colors.white12),
-                        const SizedBox(height: 14),
-                        _previewDetailFact(Icons.calendar_today_outlined, 'Uploaded', _videoAge),
-                      ],
-                    ]),
-                  ),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 46,
-                    child: OutlinedButton(
-                      onPressed: _shareStreamDirect,
-                      style: OutlinedButton.styleFrom(
-                        side: const BorderSide(
-                          color: AppThemes.kBorder,
-                          width: 1.2,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(23),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: const [
-                          Icon(Icons.share, color: AppThemes.kGreen, size: 18),
-                          SizedBox(width: 8),
-                          Text(
-                            'SHARE VIDEO',
-                            style: TextStyle(
-                              color: AppThemes.kGreen,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 1.2,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
+      backgroundColor:AppThemes.kBg,
+      appBar:AppBar(title:const MayaBrandTitle(section:'Preview'),actions:[
+        IconButton(tooltip:'Share video',icon:const Icon(Icons.share_outlined),onPressed:_shareStreamDirect),
+        IconButton(tooltip:'Home',icon:const Icon(Icons.home_outlined),onPressed:_goToHome),
+      ]),
+      body:SafeArea(child:SingleChildScrollView(
+        padding:const EdgeInsets.fromLTRB(12,8,12,20),
+        child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          ClipRRect(borderRadius:BorderRadius.circular(14),child:AspectRatio(aspectRatio:16/9,
+            child:Stack(fit:StackFit.expand,children:[
+              const ColoredBox(color:Colors.black),
+              _isCinema?_MayaPoster(thumb:_thumbnailUrl,title:_videoTitle,isSmall:false,sourceUrl:widget.targetUrl,fit:BoxFit.contain):
+                buildMediaThumbnail(_thumbnailUrl.isNotEmpty?_thumbnailUrl:null,_videoTitle,_streamUrl,
+                  sourceUrl:widget.targetUrl,loopPreview:true,onFrameCaptured:(b64){
+                    if(mounted&&_capturedThumbB64.isEmpty)setState(()=>_capturedThumbB64=b64);
+                  }),
+              if(!canPlay&&_resolveError.isEmpty&&!_isReadyToPlay)_buildProfessionalCountdown(),
+              if(canPlay)Center(child:SizedBox(width:174,child:_buildRedSnakePlayButton())),
+              if(_isResolving&&_isReadyToPlay&&_resolveError.isEmpty)const Center(child:CircularProgressIndicator()),
+              if(_resolveError.isNotEmpty)Center(child:Container(color:Colors.black87,padding:const EdgeInsets.all(12),
+                child:Text(_resolveError,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white)))),
+            ]))),
+          const SizedBox(height:10),
+          Text(_videoTitle,maxLines:3,overflow:TextOverflow.ellipsis,
+            style:const TextStyle(fontSize:20,fontWeight:FontWeight.w800,color:Colors.white)),
+          const SizedBox(height:6),
+          Row(children:[
+            Flexible(child:Text(_uploaderName,overflow:TextOverflow.ellipsis,style:const TextStyle(color:AppThemes.kGreen,fontWeight:FontWeight.w600))),
+            if(_isOwnerVerified)const Padding(padding:EdgeInsets.only(left:4),child:Icon(Icons.verified,size:16,color:AppThemes.kGreen)),
+            if(_videoSize.isNotEmpty)...[const SizedBox(width:10),Flexible(child:Text(_videoSize,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70)))],
+          ]),
+          if(_videoAge.isNotEmpty)Padding(padding:const EdgeInsets.only(top:6),child:Text(_videoAge,style:const TextStyle(color:Colors.white54,fontSize:12))),
+          const SizedBox(height:12),
+          const MayaAdSlot(key:ValueKey('waiting_above_play')),
+          const SizedBox(height:8),
+          Text(canPlay?'Tap Play on the preview to watch.':_resolveError.isNotEmpty?'Video unavailable.':_isResolving?'Loading video details…':'Preparing your video…',
+            textAlign:TextAlign.center,style:const TextStyle(color:Colors.white60,fontSize:12)),
+          const SizedBox(height:12),
+          const MayaAdSlot(key:ValueKey('waiting_below_play')),
+        ]),
+      )),
     );
   }
 }
