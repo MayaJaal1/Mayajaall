@@ -1175,7 +1175,6 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   String _category = 'all', _error = '';
   bool _loading = true;
   bool _ownerAvailable = false, _ownerPreview = false;
-  bool _viewChosen = false;
   String _catalogStatus = '';
   Timer? _autoRefresh;
   int _generation = 0;
@@ -1195,7 +1194,6 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         _rows.clear();
         _ownerAvailable = false;
         _ownerPreview = false;
-        _viewChosen = false;
         _category = 'all';
         _search.clear();
       });
@@ -1239,15 +1237,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         'category':_category,'q':_search.text.trim(),'page':'$page',
         if(owner)'view':'owner' else 'ready':'1',if(!owner)'sort':'release',
       }),headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
-      http.Response response;
-      if(!_viewChosen&&!_ownerPreview&&!more){
-        final candidate=await request(true);
-        if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=user?.uid)return;
-        _viewChosen=true;
-        if(candidate.statusCode==200){
-          _ownerPreview=true;response=candidate;
-        }else{response=await request(false);}
-      }else{response=await request(_ownerPreview);}
+      // Everyone starts with the same public, reviewed catalog. Owner preview is explicit.
+      final response=await request(_ownerPreview);
       if (response.statusCode != 200 || response.bodyBytes.length > 512 * 1024) {
         if (!mounted || generation != _generation) return;
         setState(() {
@@ -1275,12 +1266,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       if (FirebaseAuth.instance.currentUser?.uid != user?.uid) {
         throw StateError('Account changed');
       }
-      if (!_viewChosen && !_ownerPreview && data['ownerPreviewAvailable']==true) {
-        _viewChosen=true;
-        setState(()=>_ownerPreview=true);
-        await _load();
-        return;
-      }
+      if (_ownerPreview && data['ownerPreview']!=true) throw StateError('Owner preview not authorized');
       final rows = (data['items'] as List).whereType<Map>().where((row) =>
         (_ownerPreview ? row['draft']==true : row['draft']!=true&&row['playbackAvailable']==true) && row['id'] is String && row['title'] is String &&
         (_category=='all'||row['category']==_category))
@@ -1457,6 +1443,13 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
           if(uid==null||uid!=_catalogUid)return;
           Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(uid:uid,videosOnly:true)));
         })),
+      if (_ownerAvailable) Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:TextButton.icon(
+        icon:Icon(_ownerPreview?Icons.public:Icons.lock_outline),
+        label:Text(_ownerPreview?'View public Premiere':'Owner preview (private)'),
+        onPressed:_loading?null:(){
+          setState(()=>_ownerPreview=!_ownerPreview);
+          unawaited(_load());
+        })),
       if (_loading) const LinearProgressIndicator(),
       if (_catalogStatus.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         child: Text(_catalogStatus, style: const TextStyle(fontSize: 12, color: Colors.white60))),
@@ -1545,30 +1538,23 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       if(token==null||user?.uid!=uid)return;
       Future<http.Response> getPage(Map<String,String> query)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',query),
         headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
-      final privateFirst=await getPage({'view':'owner','page':'1','sort':'latest'});
-      if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
-      final response=privateFirst.statusCode==200?privateFirst:await getPage({'category':'all','page':'1','ready':'1','sort':'release'});
-      if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
-      if(response.statusCode==401||response.statusCode==403){setState(()=>_items=[]);return;}
-      if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
-      dynamic data=jsonDecode(response.body);
-      if(data is! Map||data['success']!=true||data['items'] is! List)return;
-      bool owner=data['ownerPreview']==true&&privateFirst.statusCode==200;
-      if(!owner&&data['ownerPreviewAvailable']==true){
-        final privateResponse=await getPage({'view':'owner','page':'1','sort':'latest'});
-        if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
-        if(privateResponse.statusCode==200&&privateResponse.bodyBytes.length<=512*1024){
-          final privateData=jsonDecode(privateResponse.body);
-          if(privateData is Map&&privateData['success']==true&&privateData['ownerPreview']==true&&privateData['items'] is List){
-            data=privateData;owner=true;
-          }
-        }
-      }
+      // Use the public feed for every account, including the owner. An empty
+      // verification batch does not mean there are no playable later entries.
       final seen=<String>{};
-      final rows=(data['items'] as List).whereType<Map>().where((row)=>(owner?row['draft']==true:row['draft']!=true&&row['playbackAvailable']==true)&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String))
-        .map((row)=>Map<String,dynamic>.from(row)).toList();
-      int time(Map<String,dynamic> row)=>row['publishedAt'] is num?(row['publishedAt'] as num).toInt():0;
-      rows.sort((a,b){final order=(b['releaseDate']?.toString()??'').compareTo(a['releaseDate']?.toString()??'');return order!=0?order:time(b).compareTo(time(a));});
+      final rows=<Map<String,dynamic>>[];
+      int? page=1;
+      for(var attempt=0;attempt<4&&page!=null&&rows.length<12;attempt++){
+        final current=page;
+        final response=await getPage({'category':'all','page':'$current','ready':'1','sort':'release'});
+        if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
+        if(response.statusCode==401||response.statusCode==403){setState(()=>_items=[]);return;}
+        if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
+        final data=jsonDecode(response.body);
+        if(data is! Map||data['success']!=true||data['items'] is! List||data['ownerPreview']==true)return;
+        rows.addAll((data['items'] as List).whereType<Map>().where((row)=>row['draft']!=true&&row['playbackAvailable']==true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String)).map((row)=>Map<String,dynamic>.from(row)));
+        final next=data['nextPage'];
+        page=next is int&&next>current?next:null;
+      }
       setState(()=>_items=rows.take(12).toList());
     }catch(_){}finally{if(generation==_generation)_busy=false;}
   }
@@ -1599,7 +1585,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
         ))),
         if(_items.isEmpty) Expanded(child:InkWell(onTap:()=>_open(),child:const Center(
           child:Text('No verified releases available yet',style:TextStyle(fontSize:12,color:Colors.white60))))),
-        if(_items.isNotEmpty) Padding(padding:const EdgeInsets.fromLTRB(12,0,12,4),child:Align(alignment:Alignment.centerLeft,child:Text(_items.first['draft']==true?'TOP 12 · CONNECTED CHANNEL (PRIVATE)':'TOP 12 · LATEST VERIFIED RELEASES',style:const TextStyle(color:AppThemes.kDimGreen,fontSize:10,fontWeight:FontWeight.w700,letterSpacing:.6)))),
+        if(_items.isNotEmpty) Padding(padding:const EdgeInsets.fromLTRB(12,0,12,4),child:Align(alignment:Alignment.centerLeft,child:Text('TOP 12 · LATEST VERIFIED RELEASES',style:const TextStyle(color:AppThemes.kDimGreen,fontSize:10,fontWeight:FontWeight.w700,letterSpacing:.6)))),
         if(_items.isNotEmpty) Expanded(child:LayoutBuilder(builder:(context,box){
           final repeat=_items.length<2?1:(box.maxWidth/(_items.length*112)).ceil()+4;
           return Listener(
