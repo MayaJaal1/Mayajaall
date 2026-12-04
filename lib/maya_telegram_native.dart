@@ -233,6 +233,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   final _input=TextEditingController();
   final _compose=TextEditingController();
   bool _sending=false;
+  bool _freshTelegramLogin=false;
   Map<String,dynamic>? _replyTo;
   Completer<bool>? _playGate;
   StreamSubscription<String>? _authSub;
@@ -406,6 +407,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _auth(String state) async {
     if(!_valid)return;
     if(state==_state)return;
+    if(const ['authorizationStateWaitPhoneNumber','authorizationStateWaitCode','authorizationStateWaitPassword',
+      'authorizationStateWaitEmailAddress','authorizationStateWaitEmailCode'].contains(state)) _freshTelegramLogin=true;
     _input.clear();
     setState(()=>_state=state);
     try {
@@ -430,7 +433,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           'system_version':'','application_version':'MayaJaal',
         });
       }else if(state=='authorizationStateReady'){
-        if(_browse) { await _loadChats(); } else { await _openVideo(); }
+        if(_browse) { await _loadChats(); } else {
+          setState(()=>_status='Telegram connected. Checking your video…');
+          await _openVideo();
+        }
       }else{
         if(_valid)setState(()=>_status='Sign in directly to Telegram on this device.');
       }
@@ -626,139 +632,67 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       ]))),
     ]);
   }
-  Future<Map<String,dynamic>> _resolvePremiereMessage() async {
+  Future<Map<String,dynamic>?> _tryMessageLink() async {
     try {
       final info=await _td.request('getMessageLinkInfo',{'url':widget.messageUrl});
       if(info['message'] is Map)return info;
     }catch(_){}
-    if(!_valid||widget.inviteLink.isEmpty)throw StateError('Channel access required');
+    return null;
+  }
+  Future<Map<String,dynamic>> _resolvePremiereMessage() async {
+    // A successful direct read is enough; never require membership unnecessarily.
+    final existing=await _tryMessageLink();
+    if(!_valid)throw StateError('Screen closed');
+    final offerOnLogin=_freshTelegramLogin;
+    _freshTelegramLogin=false;
+    if(existing!=null&&!offerOnLogin)return existing;
     final invite=Uri.tryParse(widget.inviteLink);
     if(invite==null||invite.scheme!='https'||invite.host!='t.me'||invite.hasPort||invite.userInfo.isNotEmpty||invite.hasQuery||invite.hasFragment||
-       !RegExp(r'^/(?:\+|joinchat/)[A-Za-z0-9_-]{8,128}
-    if(_opening||_downloading||!_valid)return;
-    _opening=true;
-    _seconds=10;
-    try{
-      setState(()=>_status='Checking your channel access…');
-      final info=selected==null?await _resolvePremiereMessage():null;
-      if(!_valid)return;
-      final message=selected??info?['message'];
-      if(message is! Map)throw StateError('Message unavailable');
-      // Do not export protected or paid media through a custom HTTP bridge.
-      if(message['can_be_saved']!=true)throw StateError('Protected media');
-      _videoTitle=message is Map<String,dynamic>?_messageText(message):'';
-      final content=message['content'];
-      if(content is! Map)throw StateError('Not a video');
-      final typed=Map<String,dynamic>.from(message);
-      final media=_videoMedia(typed);
-      if(media==null)throw StateError('Unsupported media');
-      final file=_videoFile(typed);
-      if(file is! Map||file['id'] is! int||file['size'] is! int||(file['size'] as int)<=0)throw StateError('No media file');
-      final declaredMime=media['mime_type']?.toString()??'';
-      final name=media['file_name']?.toString().toLowerCase()??'';
-      final mime=declaredMime.startsWith('video/')?declaredMime:name.endsWith('.mkv')?'video/x-matroska':name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':'video/mp4';
-      final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
-      _range=range;
-      // A reported size does not prove that Telegram can deliver bytes.
-      // Verify a small initial segment using the authenticated local session.
-      final probeCount=min(65536,file['size'] as int);
-      await _td.request('downloadFile',{'file_id':file['id'],'priority':32,'offset':0,'limit':probeCount,'synchronous':true},const Duration(seconds:45));
-      if(!_valid||!identical(_range,range))return;
-      final probe=await _td.request('readFilePart',{'file_id':file['id'],'offset':0,'count':probeCount});
-      final data=probe['data'];
-      if(data is! String||base64Decode(data).isEmpty)throw StateError('Video bytes unavailable');
-      if(!_valid||!identical(_range,range))return;
-      final url=await range.start();
-      if(!_valid)return;
-      setState(()=>_status='Preparing Telegram video…');
-      final gate=Completer<bool>();_playGate=gate;
-      _clock=Timer.periodic(const Duration(seconds:1),(timer){
-        if(!_valid){timer.cancel();return;}
-        if(WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed||ModalRoute.of(context)?.isCurrent!=true)return;
-        if(_seconds>0)setState(()=>_seconds--);
-        if(_seconds==0)timer.cancel();
-      });
-      if(!await gate.future||!_valid||!identical(_range,range))return;
-      _playGate=null;_clock?.cancel();
-      final duration=media['duration'];
-      final title=_videoTitle.trim().isNotEmpty?_videoTitle.trim():widget.title;
-      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>NativeVideoPlayerScreen(
-        videoUrl:url.toString(),title:title,uploader:'Telegram',
-        sourcePageUrl:'',videoId:'',privateTelegram:true,
-        sourceDuration:Duration(seconds:duration is int&&duration>0?duration:0),
-      )));
-      if(!_valid)return;
-      await _closeVideo();
-      if(!_browse&&mounted)Navigator.of(context).pop();
-    }catch(_){
-      _clock?.cancel();
-      await _closeVideo();
-      if(_valid)setState(()=>_status='Video unavailable. Check Telegram channel membership, content permissions and device codec support. Tap the video again to retry, or use Download if permitted.');
+       !RegExp(r'^/(?:\+|joinchat/)[A-Za-z0-9_-]{8,128}$').hasMatch(invite.path)){
+      if(existing!=null)return existing;
+      throw StateError('Telegram channel access required');
     }
-  }
-  @override void dispose(){
-    _stopped=true;
-    _clock?.cancel();final gate=_playGate;_playGate=null;if(gate!=null&&!gate.isCompleted)gate.complete(false);
-    _input.dispose();_search.dispose();_compose.dispose();
-    unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());unawaited(_messageSub?.cancel());
-    unawaited(()async{
-      try{await _range?.close();}
-      finally{if(_ownsSession){try{await _td.close();}finally{_sessionBusy=false;}}}
-    }());
-    super.dispose();
-  }
-  @override Widget build(BuildContext context){
-    final phone=_state=='authorizationStateWaitPhoneNumber';
-    final password=_state=='authorizationStateWaitPassword';
-    final email=_state=='authorizationStateWaitEmailAddress';
-    final input=phone||password||email||const ['authorizationStateWaitCode','authorizationStateWaitEmailCode'].contains(_state);
-    return Scaffold(
-      backgroundColor:AppThemes.kBg,
-      appBar:AppBar(title:const MayaBrandTitle(section:'Telegram'),actions:[
-        if(_browse&&_opening)IconButton(tooltip:'Close video',icon:const Icon(Icons.close),onPressed:()=>unawaited(_closeVideo())),
-        if(_browse&&!_opening&&_state=='authorizationStateReady')IconButton(tooltip:'Refresh',icon:const Icon(Icons.refresh),onPressed:_browseBusy?null:()=>unawaited(_chatId==null?_loadChats():_loadMessages({'id':_chatId,'title':_chatTitle}))),
-      ]),
-      body:SafeArea(child:_browse&&!_opening&&_state=='authorizationStateReady'?_browser():Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:440),child:Column(
-        mainAxisSize:MainAxisSize.min,children:[
-          Container(width:88,height:88,padding:const EdgeInsets.all(5),decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(24),border:Border.all(color:AppThemes.kGreen.withValues(alpha:.55))),child:ClipRRect(borderRadius:BorderRadius.circular(19),child:Image.asset('assets/icon/logo.png',fit:BoxFit.cover))),
-          const SizedBox(height:20),const Text('MayaJaal',style:TextStyle(fontFamily:'Roboto',fontSize:34,fontWeight:FontWeight.w800,letterSpacing:-1.2)),
-          const SizedBox(height:6),Text(_opening?'Preparing your video':'Connect Telegram',style:const TextStyle(fontSize:20,fontWeight:FontWeight.w600,color:AppThemes.kGreen)),
-          const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
-          if(!_ownsSession&&!_waitingSession&&!_opening) TextButton(onPressed:()=>unawaited(_start()),child:const Text('Retry connection')),
-          if(_opening&&_seconds>0)Text('Preparing · '+_seconds.toString()+' seconds'),
-          if(_opening&&_seconds==0&&_playGate!=null) FilledButton.icon(
-            icon:const Icon(Icons.play_arrow_rounded),label:const Text('Play video'),
-            onPressed:(){final gate=_playGate;if(gate!=null&&!gate.isCompleted)gate.complete(true);}),
-          if(input)...[
-            const SizedBox(height:16),
-            TextField(controller:_input,obscureText:password||(!phone&&!email),
-              autocorrect:false,enableSuggestions:false,autofillHints:phone?const [AutofillHints.telephoneNumber]:_state=='authorizationStateWaitCode'?const [AutofillHints.oneTimeCode]:null,
-              keyboardType:phone?TextInputType.phone:email?TextInputType.emailAddress:TextInputType.text,
-              decoration:InputDecoration(labelText:phone?'Telegram phone number (+ country code)':password?'Telegram two-step password':email?'Telegram email address':'Telegram verification code')),
-            const SizedBox(height:16),SizedBox(width:double.infinity,child:FilledButton(onPressed:_busy?null:_submit,child:Text(_busy?'Connecting…':phone?'Request verification code':'Verify and continue'))),
-            if(_state=='authorizationStateWaitCode')const Padding(padding:EdgeInsets.only(top:12),child:Text('Telegram decides where to deliver the code: an existing Telegram session, email or another supported method.',textAlign:TextAlign.center)),
-          ],
-          const SizedBox(height:12),
-          const Text('Telegram authentication stays on your device. Channel access is checked by Telegram.',textAlign:TextAlign.center,style:TextStyle(fontSize:12,color:Colors.white60,height:1.5)),
-        ],
-      ))))),
-    );
-  }
-}
-).hasMatch(invite.path))throw StateError('Invalid invitation');
-    final info=await _td.request('checkChatInviteLink',{'invite_link':invite.toString()});
-    if(!_valid)throw StateError('Screen closed');
-    if(info['subscription_info']!=null)throw StateError('Paid channel requires Telegram approval');
-    final name=info['title']?.toString()??'Telegram channel';
-    final agreed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-      title:Text('Join '+name+'?'),
-      content:const Text('Use your Telegram account to join this channel and watch permitted videos inside MayaJaal. Telegram may require administrator approval.'),
-      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
-        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Join channel'))]));
-    if(agreed!=true||!_valid)throw StateError('Channel access not granted');
-    await _td.request('joinChatByInviteLink',{'invite_link':invite.toString()});
-    if(!_valid)throw StateError('Screen closed');
-    return _td.request('getMessageLinkInfo',{'url':widget.messageUrl});
+    try {
+      final info=await _td.request('checkChatInviteLink',{'invite_link':invite.toString()});
+      if(!_valid)throw StateError('Screen closed');
+      if(info['subscription_info']!=null){
+        if(existing!=null)return existing;
+        throw StateError('Telegram subscription required');
+      }
+      // Avoid offering to join again when Telegram already reports membership.
+      final chatId=info['chat_id'];
+      if(chatId is int&&chatId!=0){
+        try {
+          final me=await _td.request('getMe');
+          final member=await _td.request('getChatMember',{'chat_id':chatId,'member_id':{'@type':'messageSenderUser','user_id':me['id']}});
+          final status=member['status'];
+          if(status is Map&&const ['chatMemberStatusMember','chatMemberStatusAdministrator','chatMemberStatusCreator'].contains(status['@type'])){
+            final direct=existing??await _tryMessageLink();
+            if(direct!=null)return direct;
+            throw StateError('Video unavailable to this member');
+          }
+        }catch(_){}
+      }
+      if(!_valid)throw StateError('Screen closed');
+      final name=info['title']?.toString()??'Telegram channel';
+      final agreed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:Text('Join '+name+'?'),
+        content:const Text('Join with your Telegram account, or skip and watch if Telegram already allows access. Some channels need administrator approval.'),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Skip')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Join channel'))]));
+      if(!_valid)throw StateError('Screen closed');
+      if(agreed==true){
+        try{await _td.request('joinChatByInviteLink',{'invite_link':invite.toString()});}
+        catch(_){/* Telegram may already have a pending join request. Check access below. */}
+      }
+      final direct=await _tryMessageLink();
+      if(direct!=null)return direct;
+      if(existing!=null)return existing;
+      throw StateError('Telegram channel access required');
+    }catch(_){
+      if(existing!=null)return existing;
+      throw StateError('Telegram channel access required or awaiting approval');
+    }
   }
   Future<void> _openVideo([Map<String,dynamic>? selected]) async {
     if(_opening||_downloading||!_valid)return;
@@ -816,10 +750,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(!_valid)return;
       await _closeVideo();
       if(!_browse&&mounted)Navigator.of(context).pop();
-    }catch(_){
+    }catch(e){
       _clock?.cancel();
       await _closeVideo();
-      if(_valid)setState(()=>_status='Video unavailable. Check Telegram channel membership, content permissions and device codec support. Tap the video again to retry, or use Download if permitted.');
+      if(_valid)setState(()=>_status=e is StateError&&e.message.toString().startsWith('Telegram channel access')
+        ?'This video needs Telegram channel access or administrator approval. Retry when available.'
+        :'Video unavailable. Check Telegram access, content permissions and device codec support. Retry or use Download if permitted.');
     }
   }
   @override void dispose(){
@@ -848,9 +784,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         mainAxisSize:MainAxisSize.min,children:[
           Container(width:88,height:88,padding:const EdgeInsets.all(5),decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(24),border:Border.all(color:AppThemes.kGreen.withValues(alpha:.55))),child:ClipRRect(borderRadius:BorderRadius.circular(19),child:Image.asset('assets/icon/logo.png',fit:BoxFit.cover))),
           const SizedBox(height:20),const Text('MayaJaal',style:TextStyle(fontFamily:'Roboto',fontSize:34,fontWeight:FontWeight.w800,letterSpacing:-1.2)),
-          const SizedBox(height:6),Text(_opening?'Preparing your video':'Connect Telegram',style:const TextStyle(fontSize:20,fontWeight:FontWeight.w600,color:AppThemes.kGreen)),
+          const SizedBox(height:6),Text(_opening?'Preparing your video':_state=='authorizationStateReady'?'Telegram connected':'Connect Telegram',style:const TextStyle(fontSize:20,fontWeight:FontWeight.w600,color:AppThemes.kGreen)),
           const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
           if(!_ownsSession&&!_waitingSession&&!_opening) TextButton(onPressed:()=>unawaited(_start()),child:const Text('Retry connection')),
+          if(!_browse&&!_opening&&_state=='authorizationStateReady') TextButton(onPressed:()=>unawaited(_openVideo()),child:const Text('Retry video / join channel')),
           if(_opening&&_seconds>0)Text('Preparing · '+_seconds.toString()+' seconds'),
           if(_opening&&_seconds==0&&_playGate!=null) FilledButton.icon(
             icon:const Icon(Icons.play_arrow_rounded),label:const Text('Play video'),
