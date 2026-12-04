@@ -568,7 +568,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       }
       if(!_valid||_chatId!=id)return;
       setState((){
-        final byId=<int,Map<String,dynamic>>{for(final item in _messages)if(item['id'] is int)item['id'] as int:item};
+        final byId=<int,Map<String,dynamic>>{for(final item in _messages)if(item['id'] is int)(item['id'] as int):item};
         for(final item in collected){byId.putIfAbsent(item['id'] as int,()=>item);}
         _messages=byId.values.toList()..sort((a,b)=>(b['id'] as int).compareTo(a['id'] as int));
         _hasOlderMessages=collected.isNotEmpty||(!older&&_messages.isNotEmpty&&_hasOlderMessages);
@@ -691,7 +691,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                     ]),
                     if(stamp!=null)Align(alignment:Alignment.centerRight,child:Text(MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(stamp)),style:const TextStyle(color:Colors.white38,fontSize:11))),
                   ])),
-                ]))))));
+                ])))));
       }))),
       if(_chatId!=null&&!widget.videosOnly&&_canWriteChat&&_replyTo!=null) ListTile(
         dense:true,leading:const Icon(Icons.reply),title:Text(_messageText(_replyTo!),maxLines:1,overflow:TextOverflow.ellipsis),
