@@ -7923,12 +7923,13 @@ class StreamPreviewScreen extends StatefulWidget {
   final Widget? telegramPoster;
   final Future<void> Function(BuildContext)? onTelegramShare;
   final String localTelegramPoster, localTelegramDetails, localTelegramQuality, localTelegramDuration;
-  const StreamPreviewScreen({super.key, required this.targetUrl,
+  final String? catalogReferral;
+  const StreamPreviewScreen({super.key, required this.targetUrl, this.catalogReferral,
     this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio})
     :localTelegramPlayer=null,telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen player,
     this.telegramPoster,this.onTelegramShare,this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
-    :localTelegramPlayer=player,targetUrl='',initialTitle='',initialThumbnail='',preferredAudio=null;
+    :catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialTitle='',initialThumbnail='',preferredAudio=null;
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
 }
@@ -8394,7 +8395,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
           videoUrl: '', title: _videoTitle, uploader: 'Cinema',
           sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,preferredAudio:widget.preferredAudio,
-          preparedPlayback: session,
+          preparedPlayback: session, catalogReferral: widget.catalogReferral,
         )));
       } finally {
         if (mounted) { setState(() => _loadingPlayback = false); _startCountdown(); }
@@ -8606,20 +8607,37 @@ String? _mayaCatalogShareId(Uri? uri) {
 }
 
 class _MayaCatalogReferralEntry extends StatefulWidget {
-  const _MayaCatalogReferralEntry({required this.id});
-  final String id;
+  const _MayaCatalogReferralEntry({this.id, this.alias});
+  final String? id;
+  final Uri? alias;
   @override
   State<_MayaCatalogReferralEntry> createState() => _MayaCatalogReferralEntryState();
 }
 
 class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
-  late Future<Uri> _target = _resolve();
-  Future<Uri> _resolve() async {
+  late Future<({Uri uri, String? referral})> _target = _resolve();
+  Future<({Uri uri, String? referral})> _resolve() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw const HttpException('Sign in required.');
     final token = await user.getIdToken();
     if (token == null || token.isEmpty) throw const HttpException('Sign in required.');
-    final response = await http.get(Uri.parse('$kBackendBaseUrl/api/catalog-share/' + widget.id),
+    var referral = widget.id;
+    final alias = widget.alias;
+    if (alias != null) {
+      final lookup = await http.get(
+        Uri.parse('$kBackendBaseUrl/api/catalog-share/alias/${alias.pathSegments.last}')
+            .replace(queryParameters: {'t': alias.queryParameters['t']}),
+        headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'},
+      ).timeout(const Duration(seconds: 20));
+      if (lookup.statusCode != 200) throw const HttpException('Referral unavailable.');
+      final result = jsonDecode(lookup.body);
+      final id = result is Map ? result['referral'] : null;
+      if (id is! String || !RegExp(r'^[a-f0-9]{36}$').hasMatch(id)) {
+        throw const HttpException('Invalid referral.');
+      }
+      referral = id;
+    }
+    final response = await http.get(Uri.parse('$kBackendBaseUrl/api/catalog-share/$referral'),
       headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'})
       .timeout(const Duration(seconds: 20));
     if (FirebaseAuth.instance.currentUser?.uid != user.uid ||
@@ -8632,28 +8650,32 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
     if (data['earningsEnabled'] == true) {
       if (!_mayaCatalogReferralLink(uri, hostedOnly: true) ||
           uri.host != 'www.mayajaal.online' ||
-          uri.queryParameters['ref'] != widget.id) throw const HttpException('Invalid referral.');
-      return uri;
+          uri.queryParameters['ref'] != referral) throw const HttpException('Invalid referral.');
+      return (uri: uri, referral: data['rewardMode'] == 'catalog-watch' ? referral : null);
     }
     if (data['playbackMode'] == 'telegram-premiere' && uri.scheme == 'https' &&
         uri.host == 't.me' && uri.port == 443 && uri.userInfo.isEmpty && !uri.hasQuery &&
         !uri.hasFragment && RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$').hasMatch(uri.path)) {
-      return uri;
+      return (uri: uri, referral: data['rewardMode'] == 'catalog-watch' ? referral : null);
     }
     if (!MayaCatalogSource.isWatchUri(uri) && !_mayaPublicTelegramPost(uri)) {
       throw const HttpException('This source cannot be played in the app.');
     }
-    return uri;
+    return (uri: uri, referral: data['rewardMode'] == 'catalog-watch' ? referral : null);
   }
   @override
-  Widget build(BuildContext context) => FutureBuilder<Uri>(
+  Widget build(BuildContext context) => FutureBuilder<({Uri uri, String? referral})>(
     future: _target,
     builder: (context, snapshot) {
       if (snapshot.connectionState == ConnectionState.done && snapshot.hasData) {
-        final target = snapshot.data!;
+        final (:uri, :referral) = snapshot.data!;
+        final target = uri;
         final uid = FirebaseAuth.instance.currentUser?.uid;
-        if (uid != null && target.host == 't.me' && target.path.startsWith('/c/')) {
-          return MayaTelegramNativeScreen(uid: uid, messageUrl: target.toString(), title: 'MayaJaal Premiere', videosOnly: true);
+        if (uid != null && target.host == 't.me' && (target.path.startsWith('/c/') || _mayaPublicTelegramPost(target))) {
+          return MayaTelegramNativeScreen(uid: uid, messageUrl: target.toString(), title: 'Telegram video', videosOnly: true, catalogReferral: referral);
+        }
+        if (referral != null && MayaCatalogSource.isWatchUri(target)) {
+          return StreamPreviewScreen(targetUrl: target.toString(), catalogReferral: referral);
         }
         return _mayaLinkScreen(target.toString());
       }
@@ -8683,10 +8705,20 @@ bool _mayaPublicTelegramPost(Uri uri) =>
   uri.userInfo.isEmpty && !uri.hasQuery && !uri.hasFragment &&
   RegExp(r'^/[a-zA-Z][a-zA-Z0-9_]{3,31}/[1-9][0-9]{0,15}$').hasMatch(uri.path);
 
+bool _isMayaCatalogAlias(Uri uri) =>
+    uri.scheme == 'https' && uri.port == 443 && uri.userInfo.isEmpty &&
+    const {'mayajaal.online', 'www.mayajaal.online'}.contains(uri.host) &&
+    !uri.hasFragment && RegExp(r'^/v/[a-f0-9]{8}$').hasMatch(uri.path) &&
+    uri.queryParametersAll.length == 1 && uri.queryParametersAll['t']?.length == 1 &&
+    RegExp(r'^9999999999\.[a-f0-9]{32}$').hasMatch(uri.queryParameters['t'] ?? '');
+
 Widget _mayaLinkScreen(String target) {
   final uri = Uri.tryParse(target);
   final referralId = _mayaCatalogShareId(uri);
   if (referralId != null) return _MayaCatalogReferralEntry(id: referralId);
+  if (uri != null && _isMayaCatalogAlias(uri)) {
+    return _MayaCatalogReferralEntry(alias: uri);
+  }
   final telegramUid = FirebaseAuth.instance.currentUser?.uid;
   if (uri != null && telegramUid != null && _mayaPublicTelegramPost(uri)) {
     return MayaTelegramNativeScreen(uid: telegramUid, messageUrl: uri.toString(),
@@ -12611,7 +12643,9 @@ Duration _mayaSourceDuration(dynamic seconds, [String label = '']) {
 
 Widget _mayaPlaybackEntry(String source) {
   final local = Uri.tryParse(source);
-  if (_mayaCatalogShareId(local) != null) return _mayaLinkScreen(source);
+  if (_mayaCatalogShareId(local) != null || (local != null && _isMayaCatalogAlias(local))) {
+    return _mayaLinkScreen(source);
+  }
   if (MayaCatalogSource.isWatchUri(local)) {
     return MayaCatalogDetailScreen(source: local!);
   }
@@ -12657,6 +12691,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final bool restorePaused;
   final MayaCinemaSession? preparedPlayback;
   final String? preferredAudio;
+  final String? catalogReferral;
 
   const NativeVideoPlayerScreen({
     super.key,
@@ -12679,6 +12714,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.restorePaused=false,
     this.preparedPlayback,
     this.preferredAudio,
+    this.catalogReferral,
   });
 
   @override
@@ -13358,14 +13394,73 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
   }
 
+  String? _catalogWatchSession;
+  String? _catalogWatchUid;
+
+  Future<void> _reportCatalogWatch(String referral) async {
+    _viewReportInFlight = true;
+    _viewReportAttempts++;
+    _nextViewReport = DateTime.now().add(const Duration(seconds: 12));
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null || (_catalogWatchUid != null && user.uid != _catalogWatchUid)) return;
+      final token = await user.getIdToken();
+      if (token == null || !mounted) return;
+      final session = _catalogWatchSession;
+      final device = await DeviceIdHelper.get();
+      final response = await http.post(
+        Uri.parse('$kBackendBaseUrl/api/catalog-share/$referral/watch'),
+        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'action': session == null ? 'start' : 'complete',
+          'deviceId': device,
+          if (session != null) 'session': session,
+          if (session != null) 'playedSeconds': _watchedSeconds,
+        }),
+      ).timeout(const Duration(seconds: 20));
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+      if (response.statusCode == 403 && session != null) {
+        _catalogWatchSession = null;
+        _watchedSeconds = 0;
+        return;
+      }
+      if (response.statusCode != 200) return;
+      final data = jsonDecode(response.body);
+      if (data is! Map || data['success'] != true) return;
+      if (data['counted'] is bool) {
+        _viewReported = true;
+      } else if (session == null && data['session'] is String) {
+        _catalogWatchUid = user.uid;
+        _catalogWatchSession = data['session'] as String;
+        _watchedSeconds = 0;
+        _viewReportAttempts = 0;
+        _nextViewReport = DateTime.now();
+      }
+    } catch (_) {
+      debugPrint('Catalog view report not confirmed');
+    } finally {
+      _viewReportInFlight = false;
+    }
+  }
+
   void _startWatchTracking() {
-    if(widget.privateTelegram)return;
+    final referral = widget.catalogReferral;
+    if (widget.privateTelegram && referral == null) return;
     _watchTimer?.cancel();
     _watchTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted || _social || _channelVideo || _cinema) return;
+      if (!mounted || (referral == null && (_social || _channelVideo || _cinema))) return;
       final playing = _directPlayer?.value.isPlaying ??
           _betterPlayerController?.isPlaying() ?? false;
       if (!playing) return;
+      if (referral != null) {
+        if (_catalogWatchSession != null && _watchedSeconds < 10) _watchedSeconds++;
+        if (!_viewReported && !_viewReportInFlight && _viewReportAttempts < 4 &&
+            !DateTime.now().isBefore(_nextViewReport) &&
+            (_catalogWatchSession == null || _watchedSeconds >= 10)) {
+          unawaited(_reportCatalogWatch(referral));
+        }
+        return;
+      }
       if (_watchedSeconds < 10) _watchedSeconds++;
       if (_watchedSeconds >= 10 && !_viewReported &&
           !_viewReportInFlight && _viewReportAttempts < 4 &&

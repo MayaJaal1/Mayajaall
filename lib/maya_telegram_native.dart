@@ -234,11 +234,12 @@ class _TelegramRangeStream {
 class MayaTelegramNativeScreen extends StatefulWidget {
   final String messageUrl, title, uid;
   final bool videosOnly, groupsOnly, premiereAds;
+  final String? catalogReferral;
   final Future<void> Function(BuildContext)? shareVideo;
   final VoidCallback? onExit;
   final ValueChanged<bool>? onChatVisibilityChanged;
   const MayaTelegramNativeScreen({super.key, this.messageUrl='',
-    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.shareVideo,this.onExit,this.onChatVisibilityChanged});
+    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.shareVideo,this.onExit,this.onChatVisibilityChanged});
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
@@ -1767,7 +1768,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         localTelegramQuality:media['height'] is int&&(media['height'] as int)>0?'${media['height']}p':'',
         localTelegramDuration:seconds>0?'${seconds~/3600}h ${(seconds%3600)~/60}m':'',
         player:NativeVideoPlayerScreen(videoUrl:url.toString(),title:title,uploader:_chatTitle.isNotEmpty?_chatTitle:'Telegram',
-          sourcePageUrl:'',videoId:'',privateTelegram:true,onTelegramShare:widget.shareVideo,telegramAdsAllowed:_communityAds||widget.premiereAds,sourceDuration:Duration(seconds:seconds)),
+          sourcePageUrl:'',videoId:'',privateTelegram:true,catalogReferral:widget.catalogReferral,onTelegramShare:widget.shareVideo,telegramAdsAllowed:_communityAds||widget.premiereAds,sourceDuration:Duration(seconds:seconds)),
       )));
       if(!_valid)return;
       await _closeVideo();
