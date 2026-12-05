@@ -625,7 +625,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     );
     final path = picked?.files.single.path;
     if (!_valid || _chatId != chat || path == null) return;
-    await _td.request('editMessageMedia', {
+    final updated = await _td.request('editMessageMedia', {
       'chat_id': chat,
       'message_id': message,
       if (post['reply_markup'] is Map) 'reply_markup': post['reply_markup'],
@@ -635,6 +635,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
           '@type': 'inputVideo',
           'video': {'@type': 'inputFileId', 'id': file!['id']},
           'cover': {'@type': 'inputFileLocal', 'path': path},
+          'start_timestamp': content['start_timestamp'] ?? 0,
           'duration': video['duration'] ?? 0,
           'width': video['width'] ?? 0,
           'height': video['height'] ?? 0,
@@ -645,7 +646,12 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
         'has_spoiler': content['has_spoiler'] == true,
       },
     }, const Duration(seconds: 45));
-    _communityNotice('Video cover updated.');
+    if (!_valid || _chatId != chat) return;
+    final index = _messages.indexWhere((row) => row['id'] == message);
+    if (index >= 0 && updated['@type'] == 'message' && updated['id'] == message) {
+      setState(() => _messages[index] = updated);
+    }
+    _communityNotice('Video thumbnail updated.');
   }
 
   Future<void> _forwardPost(

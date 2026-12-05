@@ -842,6 +842,29 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           if(ids is List)chatIds.addAll(ids.whereType<int>());
         }catch(_){}
       }));
+      if (ownedOnly && _valid) {
+        try {
+          final owned = await _td.request('getOwnedBots', const {}, const Duration(seconds: 8));
+          final users = owned['user_ids'];
+          if (users is List) {
+            final ids = users.whereType<int>().toList();
+            for (var index = 0; index < ids.length && _valid; index += 12) {
+              await Future.wait(ids.skip(index).take(12).map((user) async {
+                try {
+                  final chat = await _td.request('createPrivateChat', {'user_id': user, 'force': false},
+                    const Duration(seconds: 5));
+                  final id = chat['id'];
+                  if (id is int) {
+                    _ownedBotChats.add(id);
+                    _botChats.add(id);
+                    chatIds.add(id);
+                  }
+                } catch (_) {}
+              }));
+            }
+          }
+        } catch (_) {}
+      }
       if(!_valid || widget.groupsOnly != ownedOnly)return;
       final chats=<Map<String,dynamic>>[];
       final allIds=chatIds.toList();
@@ -1207,17 +1230,43 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(p==null||!await File(p).exists())return;
       if(!_valid||_chatId!=id)return;
       final caption=_compose.text.trim();
-      final allowed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-        title:Text(_isChannelChat?'Publish to '+_chatTitle:'Send to '+_chatTitle),
-        content:Text(file.name+(caption.isEmpty?'':'\n\n'+caption)),
-        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Send'))]));
+      String? cover;
+      final allowed = await showModalBottomSheet<bool>(context: context, showDragHandle: true,
+        isScrollControlled: true, builder: (sheet) => StatefulBuilder(builder: (sheet, update) =>
+          SafeArea(child: SingleChildScrollView(child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text(_isChannelChat ? 'Publish to $_chatTitle' : 'Send to $_chatTitle',
+                style: Theme.of(sheet).textTheme.titleLarge),
+              const SizedBox(height: 10),
+              Text(file.name, style: Theme.of(sheet).textTheme.titleSmall),
+              if (caption.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(caption)),
+              if (mode == 'video') ...[
+                if (cover != null) Padding(padding: const EdgeInsets.only(top: 12), child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.file(File(cover!), height: 140, fit: BoxFit.contain),
+                )),
+                TextButton.icon(icon: const Icon(Icons.add_photo_alternate_outlined),
+                  label: Text(cover == null ? 'Choose thumbnail' : 'Change thumbnail'),
+                  onPressed: () async {
+                    final picked = await FilePicker.platform.pickFiles(type: FileType.image);
+                    final path = picked?.files.single.path;
+                    if (sheet.mounted && path != null) update(() => cover = path);
+                  }),
+              ],
+              const SizedBox(height: 12),
+              FilledButton.icon(onPressed: () => Navigator.pop(sheet, true),
+                icon: const Icon(Icons.send_rounded), label: const Text('Send')),
+            ]),
+          )))));
       if(allowed!=true||!_valid||_chatId!=id)return;
       final formatted=await _formatted(caption);
       if(!_valid||_chatId!=id)return;
       final local = {'@type': 'inputFileLocal', 'path': p};
       final media = switch (mode) {
         'photo' => {'@type': 'inputPhoto', 'photo': local},
-        'video' => {'@type': 'inputVideo', 'video': local, 'supports_streaming': true},
+        'video' => {'@type': 'inputVideo', 'video': local, 'supports_streaming': true,
+          if (cover != null) 'cover': {'@type': 'inputFileLocal', 'path': cover}},
         _ => {'@type': 'inputDocument', 'document': local, 'disable_content_type_detection': true},
       };
       await _sendContent({'@type': mode=='photo'?'inputMessagePhoto':mode=='video'?'inputMessageVideo':'inputMessageDocument',
@@ -1422,7 +1471,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         if (properties['can_be_edited'] == true && (isText || hasCaption)) ListTile(leading: const Icon(Icons.edit_outlined),
           title: Text(isText ? 'Edit message' : 'Edit caption'), onTap: () => Navigator.pop(sheet, 'edit')),
         if (properties['can_edit_media'] == true && body is Map && body['@type'] == 'messageVideo')
-          ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Change video cover'),
+          ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Change thumbnail'),
             onTap: () => Navigator.pop(sheet, 'cover')),
         if (text.isNotEmpty && saveable) ListTile(leading: const Icon(Icons.copy), title: const Text('Copy text'), onTap: () => Navigator.pop(sheet, 'copy')),
         if (_isVideo(message) && saveable) ListTile(leading: const Icon(Icons.download), title: const Text('Download video'), onTap: () => Navigator.pop(sheet, 'download')),
@@ -1766,7 +1815,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
       _range=range;
       unawaited(_td.request('downloadFile', {'file_id': file['id'], 'priority': 20,
-        'offset': 0, 'limit': min(65536, file['size'] as int), 'synchronous': false},
+        'offset': 0, 'limit': min(widget.premiereAds ? 2 * 1024 * 1024 : 1024 * 1024, file['size'] as int),
+        'synchronous': false},
         const Duration(seconds: 5)).then<void>((_) {}, onError: (Object _) {}));
       final url=await range.start();
       if(!_valid)return;
