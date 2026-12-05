@@ -42,12 +42,13 @@ class MainActivity : FlutterActivity() {
                     val path = call.argument<String>("path")
                     val name = call.argument<String>("name")
                     val mime = call.argument<String>("mime")
+                    val gallery = call.argument<Boolean>("gallery") == true
                     if (path == null || name == null) {
                         result.error("BAD_ARGUMENT", "Missing download information", null)
                     } else {
                         downloadIo.execute {
                             try {
-                                val saved = publishDownload(path, name, mime)
+                                val saved = publishDownload(path, name, mime, gallery)
                                 runOnUiThread { result.success(saved) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("PUBLIC_STORAGE", e.message, null) }
@@ -129,7 +130,7 @@ class MainActivity : FlutterActivity() {
         shareChannel?.invokeMethod("shareAvailable", null)
     }
 
-    private fun publishDownload(path: String, name: String, suppliedMime: String?): String {
+    private fun publishDownload(path: String, name: String, suppliedMime: String?, gallery: Boolean): String {
         val source = File(path).canonicalFile
         val privateRoot = File(filesDir, "downloads").canonicalFile
         require(source.path.startsWith(privateRoot.path + File.separator) && source.isFile && source.length() > 0) {
@@ -159,14 +160,17 @@ class MainActivity : FlutterActivity() {
             it.contains('/') && it != "application/octet-stream" && it != "binary/octet-stream"
         } ?: guessed ?: "application/octet-stream"
         val saved: String
+        val toGallery = gallery && mime.startsWith("video/")
+        val publicDirectory = if (toGallery) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_DOWNLOADS
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MayaJaal/")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, publicDirectory + "/MayaJaal/")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val uri = contentResolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+            val collection = if (toGallery) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = contentResolver.insert(collection, values)
                 ?: error("Could not create a public download")
             try {
                 val output = contentResolver.openOutputStream(uri, "w")
@@ -195,7 +199,7 @@ class MainActivity : FlutterActivity() {
             saved = uri.toString()
         } else {
             @Suppress("DEPRECATION")
-            val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MayaJaal")
+            val folder = File(Environment.getExternalStoragePublicDirectory(publicDirectory), "MayaJaal")
             check(folder.isDirectory || folder.mkdirs()) { "Cannot create public Downloads folder" }
             val stem = name.substringBeforeLast('.', name)
             val suffix = if (extension.isEmpty()) "" else "." + name.substringAfterLast('.')

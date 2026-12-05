@@ -5647,7 +5647,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
       bottomNavigationBar: ((_currentIndex==1||_currentIndex==2)&&_telegramInsideChat) ? null : Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          MayaAdSlot(key: const ValueKey('main_bottom_banner'), active: !_adsDrawerOpen && _currentIndex != 2 && MediaQuery.of(context).viewInsets.bottom == 0),
+          MayaAdSlot(key: const ValueKey('main_bottom_banner'), active: !_adsDrawerOpen && MediaQuery.of(context).viewInsets.bottom == 0),
           Container(
         decoration: BoxDecoration(
           color: Colors.black,
@@ -8527,12 +8527,12 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             OutlinedButton.icon(onPressed:_shareStreamDirect,icon:const Icon(Icons.share_outlined),label:const Text('SHARE VIDEO')),
           ],
           const SizedBox(height:12),
-          const MayaAdSlot(key:ValueKey('waiting_above_play')),
+          if(widget.localTelegramPlayer==null||widget.localTelegramPlayer!.telegramAdsAllowed) const MayaAdSlot(key:ValueKey('waiting_above_play')),
           const SizedBox(height:8),
           Text(canPlay?'Tap Play on the preview to watch.':_resolveError.isNotEmpty?'Video unavailable.':_isResolving?'Loading video details…':'Preparing your video…',
             textAlign:TextAlign.center,style:const TextStyle(color:Colors.white60,fontSize:12)),
           const SizedBox(height:12),
-          const MayaAdSlot(key:ValueKey('waiting_below_play')),
+          if(widget.localTelegramPlayer==null||widget.localTelegramPlayer!.telegramAdsAllowed) const MayaAdSlot(key:ValueKey('waiting_below_play')),
         ]),
       )),
     );
@@ -12601,6 +12601,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final String playbackFormat;
   final bool startFullscreen;
   final bool privateTelegram;
+  final bool telegramAdsAllowed;
   final bool restorePaused;
   final MayaCinemaSession? preparedPlayback;
   final String? preferredAudio;
@@ -12621,6 +12622,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.playbackFormat = '',
     this.startFullscreen = false,
     this.privateTelegram = false,
+    this.telegramAdsAllowed=false,
     this.restorePaused=false,
     this.preparedPlayback,
     this.preferredAudio,
@@ -13024,7 +13026,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _lastAdTick = tick;
         _lastAdPosition = position;
         final active =
-            !widget.privateTelegram &&
+            (!widget.privateTelegram || widget.telegramAdsAllowed) &&
             !_adBreakRunning &&
             !_resumeAdBusy &&
             _resumeAdPosition == null &&
@@ -15190,7 +15192,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               children: [
                 if (_cinema && _nextLookup) _episodeBar(),
                 if (_social && (_qualityUrl??widget.videoUrl).isNotEmpty) _MayaFileFactsLabel(url:Uri.parse(_qualityUrl??widget.videoUrl)),
-                if (!widget.privateTelegram) const MayaAdSlot(key: ValueKey('player_banner')),
+                if (!widget.privateTelegram || widget.telegramAdsAllowed) const MayaAdSlot(key: ValueKey('player_banner')),
                 Text(
                   widget.title,
                   style: const TextStyle(
@@ -16783,7 +16785,7 @@ class MayaPublicDownloads {
   static const _channel = MethodChannel('mayajaal/downloads');
   static final _saving = <String>{};
 
-  static Future<void> save(File file, String name, {String? mime}) async {
+  static Future<void> save(File file, String name, {String? mime, bool gallery=false}) async {
     if (!Platform.isAndroid) return;
     if (!_saving.add(file.path)) {
       throw StateError('This file is already being saved.');
@@ -16797,6 +16799,7 @@ class MayaPublicDownloads {
         'path': file.path,
         'name': name,
         if (mime != null && mime.isNotEmpty) 'mime': mime,
+        if (gallery) 'gallery': true,
       });
       if (location == null || location.isEmpty) {
         throw StateError('The phone did not confirm the saved file.');
