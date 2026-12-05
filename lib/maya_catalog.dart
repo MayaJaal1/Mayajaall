@@ -1276,9 +1276,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       }
       if (_ownerPreview && data['ownerPreview']!=true) throw StateError('Owner preview not authorized');
       final rows = (data['items'] as List).whereType<Map>().where((row) =>
-        (_ownerPreview ? row['draft']==true : row['draft']!=true&&row['playbackAvailable']==true) && row['id'] is String && row['title'] is String &&
-        (_category=='all'||row['category']==_category))
-        .map((row) => Map<String, dynamic>.from(row)).toList();
+        (_ownerPreview ? row['draft']==true : row['draft']!=true&&row['playbackAvailable']==true) && row['id'] is String && row['title'] is String)
+        .map(_premiereDisplayRow).where((row) => _category=='all'||row['category']==_category).toList();
       setState(() {
         _ownerAvailable = data['ownerPreviewAvailable'] == true;
         if (!more) _rows.clear();
@@ -1389,9 +1388,9 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:width,height:height,child:Stack(fit:StackFit.expand,children:[
             const ColoredBox(color:AppThemes.kCardBg),
-            if(row['thumbnailAvailable']==true&&_catalogUid!=null)
+            if(_catalogUid!=null)
               _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_catalogUid,id,row['draft'],version])),
-                uid:_catalogUid!,id:id,version:version,ownerPreview:row['draft']==true,width:width,height:height,fit:BoxFit.contain)
+                uid:_catalogUid!,id:id,version:version,row:row,ownerPreview:row['draft']==true,width:width,height:height,fit:BoxFit.contain)
             else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:32)),
             const Positioned(right:8,bottom:8,child:Icon(Icons.play_circle_fill,color:Colors.white,size:27,shadows:[Shadow(color:Colors.black,blurRadius:8)])),
           ]))),
@@ -1579,8 +1578,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
           padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[
             const Icon(Icons.auto_awesome_rounded,color:AppThemes.kGreen,size:15),
             const SizedBox(width:7),
-            const Expanded(child:Text('MayaJaal Premiere',maxLines:1,overflow:TextOverflow.ellipsis,
-              style:TextStyle(fontSize:14,fontWeight:FontWeight.w800,letterSpacing:-.2))),
+            const Expanded(child:_MayaPremiereWordmark(fontSize:14)),
             const Text('View all',style:TextStyle(fontSize:11,color:AppThemes.kDimGreen)),
             const SizedBox(width:4),const Icon(Icons.chevron_right_rounded,size:16,color:AppThemes.kDimGreen),
           ]),
@@ -1606,8 +1604,8 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
                   onTap:()=>_open(row),borderRadius:BorderRadius.circular(8),
                   child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(fit:StackFit.expand,children:[
                     const ColoredBox(color:AppThemes.kBg),
-                    if(row['thumbnailAvailable']==true&&_uid!=null)
-                      _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_uid,id,version,index])),uid:_uid!,id:id,version:version,ownerPreview:row['draft']==true,width:104,height:116,fit:BoxFit.contain)
+                    if(_uid!=null)
+                      _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_uid,id,version,index])),uid:_uid!,id:id,version:version,row:row,ownerPreview:row['draft']==true,width:104,height:116,fit:BoxFit.contain)
                     else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:20)),
                     const Positioned(bottom:3,right:3,child:Icon(Icons.play_circle_fill,color:Colors.white,size:15,shadows:[Shadow(color:Colors.black,blurRadius:5)])),
                   ])),
@@ -1622,8 +1620,9 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
 
 class _MayaOwnerCatalogThumb extends StatefulWidget {
   const _MayaOwnerCatalogThumb({super.key, required this.uid,
-    required this.id, required this.version, required this.ownerPreview,this.width=86,this.height=56,this.fit=BoxFit.contain});
+    required this.id, required this.version, required this.ownerPreview, required this.row,this.width=86,this.height=56,this.fit=BoxFit.contain});
   final String uid, id, version;
+  final Map<String,dynamic> row;
   final bool ownerPreview;
   final double width,height;
   final BoxFit fit;
@@ -1633,12 +1632,76 @@ class _MayaOwnerCatalogThumb extends StatefulWidget {
 
 final _mayaPremiereThumbnails = MayaPremiereThumbnailLoader();
 
+final _premierePosterLookups = <String, (DateTime, Future<String?>)>{};
+
+String _premiereArtworkKey(String title) =>
+    title.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), '');
+
+({String title, String year}) _premiereArtworkQuery(Map<String, dynamic> row) {
+  final raw = (row['seriesTitle'] ?? row['title'] ?? '').toString().trim();
+  final release = RegExp(r'(?:^|[^0-9])((?:19|20)\d{2})(?=[^0-9]|$)').firstMatch(raw);
+  final releaseYear = row['year']?.toString() ?? '';
+  final year = RegExp(r'^(?:19|20)\d{2}$').hasMatch(releaseYear) ? releaseYear : release?.group(1) ?? '';
+  final name = (release == null ? raw : raw.substring(0, release.start))
+      .replaceFirst(RegExp(r'\bS\d{1,2}\s*E\d{1,3}\b.*$', caseSensitive: false), '')
+      .replaceAll(RegExp(r'[._]+'), ' ').replaceFirst(RegExp(r'[(\[ -]+$'), '').trim();
+  return (title: name, year: year);
+}
+
+Map<String,dynamic> _premiereDisplayRow(Map row) {
+  final result = Map<String,dynamic>.from(row);
+  if (result['category'] != 'video') return result;
+  final title = result['title']?.toString() ?? '';
+  if (RegExp(r'\b(?:S\d{1,2}[ ._-]*E\d{1,3}|Season[ ._-]*\d+|Episode[ ._-]*\d+)\b', caseSensitive: false).hasMatch(title)) {
+    result['category'] = 'series';
+  } else if (_premiereArtworkQuery(result).year.isNotEmpty &&
+      RegExp(r'\b(?:1080p|720p|2160p|480p|4k)\b', caseSensitive: false).hasMatch(title) &&
+      RegExp(r'\b(?:HDTC|HDRip|WEB[ ._-]?(?:DL|Rip)|BluRay|HEVC|x26[45]|HDTS)\b', caseSensitive: false).hasMatch(title)) {
+    result['category'] = 'movies';
+  }
+  return result;
+}
+
+Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
+  final query = _premiereArtworkQuery(row);
+  final normalized = _premiereArtworkKey(query.title);
+  if (row['draft'] == true || normalized.length < 3 || query.year.isEmpty) return null;
+  final key = '${row['category']}|$normalized|${query.year}';
+  final now = DateTime.now();
+  final cached = _premierePosterLookups[key];
+  if (cached != null && now.difference(cached.$1) < const Duration(minutes: 20)) return cached.$2;
+  if (_premierePosterLookups.length >= 150) _premierePosterLookups.remove(_premierePosterLookups.keys.first);
+  final kind = switch (row['category']) {
+    'movies' => MayaCatalogKind.movies, 'series' => MayaCatalogKind.series, _ => MayaCatalogKind.all,
+  };
+  final task = () async {
+    try {
+      final page = await MayaCatalogRepository.shared.page(query: query.title, kind: kind)
+          .timeout(const Duration(seconds: 12));
+      for (final item in page.items) {
+        final poster = Uri.tryParse(item.poster);
+        final title = _premiereArtworkQuery({'title': item.title, 'year': item.year});
+        if (title.year == query.year && _premiereArtworkKey(title.title) == normalized &&
+            poster != null && poster.scheme == 'https' && poster.host.isNotEmpty && poster.userInfo.isEmpty) {
+          return poster.toString();
+        }
+      }
+    } catch (_) {}
+    return null;
+  }();
+  _premierePosterLookups[key] = (now, task);
+  return task;
+}
+
+
 class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
   late Future<Uint8List?> _image;
+  late Future<String?> _poster;
   @override
   void initState() {
     super.initState();
     _image = _fetch();
+    _poster = _premiereMatchingPoster(widget.row);
   }
   @override
   void didUpdateWidget(covariant _MayaOwnerCatalogThumb oldWidget) {
@@ -1646,9 +1709,11 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
     if (oldWidget.uid != widget.uid || oldWidget.id != widget.id ||
         oldWidget.version != widget.version || oldWidget.ownerPreview != widget.ownerPreview) {
       _image = _fetch();
+      _poster = _premiereMatchingPoster(widget.row);
     }
   }
   Future<Uint8List?> _fetch() {
+    if (widget.row['thumbnailAvailable'] != true) return Future.value(null);
     final uid=widget.uid;
     return _mayaPremiereThumbnails.load(
       uid:uid,id:widget.id,version:widget.version,ownerPreview:widget.ownerPreview,
@@ -1663,7 +1728,8 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
     width: widget.width, height: widget.height,
     child: ClipRRect(
       borderRadius: BorderRadius.circular(8),
-      child: FutureBuilder<Uint8List?>(
+      child: FutureBuilder<String?>(future: _poster, builder: (context, poster) {
+        final thumbnail = FutureBuilder<Uint8List?>(
         future: _image,
         builder: (context, snapshot) {
           if (FirebaseAuth.instance.currentUser?.uid != widget.uid) {
@@ -1679,7 +1745,12 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
           return Image.memory(data,fit:widget.fit,gaplessPlayback:false,
             errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined)));
         },
-      ),
+        );
+        if (poster.data == null || FirebaseAuth.instance.currentUser?.uid != widget.uid) return thumbnail;
+        return Image.network(poster.data!, fit: BoxFit.cover,
+          loadingBuilder: (_, child, loading) => loading == null ? child : thumbnail,
+          errorBuilder: (_, __, ___) => thumbnail);
+      }),
     ),
   );
 }
@@ -1703,14 +1774,14 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
     final data=jsonDecode(response.body);
     if(data is! Map||data['success']!=true||data['ownerPreview']==true||data['items'] is! List)return [];
     final ids=<String>{};
-    return (data['items'] as List).whereType<Map>().where((r)=>r['draft']!=true&&r['playbackAvailable']==true&&r['id'] is String&&r['title'] is String&&ids.add(r['id'] as String)).map((r)=>Map<String,dynamic>.from(r)).toList();
+    return (data['items'] as List).whereType<Map>().where((r)=>r['draft']!=true&&r['playbackAvailable']==true&&r['id'] is String&&r['title'] is String&&ids.add(r['id'] as String)).map(_premiereDisplayRow).toList();
   }
   @override Widget build(BuildContext context)=>FutureBuilder<List<Map<String,dynamic>>>(future:_results,builder:(ctx,snapshot){
     if(_uid==null||_auth?.currentUser?.uid!=_uid)return const SizedBox.shrink();
     final rows=snapshot.data??[];
     if(rows.isEmpty)return const SizedBox.shrink();
     return Padding(padding:const EdgeInsets.fromLTRB(12,8,12,12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Row(children:[const Expanded(child:Text('MayaJaal Premiere',style:TextStyle(fontSize:16,fontWeight:FontWeight.w800))),TextButton(onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>_MayaTelegramCinemaCatalog(initialQuery:widget.query))),child:const Text('View all'))]),
+      Row(children:[const Expanded(child:_MayaPremiereWordmark(fontSize:16)),TextButton(onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>_MayaTelegramCinemaCatalog(initialQuery:widget.query))),child:const Text('View all'))]),
       for(final category in const [('movies','Movies'),('series','Web Series'),('anime','Anime'),('video','Videos')])
         if(rows.any((r)=>r['category']==category.$1))...[
           Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(category.$2,style:const TextStyle(color:Colors.white70,fontWeight:FontWeight.w600))),
@@ -1718,7 +1789,7 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
             for(final row in rows.where((r)=>r['category']==category.$1))
               Padding(padding:const EdgeInsets.only(right:10),child:SizedBox(width:125,child:InkWell(onTap:()=>_mayaOpenVerifiedPremiere(context,row,_uid!),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                 ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(children:[
-                  _MayaOwnerCatalogThumb(uid:_uid!,id:row['id'] as String,version:row['thumbnailVersion']?.toString()??'0',ownerPreview:false,width:125,height:72,fit:BoxFit.contain),
+                  _MayaOwnerCatalogThumb(uid:_uid!,id:row['id'] as String,row:row,version:row['thumbnailVersion']?.toString()??'0',ownerPreview:false,width:125,height:72,fit:BoxFit.contain),
                   const Positioned(right:5,bottom:5,child:Icon(Icons.play_circle_fill,color:Colors.white,size:22)),
                 ])),
                 const SizedBox(height:5),
@@ -1729,4 +1800,21 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
       const MayaAdSlot(key:ValueKey('premiere_search_banner')),
     ]));
   });
+}
+
+
+class _MayaPremiereWordmark extends StatelessWidget {
+  const _MayaPremiereWordmark({required this.fontSize});
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) => Text.rich(
+    const TextSpan(children: [
+      TextSpan(text: 'Maya'),
+      TextSpan(text: 'Jaal', style: TextStyle(color: AppThemes.kGreen)),
+      TextSpan(text: ' Premiere'),
+    ]),
+    maxLines: 1, overflow: TextOverflow.ellipsis,
+    style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w800, letterSpacing: -.2),
+  );
 }

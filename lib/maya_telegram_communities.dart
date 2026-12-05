@@ -261,14 +261,8 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
           'chat_id': channel ? id : target, 'discussion_chat_id': channel ? target : id,
         });
       }else if(action=='add'){
-        final name=await _communityText('Add member','Telegram username',max:32);
-        if(!_valid||_chatId!=id||name==null||name.isEmpty)return;
-        final u=await _td.request('searchPublicChat',{'username':name.replaceFirst(RegExp(r'^@'),'')});
-        final ut=u['type'];
-        if(ut is! Map||ut['@type']!='chatTypePrivate'||ut['user_id'] is! int){_communityNotice('Choose a Telegram user.');return;}
-        if(!_valid||_chatId!=id||!await _communityConfirm('Add member','Invite '+(u['title']?.toString()??name)+' to '+_chatTitle+'?'))return;
-        if(!_valid||_chatId!=id)return;
-        await _td.request('addChatMember',{'chat_id':id,'user_id':ut['user_id'],'forward_limit':0});
+        await _addTelegramContacts(id);
+        return;
       }else if(action=='mute'){
         final old=chat['notification_settings'];
         final muted=old is Map&&old['mute_for'] is num&&(old['mute_for'] as num)>0;
@@ -284,8 +278,15 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
     }catch(_){_communityNotice('Telegram rejected this action. Check permissions, limits or connection.');}
     finally{if(_valid)setState(()=>_manageBusy=false);}
   }
+  bool _telegramContactMatches(Map<String,dynamic> user, String query) {
+    final usernames = user['usernames'];
+    final active = usernames is Map ? usernames['active_usernames'] : null;
+    final labels = [user['first_name'], user['last_name'], if (active is List) ...active];
+    return labels.whereType<String>().join(' ').toLowerCase().contains(query);
+  }
+
   Future<void> _addTelegramContacts(int id) async {
-    final result = await _td.request('getContacts');
+    final result = await _td.request('getContacts').catchError((Object _) => <String, dynamic>{});
     final ids = result['user_ids'];
     final people = <Map<String, dynamic>>[];
     if (ids is List) {
@@ -303,37 +304,81 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
     if (!_valid || _chatId != id) return;
     final selected = <int>{};
     var query = '';
+    Map<String,dynamic>? publicUser;
+    var searching = false;
+    var generation = 0;
     final confirmed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) =>
       StatefulBuilder(builder: (page, change) => Scaffold(
-        appBar: AppBar(title: const Text('Add Telegram contacts'), actions: [
+        appBar: AppBar(title: const Text('Add members'), actions: [
           TextButton(onPressed: selected.isEmpty ? null : () => Navigator.pop(page, true),
-            child: Text('Add ${selected.length}')),
+            child: Text(selected.isEmpty ? 'Add' : 'Add ${selected.length}')),
         ]),
         body: SafeArea(child: Column(children: [
           Padding(padding: const EdgeInsets.all(16), child: TextField(
-            decoration: const InputDecoration(labelText: 'Find a contact', prefixIcon: Icon(Icons.search)),
-            onChanged: (value) => change(() => query = value.trim().toLowerCase()))),
-          if (people.isEmpty) const ListTile(title: Text('No synced Telegram contacts')),
-          Expanded(child: ListView(children: [
-            for (final user in people)
-              if (user['id'] is int && '${user['first_name']} ${user['last_name']}'.toLowerCase().contains(query))
-                CheckboxListTile(value: selected.contains(user['id']),
-                  title: Text([user['first_name'], user['last_name']].whereType<String>().join(' ').trim()),
-                  onChanged: (value) => change(() {
-                    final userId = user['id'] as int;
-                    if (value == true) { selected.add(userId); } else { selected.remove(userId); }
-                  })),
-          ])),
+            decoration: const InputDecoration(hintText: 'Contact name or @username', prefixIcon: Icon(Icons.search_rounded)),
+            onChanged: (value) async {
+              final request = ++generation;
+              final name = value.trim().replaceFirst(RegExp(r'^@'), '');
+              final canResolve = RegExp(r'^[A-Za-z][A-Za-z0-9_]{3,31}$').hasMatch(name);
+              change(() { query = name.toLowerCase(); publicUser = null; searching = canResolve; });
+              if (!canResolve) return;
+              await Future<void>.delayed(const Duration(milliseconds: 350));
+              if (!page.mounted || request != generation) return;
+              Map<String, dynamic>? resolved;
+              try {
+                final chat = await _td.request('searchPublicChat', {'username': name}, const Duration(seconds: 6));
+                final type = chat['type'];
+                if (type is Map && type['@type'] == 'chatTypePrivate' && type['user_id'] is int) {
+                  final user = await _td.request('getUser', {'user_id': type['user_id']});
+                  if (user['type'] is Map && user['type']['@type'] == 'userTypeRegular') resolved = user;
+                }
+              } catch (_) {}
+              if (page.mounted && request == generation) {
+                change(() { publicUser = resolved; searching = false; });
+              }
+            })),
+          if (searching) const LinearProgressIndicator(minHeight: 2),
+          Expanded(child: Builder(builder: (context) {
+            final remote = publicUser;
+            final visible = [
+              if (remote != null) remote,
+              for (final user in people)
+                if (user['id'] != remote?['id'] && _telegramContactMatches(user, query)) user,
+            ];
+            if (visible.isEmpty) return Center(child: Text(query.isEmpty
+                ? 'No synced Telegram contacts. Search by @username.'
+                : searching ? 'Searching Telegram…' : 'No matching Telegram users.'));
+            return ListView.builder(itemCount: visible.length, itemBuilder: (context, index) {
+              final user = visible[index];
+              final userId = user['id'] as int;
+              final name = [user['first_name'], user['last_name']].whereType<String>().join(' ').trim();
+              return CheckboxListTile(
+                secondary: const CircleAvatar(child: Icon(Icons.person_outline_rounded)),
+                value: selected.contains(userId),
+                title: Text(name.isEmpty ? 'Telegram user' : name),
+                onChanged: (value) => change(() {
+                  if (value == true) { selected.add(userId); } else { selected.remove(userId); }
+                }),
+              );
+            });
+          })),
         ])),
       ))));
     if (confirmed != true || !_valid || _chatId != id) return;
     var failed = 0;
     final chosen = selected.toList();
-    for (var index = 0; index < chosen.length; index += 25) {
+    final chatType = _activeChat?['type'];
+    final basicGroup = chatType is Map && chatType['@type'] == 'chatTypeBasicGroup';
+    final batchSize = basicGroup ? 1 : 20;
+    for (var index = 0; index < chosen.length; index += batchSize) {
       if (!_valid || _chatId != id) return;
-      final batch = chosen.skip(index).take(25).toList();
+      final batch = chosen.skip(index).take(batchSize).toList();
       try {
-        final reply = await _td.request('addChatMembers', {'chat_id': id, 'user_ids': batch});
+        final reply = await _td.request(basicGroup ? 'addChatMember' : 'addChatMembers', {
+          'chat_id': id,
+          if (basicGroup) 'user_id': batch.single else 'user_ids': batch,
+          if (basicGroup) 'forward_limit': 0,
+        });
         final rejected = reply['failed_to_add_members'];
         if (rejected is List) failed += rejected.length;
       } catch (_) { failed += batch.length; }
@@ -394,14 +439,32 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
     }
     final link = row['invite_link'];
     if (!_valid || _chatId != id || link is! String) return;
-    final action = await showDialog<String>(context: context, builder: (dialog) => AlertDialog(
-      title: const Text('Invite link'), content: SelectableText(link), actions: [
-        if (row['creator_user_id'] == me['id']) TextButton(onPressed: () => Navigator.pop(dialog, 'revoke'), child: const Text('Revoke')),
-        TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Close')),
-        FilledButton(onPressed: () => Navigator.pop(dialog, 'copy'), child: const Text('Copy')),
-      ]));
+    final action = await showModalBottomSheet<String>(
+      context: context, showDragHandle: true, isScrollControlled: true,
+      builder: (sheet) => SafeArea(child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('Invite link', style: Theme.of(sheet).textTheme.titleLarge),
+          const SizedBox(height: 12),
+          DecoratedBox(
+            decoration: BoxDecoration(color: AppThemes.kBg, borderRadius: BorderRadius.circular(14)),
+            child: Padding(padding: const EdgeInsets.all(14), child: SelectableText(link,
+              style: const TextStyle(color: AppThemes.kGreen))),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(onPressed: () => Navigator.pop(sheet, 'copy'),
+            icon: const Icon(Icons.copy_rounded), label: const Text('Copy link')),
+          if (row['creator_user_id'] == me['id'])
+            TextButton.icon(onPressed: () => Navigator.pop(sheet, 'revoke'),
+              icon: const Icon(Icons.link_off_rounded), label: const Text('Revoke link')),
+        ]),
+      )),
+    );
     if (!_valid || _chatId != id) return;
-    if (action == 'copy') await Clipboard.setData(ClipboardData(text: link));
+    if (action == 'copy') {
+      await Clipboard.setData(ClipboardData(text: link));
+      if (_valid) _communityNotice('Invite link copied.');
+    }
     if (action == 'revoke' && await _communityConfirm('Revoke invite link', 'This link will stop accepting new members.')
         && _valid && _chatId == id) {
       await _td.request('revokeChatInviteLink', {'chat_id': id, 'invite_link': link});

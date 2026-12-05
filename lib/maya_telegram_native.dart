@@ -261,6 +261,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   String _botMenuTitle = 'Menu';
   String _chatFilter = 'All';
   final Set<int> _botChats = {};
+  final Set<int> _ownedBotChats = {};
   final Set<int> _selectedPosts = {};
   int? _editingPost;
   bool _editingCaption = false;
@@ -829,6 +830,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       }
 
       final chatIds=<int>{};
+      _ownedBotChats.clear();
       await Future.wait(['chatListMain','chatListArchive'].map((list) async {
         try{
           await _td.request('loadChats',{'chat_list':{'@type':list},'limit':100},const Duration(seconds:10));
@@ -853,10 +855,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               if (type is Map && type['@type'] == 'chatTypePrivate' && type['user_id'] is int) {
                 try {
                   final user = await _td.request('getUser', {'user_id': type['user_id']}, const Duration(seconds: 3));
-                  if (user['type'] is Map && user['type']['@type'] == 'userTypeBot') _botChats.add(id);
+                  final bot = user['type'];
+                  if (bot is Map && bot['@type'] == 'userTypeBot') {
+                    _botChats.add(id);
+                    if (bot['can_be_edited'] == true) _ownedBotChats.add(id);
+                  }
                 } catch (_) {}
               }
-              return !ownedOnly || _botChats.contains(id) ? chat : null;
+              return !ownedOnly || _ownedBotChats.contains(id) ? chat : null;
             }
             if (!MayaTelegramUi.isGroupChat(chat) || type is! Map) return null;
             final isSupergroup = type['@type'] == 'chatTypeSupergroup';
@@ -1289,9 +1295,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     return Padding(padding:const EdgeInsets.only(top:8),child:Column(children:[
       for(final row in rows)Padding(padding:const EdgeInsets.only(bottom:4),child:Row(children:[
         for(final button in row)Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:2),
-          child:OutlinedButton(style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44),
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 7)), onPressed:button['supported']==true?()=>unawaited(_botButton(message,button)):null,
-            child:Text(button['text']?.toString()??'Bot action',textAlign:TextAlign.center,maxLines:3,overflow:TextOverflow.ellipsis)))),
+          child:_MayaBotAction(
+            onPressed:button['supported']==true?()=>unawaited(_botButton(message,button)):null,
+            label:button['text']?.toString()??'Bot action'))),
       ])),
     ]));
   }
@@ -1341,12 +1347,20 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _searchDebounce=Timer(const Duration(milliseconds:400),()async{
       final found=<int>{};
       try{
+        Map<String,dynamic>? exact;
+        if (RegExp(r'^[A-Za-z][A-Za-z0-9_]{3,31}$').hasMatch(term)) {
+          try {
+            exact = await _td.request('searchPublicChat', {'username': term}, const Duration(seconds: 5));
+            if (exact['id'] is int) found.add(exact['id'] as int);
+          } catch (_) {}
+        }
         final queries=await Future.wait(['searchChats','searchChatsOnServer','searchPublicChats'].map((method)async{
           try{return await _td.request(method,{'query':term,if(method!='searchPublicChats')'limit':40},const Duration(seconds:8));}catch(_){return null;}
         }));
         if(!_valid||generation!=_searchGeneration)return;
         for(final result in queries){if(result?['chat_ids'] is List)found.addAll((result!['chat_ids'] as List).whereType<int>());}
         final results=await Future.wait(found.take(50).map((id)async{
+          if (exact?['id'] == id) return exact;
           try{return await _td.request('getChat',{'chat_id':id},const Duration(seconds:8));}catch(_){return null;}
         }));
         final contacts = <Map<String, dynamic>>[];
@@ -1559,7 +1573,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Widget _browser(){
     final query=_search.text.trim().toLowerCase();
     final seen=<int>{};
-    final chats=[..._chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)),if(query.isNotEmpty)..._searchResults].where((chat)=>chat['id'] is int&&(!widget.groupsOnly||_ownedChannels[chat['id']]==true||_botChats.contains(chat['id']))&&seen.add(chat['id'] as int)).where((chat) {
+    final chats=[..._chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)),if(query.isNotEmpty)..._searchResults].where((chat)=>chat['id'] is int&&(!widget.groupsOnly||_ownedChannels[chat['id']]==true||_ownedBotChats.contains(chat['id']))&&seen.add(chat['id'] as int)).where((chat) {
       if (_chatFilter == 'All') return true;
       final type = chat['type'];
       return switch (_chatFilter) {
@@ -1630,10 +1644,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final mediaLabel=video?(_videoMedia(message)?['file_name']?.toString()??'Video'):
           message['content'] is Map?(message['content']['@type']=='messagePhoto'?'Photo':message['content']['@type']=='messageSticker'?'Sticker':'Telegram post'):'Telegram post';
         final playable=video&&message['can_be_saved']==true;
+        final screenWidth = MediaQuery.sizeOf(context).width;
+        final bubbleWidth = _isChannelChat ? screenWidth * .95 :
+            min(screenWidth * (image != null || video ? .82 : .90), 520.0);
+        final mediaWidth = _isChannelChat ? screenWidth * .88 : bubbleWidth;
         final post=Align(alignment:_isChannelChat?Alignment.center:outgoing?Alignment.centerRight:Alignment.centerLeft,
-          child:Container(constraints:BoxConstraints(maxWidth:MediaQuery.sizeOf(context).width*(_isChannelChat ? .95 : .86)),
+          child:Container(constraints:BoxConstraints(maxWidth:bubbleWidth),
             margin:const EdgeInsets.symmetric(horizontal:10,vertical:5),
-            child:Material(color:outgoing?Theme.of(context).colorScheme.surfaceContainerHigh:AppThemes.kCardBg,
+            child:Material(color:outgoing?Color.alphaBlend(AppThemes.kGreen.withValues(alpha:.07),AppThemes.kCardBg):AppThemes.kCardBg,
               borderRadius:BorderRadius.circular(14),clipBehavior:Clip.antiAlias,
               child:InkWell(onLongPress:widget.videosOnly?null:()=>unawaited(_messageOptions(message)),
                 onTap:_selectedPosts.isNotEmpty && message['id'] is int
@@ -1647,8 +1665,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                     Center(child: Stack(alignment: Alignment.center, children: [
                       _image(image, _inlineThumbnail(message, const SizedBox(height: 112,
                         child: Center(child: Icon(Icons.image_outlined, size: 32)))),
-                        width: MediaQuery.sizeOf(context).width * .88,
-                        height: _postMediaHeight(message, MediaQuery.sizeOf(context).width * .88, video ? 190 : 230)),
+                        width: mediaWidth,
+                        height: _postMediaHeight(message, mediaWidth, video ? 190 : 230)),
                       if (video) IconButton.filled(
                         tooltip: 'Play in MayaJaal',
                         onPressed: playable && !_opening && !_downloading ? () => unawaited(_openVideo(message)) : null,
@@ -1678,7 +1696,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           child: Text(_pendingPosts.isEmpty && _unreadOnResume == 0 ? 'Latest posts' :
             '${_pendingPosts.length + _unreadOnResume} new posts')),
       if(_chatId!=null&&!widget.videosOnly&&_canJoinChat) SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(12),child:SizedBox(width:double.infinity,child:FilledButton.icon(
-        icon:const Icon(Icons.group_add_outlined),label:Text(_isChannelChat?'Join channel':'Join group'),
+        icon:const Icon(Icons.group_add_outlined),label:Text(_isChannelChat?'Follow channel':'Join group'),
         onPressed:_manageBusy||_browseBusy?null:()=>unawaited(_joinSelectedChat()))))),
       if(_chatId!=null&&!widget.videosOnly&&_canWriteChat&&_replyTo!=null) ListTile(
         dense:true,leading:const Icon(Icons.reply),title:Text(_messageText(_replyTo!),maxLines:1,overflow:TextOverflow.ellipsis),
@@ -1935,5 +1953,56 @@ class _MayaInlinePostTextState extends State<_MayaInlinePostText>{
     }
     if(cursor<text.length)spans.add(TextSpan(text:text.substring(cursor)));
     return Text.rich(TextSpan(children:spans),style:const TextStyle(fontSize:15,height:1.35));
+  }
+}
+
+
+class _MayaBotAction extends StatefulWidget {
+  const _MayaBotAction({required this.label, this.onPressed});
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  State<_MayaBotAction> createState() => _MayaBotActionState();
+}
+
+class _MayaBotActionState extends State<_MayaBotAction> with SingleTickerProviderStateMixin {
+  late final _phase = AnimationController(vsync: this, duration: const Duration(seconds: 4));
+
+  @override
+  void dispose() {
+    _phase.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final animate = widget.onPressed != null && !MediaQuery.disableAnimationsOf(context);
+    if (animate && !_phase.isAnimating) _phase.repeat();
+    if (!animate && _phase.isAnimating) _phase.stop();
+    return AnimatedBuilder(
+      animation: _phase,
+      child: TextButton(
+        style: TextButton.styleFrom(
+          minimumSize: const Size(double.infinity, 42),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          backgroundColor: AppThemes.kCardBg,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+        ),
+        onPressed: widget.onPressed,
+        child: Text(widget.label, textAlign: TextAlign.center, softWrap: true),
+      ),
+      builder: (context, child) => DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          gradient: SweepGradient(
+            transform: GradientRotation(_phase.value * 2 * pi),
+            colors: const [Color(0xff4d272a), Color(0xffff374e), Color(0xffffa0a8), Color(0xff4d272a)],
+            stops: const [0, .12, .19, .29],
+          ),
+        ),
+        child: Padding(padding: const EdgeInsets.all(1), child: child),
+      ),
+    );
   }
 }
