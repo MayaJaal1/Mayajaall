@@ -1151,7 +1151,9 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
       bool valid(Uri? u,RegExp path)=>u!=null&&u.scheme=='https'&&u.host=='t.me'&&!u.hasPort&&u.userInfo.isEmpty&&!u.hasQuery&&!u.hasFragment&&path.hasMatch(u.path);
       if(!valid(message,RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$')))throw StateError('Invalid Telegram source');
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(uid:uid,messageUrl:message.toString(),
-        title:row['title']?.toString()??'Telegram',videosOnly:true,premiereAds:true)));
+        title:row['title']?.toString()??'Telegram',videosOnly:true,premiereAds:true,
+        shareVideo:(context) => _mayaCatalogShareSheet(context,
+          Uri.https('www.mayajaal.online', '/premiere/${row['id']}'), row['title']?.toString() ?? 'MayaJaal Premiere'))));
       return;
     }
     final url=data is Map&&data['success']==true&&data['playbackUrl'] is String?Uri.tryParse(data['playbackUrl'] as String):null;
@@ -1390,11 +1392,6 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
               _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_catalogUid,id,row['draft'],version])),
                 uid:_catalogUid!,id:id,version:version,ownerPreview:row['draft']==true,width:width,height:height,fit:BoxFit.contain)
             else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:32)),
-            if (row['draft'] != true)
-              Positioned(top: 0, right: 0, child: IconButton.filledTonal(
-                tooltip: 'Share Premiere video', icon: const Icon(Icons.share_outlined, size: 17),
-                onPressed: () => unawaited(_mayaCatalogShareSheet(context,
-                  Uri.https('www.mayajaal.online', '/premiere/$id'), row['title'] as String)))),
             const Positioned(right:8,bottom:8,child:Icon(Icons.play_circle_fill,color:Colors.white,size:27,shadows:[Shadow(color:Colors.black,blurRadius:8)])),
           ]))),
           const SizedBox(height:7),

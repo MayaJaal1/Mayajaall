@@ -7921,12 +7921,13 @@ class StreamPreviewScreen extends StatefulWidget {
   // enter the link resolver, persistent history, or sharing workflow.
   final NativeVideoPlayerScreen? localTelegramPlayer;
   final Widget? telegramPoster;
+  final Future<void> Function(BuildContext)? onTelegramShare;
   final String localTelegramPoster, localTelegramDetails, localTelegramQuality, localTelegramDuration;
   const StreamPreviewScreen({super.key, required this.targetUrl,
     this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio})
-    :localTelegramPlayer=null,telegramPoster=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
+    :localTelegramPlayer=null,telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen player,
-    this.telegramPoster,this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
+    this.telegramPoster,this.onTelegramShare,this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
     :localTelegramPlayer=player,targetUrl='',initialTitle='',initialThumbnail='',preferredAudio=null;
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
@@ -8343,6 +8344,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   Future<void> _shareStreamDirect() async {
     SoundService.playClick();
     Haptic.light();
+    final telegramShare = widget.onTelegramShare;
+    if (telegramShare != null) { await telegramShare(context); return; }
     final uri = Uri.tryParse(widget.targetUrl);
     if (uri != null && (_isCinema || _mayaCatalogReferralLink(uri))) {
       await _mayaCatalogShareSheet(context, uri, _videoTitle, allowOriginal: false);
@@ -8491,7 +8494,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     return Scaffold(
       backgroundColor:AppThemes.kBg,
       appBar:AppBar(title:const MayaBrandTitle(section:'Preview'),actions:[
-        if(widget.localTelegramPlayer==null) IconButton(tooltip:'Share video',icon:const Icon(Icons.share_outlined),onPressed:_shareStreamDirect),
+        if(widget.localTelegramPlayer==null || widget.onTelegramShare!=null) IconButton(tooltip:'Share video',icon:const Icon(Icons.share_outlined),onPressed:_shareStreamDirect),
         IconButton(tooltip:'Home',icon:const Icon(Icons.home_outlined),onPressed:_goToHome),
       ]),
       body:SafeArea(child:SingleChildScrollView(
@@ -8546,7 +8549,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               _previewDetailFact(Icons.language,'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
               if(_videoAge.isNotEmpty)...[const SizedBox(height:14),_previewDetailFact(Icons.calendar_today_outlined,'Uploaded',_videoAge)],
             ])),
-          if(widget.localTelegramPlayer==null)...[
+          if(widget.localTelegramPlayer==null || widget.onTelegramShare!=null)...[
             const SizedBox(height:12),
             OutlinedButton.icon(onPressed:_shareStreamDirect,icon:const Icon(Icons.share_outlined),label:const Text('SHARE VIDEO')),
           ],
@@ -12649,6 +12652,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final String playbackFormat;
   final bool startFullscreen;
   final bool privateTelegram;
+  final Future<void> Function(BuildContext)? onTelegramShare;
   final bool telegramAdsAllowed;
   final bool restorePaused;
   final MayaCinemaSession? preparedPlayback;
@@ -12670,6 +12674,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.playbackFormat = '',
     this.startFullscreen = false,
     this.privateTelegram = false,
+    this.onTelegramShare,
     this.telegramAdsAllowed=false,
     this.restorePaused=false,
     this.preparedPlayback,
@@ -13053,7 +13058,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       (_) => unawaited(_startInitialPlayback()),
     );
     if (widget.privateTelegram) {
-      _relatedLoading = false;
+      unawaited(_loadRelatedVideos());
     } else if (!_social && !_channelVideo && !_cinema) {
       _startStatsListeners();
       _fetchOwner().then((_) => _loadRelatedVideos());
@@ -13416,7 +13421,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _loadRelatedVideos() async {
-    if(widget.privateTelegram)return;
     final generation = ++_relatedGeneration;
     final uid = FirebaseAuth.instance.currentUser?.uid ?? 'guest';
     bool active() => mounted && generation == _relatedGeneration &&
@@ -15217,6 +15221,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             icon: const Icon(Icons.translate),
             onPressed: () => mayaShowPlaybackLanguages(context,_betterPlayerController,onAudioChanged:(code){_chosenAudio=code;if(!widget.privateTelegram)unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));}),
           ),
+          if (widget.onTelegramShare != null) IconButton(tooltip: 'Share video',
+            icon: const Icon(Icons.share_outlined), onPressed: () => unawaited(widget.onTelegramShare!(context))),
           if (!widget.privateTelegram) IconButton(
             onPressed: _shareVideoLink,
             icon: const Icon(Icons.share_outlined),
@@ -15397,7 +15403,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ),
                 const SizedBox(height: 20),
-                if (!widget.privateTelegram) Text(
+                Text(
                   tr('watch_history'),
                   style: TextStyle(
                     fontFamily: 'Roboto',
@@ -15444,7 +15450,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                   ),
                 if (_relatedLoading)
                   const Center(child: CircularProgressIndicator())
-                else if (!widget.privateTelegram && _relatedVideos.isEmpty)
+                else if (_relatedVideos.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     child: Text(tr('no_history'), style: const TextStyle(color: Colors.white54)),

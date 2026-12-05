@@ -234,10 +234,11 @@ class _TelegramRangeStream {
 class MayaTelegramNativeScreen extends StatefulWidget {
   final String messageUrl, title, uid;
   final bool videosOnly, groupsOnly, premiereAds;
+  final Future<void> Function(BuildContext)? shareVideo;
   final VoidCallback? onExit;
   final ValueChanged<bool>? onChatVisibilityChanged;
   const MayaTelegramNativeScreen({super.key, this.messageUrl='',
-    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.onExit,this.onChatVisibilityChanged});
+    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.shareVideo,this.onExit,this.onChatVisibilityChanged});
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
@@ -369,7 +370,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
 
   double _postMediaHeight(Map<String, dynamic> post, double width, double fallback) {
     final content = post['content'];
-    final cover = content is Map ? content['cover'] : null;
+    final cover = content is Map ? content['cover'] ?? content['photo'] : null;
     final sizes = cover is Map ? cover['sizes'] : null;
     if (sizes is List) {
       for (final size in sizes.reversed.whereType<Map>()) {
@@ -847,18 +848,20 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           try {
             final chat = await _td.request('getChat', {'chat_id': id}, const Duration(seconds: 8));
             final type = chat['type'];
-            if (!ownedOnly) {
+            if (!ownedOnly || type is Map && type['@type'] == 'chatTypePrivate') {
               if (type is Map && type['@type'] == 'chatTypePrivate' && type['user_id'] is int) {
                 try {
                   final user = await _td.request('getUser', {'user_id': type['user_id']}, const Duration(seconds: 3));
                   if (user['type'] is Map && user['type']['@type'] == 'userTypeBot') _botChats.add(id);
                 } catch (_) {}
               }
-              return chat;
+              return !ownedOnly || _botChats.contains(id) ? chat : null;
             }
-            if (type is! Map || type['is_channel'] != true) return null;
-            final group = await _td.request('getSupergroup',
-                {'supergroup_id': type['supergroup_id']}, const Duration(seconds: 8));
+            if (!MayaTelegramUi.isGroupChat(chat) || type is! Map) return null;
+            final isSupergroup = type['@type'] == 'chatTypeSupergroup';
+            final group = await _td.request(isSupergroup ? 'getSupergroup' : 'getBasicGroup',
+                isSupergroup ? {'supergroup_id': type['supergroup_id']} : {'basic_group_id': type['basic_group_id']},
+                const Duration(seconds: 8));
             final status = group['status'];
             final owned = status is Map &&
                 status['@type'] == 'chatMemberStatusCreator' && status['is_member'] == true;
@@ -1047,6 +1050,34 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         _botMenuTitle = label.isEmpty || label.length > 15 ? 'Menu' : label;
       });
     } catch (_) {}
+  }
+
+  Future<void> _showBotCommands() async {
+    final chat = _chatId;
+    final selected = await showModalBottomSheet<String>(context: context, isScrollControlled: true,
+      backgroundColor: Colors.transparent, builder: (sheet) => DraggableScrollableSheet(
+        expand: false, initialChildSize: .29, minChildSize: .2, maxChildSize: .73,
+        builder: (panel, controller) => Material(
+          color: Theme.of(panel).colorScheme.surfaceContainerHigh,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          child: SafeArea(top: false, child: ListView.builder(
+            controller: controller, itemCount: _botCommands.length + 1,
+            itemBuilder: (_, index) {
+              if (index == 0) return Center(child: Container(width: 32, height: 4,
+                margin: const EdgeInsets.symmetric(vertical: 12),
+                decoration: BoxDecoration(color: Theme.of(panel).colorScheme.outline,
+                  borderRadius: BorderRadius.circular(4))));
+              final item = _botCommands[index - 1];
+              final command = '/${item['command']}';
+              final description = item['description']?.toString() ?? '';
+              return ListTile(dense: true,
+                title: Text(description.isEmpty ? command : description),
+                subtitle: description.isEmpty ? null : Text(command),
+                onTap: () => Navigator.pop(sheet, command));
+            }),
+          )),
+        ));
+    if (selected != null && _valid && _chatId == chat) _insertBotCommand(selected);
   }
 
   void _insertBotCommand(String command) {
@@ -1527,8 +1558,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Widget _browser(){
     final query=_search.text.trim().toLowerCase();
     final seen=<int>{};
-    final chats=[..._chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)),if(query.isNotEmpty)..._searchResults].where((chat)=>chat['id'] is int&&(!widget.groupsOnly||_ownedChannels[chat['id']]==true)&&seen.add(chat['id'] as int)).where((chat) {
-      if (widget.groupsOnly || _chatFilter == 'All') return true;
+    final chats=[..._chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)),if(query.isNotEmpty)..._searchResults].where((chat)=>chat['id'] is int&&(!widget.groupsOnly||_ownedChannels[chat['id']]==true||_botChats.contains(chat['id']))&&seen.add(chat['id'] as int)).where((chat) {
+      if (_chatFilter == 'All') return true;
       final type = chat['type'];
       return switch (_chatFilter) {
         'Channels' => type is Map && type['is_channel'] == true,
@@ -1549,7 +1580,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             label: const Text('New channel'),
           )),
         ),
-      if (_chatId == null && !widget.groupsOnly)
+      if (_chatId == null)
         SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(children: [
             for (final filter in ['All', 'Channels', 'Groups', 'Bots'])
@@ -1559,9 +1590,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           ])),
       if(_chatId==null)
         Padding(padding:const EdgeInsets.all(12),child:TextField(controller:_search,
-          onChanged:_queueSearch,decoration:InputDecoration(prefixIcon:const Icon(Icons.search),hintText:widget.groupsOnly?'Search my channels':'Search chats, channels or @username'))),
+          onChanged:_queueSearch,decoration:InputDecoration(prefixIcon:const Icon(Icons.search),hintText:widget.groupsOnly?'Search my channels, groups or bots':'Search chats, channels or @username'))),
       if(_status.isNotEmpty)Padding(padding:const EdgeInsets.all(12),child:Text(_status)),
-      if(_chatId==null&&chats.isEmpty&&!_browseBusy&&!_searching)Padding(padding:const EdgeInsets.all(18),child:Text(widget.groupsOnly?'No channels owned by this Telegram account.':'No chats found.',textAlign:TextAlign.center)),
+      if(_chatId==null&&chats.isEmpty&&!_browseBusy&&!_searching)Padding(padding:const EdgeInsets.all(18),child:Text(widget.groupsOnly?'No matching channels, groups or bot chats.':'No chats found.',textAlign:TextAlign.center)),
       Expanded(child:_chatId==null?ListView.builder(itemCount:chats.length,itemBuilder:(context,index){
         final chat=chats[index];
         return Card(margin:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:ListTile(
@@ -1640,19 +1671,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           if(_communityAds&&index%5==4&&message['can_be_saved']==true) MayaAdSlot(key:ValueKey('telegram_feed_'+message['id'].toString()),placement:'Telegram community feed'),
         ]);
       }))),
-      Positioned(right: 12, bottom: 12, child: Column(mainAxisSize: MainAxisSize.min, children: [
-        IconButton.filledTonal(tooltip: 'Oldest loaded post', icon: const Icon(Icons.keyboard_arrow_up),
-          onPressed: () {
-            if (_chatScroll.hasClients) unawaited(_chatScroll.animateTo(_chatScroll.position.maxScrollExtent,
-              duration: const Duration(milliseconds: 280), curve: Curves.easeOut));
-          }),
-        const SizedBox(height: 6),
-        Badge(isLabelVisible: _pendingPosts.isNotEmpty || _unreadOnResume > 0,
-          label: Text('${_pendingPosts.length + _unreadOnResume}'),
-          child: IconButton.filled(tooltip: 'Latest posts', icon: const Icon(Icons.keyboard_arrow_down),
-            onPressed: _browseBusy ? null : () => unawaited(_jumpToLatest()))),
       ])),
-      ])),
+      if (_chatId != null && (_pendingPosts.isNotEmpty || _resumedHistory))
+        TextButton(onPressed: _browseBusy ? null : () => unawaited(_jumpToLatest()),
+          child: Text(_pendingPosts.isEmpty && _unreadOnResume == 0 ? 'Latest posts' :
+            '${_pendingPosts.length + _unreadOnResume} new posts')),
       if(_chatId!=null&&!widget.videosOnly&&_canJoinChat) SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(12),child:SizedBox(width:double.infinity,child:FilledButton.icon(
         icon:const Icon(Icons.group_add_outlined),label:Text(_isChannelChat?'Join channel':'Join group'),
         onPressed:_manageBusy||_browseBusy?null:()=>unawaited(_joinSelectedChat()))))),
@@ -1672,23 +1695,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             if (url != null) unawaited(_openPostLink(url));
           }, child: Text(_botMenuTitle))
         else if (_botUserId != null && _botCommands.isNotEmpty)
-          PopupMenuButton<String>(
-            tooltip: 'Bot commands',
-            child: const Padding(padding: EdgeInsets.all(8), child: Text('Menu',
-              style: TextStyle(color: AppThemes.kGreen, fontWeight: FontWeight.w600))),
-            onSelected: _insertBotCommand,
-            itemBuilder: (_) => [
-              for (final command in _botCommands)
-                PopupMenuItem(
-                  value: '/${command['command']}',
-                  child: ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text('/${command['command']}'),
-                    subtitle: Text(command['description']?.toString() ?? ''),
-                  ),
-                ),
-            ],
-          ),
+          TextButton(onPressed: () => unawaited(_showBotCommands()), child: const Text('Menu')),
         Expanded(child:TextField(controller:_compose,minLines:1,maxLines:4,decoration:InputDecoration(hintText:_isChannelChat?'Write a channel post':'Message'))),
         Tooltip(message: 'Send message · hold for options', triggerMode: TooltipTriggerMode.manual,
           child: Semantics(label: 'Send message', button: true, child: InkWell(
@@ -1739,15 +1746,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final mime=declaredMime.startsWith('video/')?declaredMime:name.endsWith('.mkv')?'video/x-matroska':name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':'video/mp4';
       final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
       _range=range;
-      // A reported size does not prove that Telegram can deliver bytes.
-      // Verify a small initial segment using the authenticated local session.
-      final probeCount=min(65536,file['size'] as int);
-      await _td.request('downloadFile',{'file_id':file['id'],'priority':32,'offset':0,'limit':probeCount,'synchronous':true},const Duration(seconds:45));
-      if(!_valid||!identical(_range,range))return;
-      final probe=await _td.request('readFilePart',{'file_id':file['id'],'offset':0,'count':probeCount});
-      final data=probe['data'];
-      if(data is! String||base64Decode(data).isEmpty)throw StateError('Video bytes unavailable');
-      if(!_valid||!identical(_range,range))return;
+      unawaited(_td.request('downloadFile', {'file_id': file['id'], 'priority': 20,
+        'offset': 0, 'limit': min(65536, file['size'] as int), 'synchronous': false},
+        const Duration(seconds: 5)).then<void>((_) {}, onError: (Object _) {}));
       final url=await range.start();
       if(!_valid)return;
       final duration=media['duration'];
@@ -1755,6 +1756,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(!_valid||!identical(_range,range))return;
       final title=_videoTitle.trim().isNotEmpty?_videoTitle.trim():widget.title;
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>StreamPreviewScreen.telegram(
+        onTelegramShare: widget.shareVideo,
         telegramPoster: FutureBuilder<String?>(
           future: posterFuture,
           builder: (_, snapshot) => snapshot.data == null ? posterFallback :
@@ -1765,7 +1767,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         localTelegramQuality:media['height'] is int&&(media['height'] as int)>0?'${media['height']}p':'',
         localTelegramDuration:seconds>0?'${seconds~/3600}h ${(seconds%3600)~/60}m':'',
         player:NativeVideoPlayerScreen(videoUrl:url.toString(),title:title,uploader:_chatTitle.isNotEmpty?_chatTitle:'Telegram',
-          sourcePageUrl:'',videoId:'',privateTelegram:true,telegramAdsAllowed:_communityAds||widget.premiereAds,sourceDuration:Duration(seconds:seconds)),
+          sourcePageUrl:'',videoId:'',privateTelegram:true,onTelegramShare:widget.shareVideo,telegramAdsAllowed:_communityAds||widget.premiereAds,sourceDuration:Duration(seconds:seconds)),
       )));
       if(!_valid)return;
       await _closeVideo();

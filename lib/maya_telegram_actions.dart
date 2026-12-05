@@ -1004,28 +1004,26 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
           }
         }
       }
-      await showDialog<void>(
-        context: context,
-        builder:
-            (dialog) => AlertDialog(
-              title: Text(
-                message == null ? 'Channel statistics' : 'Post statistics',
-              ),
-              content: Text(
-                stats.isEmpty
-                    ? 'Telegram returned no summary counters.'
-                    : stats.entries
-                        .map((entry) => '${entry.key}  ${entry.value}')
-                        .join('\n'),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialog),
-                  child: const Text('Done'),
-                ),
-              ],
-            ),
-      );
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder: (page) => Scaffold(
+        appBar: AppBar(title: Text(message == null ? 'Channel statistics' : 'Post statistics')),
+        body: SafeArea(child: ListView(padding: const EdgeInsets.all(16), children: [
+          if (message == null) ListTile(leading: _chatAvatar(_activeChat, size: 48),
+            title: Text(_chatTitle), subtitle: const Text('Overview')),
+          if (stats.isEmpty) const ListTile(title: Text('No statistics available yet.')),
+          if (stats.isNotEmpty) Wrap(spacing: 10, runSpacing: 10, children: [
+            for (final item in stats.entries)
+              SizedBox(width: (MediaQuery.sizeOf(page).width - 42) / 2, child: Card(
+                margin: EdgeInsets.zero, child: Padding(padding: const EdgeInsets.all(14), child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(item.value, style: Theme.of(page).textTheme.headlineSmall),
+                    const SizedBox(height: 4),
+                    Text(item.key, style: Theme.of(page).textTheme.bodySmall),
+                  ],
+                )),
+              )),
+          ]),
+        ])),
+      )));
     } catch (_) {
       _communityNotice(
         'Telegram statistics are unavailable for this chat or post.',

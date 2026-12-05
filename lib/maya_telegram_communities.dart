@@ -2,12 +2,19 @@ part of 'maya_telegram_native.dart';
 
 extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
   Future<String?> _communityText(String title,String hint,{String initial='',int max=255})async{
-    String value=initial;
-    return showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
-      title:Text(title),content:TextFormField(initialValue:initial,maxLength:max,
-        decoration:InputDecoration(hintText:hint),onChanged:(v)=>value=v),
-      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
-        FilledButton(onPressed:()=>Navigator.pop(ctx,value.trim()),child:const Text('Save'))]));
+    var value = initial;
+    final multipleLines = hint.toLowerCase().contains('description');
+    return Navigator.of(context).push<String>(MaterialPageRoute(builder: (page) => Scaffold(
+      appBar: AppBar(title: Text(title), actions: [
+        TextButton(onPressed: () => Navigator.pop(page, value.trim()), child: const Text('Save')),
+      ]),
+      body: SafeArea(child: ListView(padding: const EdgeInsets.all(18), children: [
+        TextFormField(initialValue: initial, maxLength: max, minLines: multipleLines ? 7 : 1,
+          maxLines: multipleLines ? null : 1, autofocus: true,
+          decoration: InputDecoration(labelText: hint, alignLabelWithHint: multipleLines),
+          onChanged: (text) => value = text),
+      ])),
+    )));
   }
   Future<bool> _communityConfirm(String title,String description)async{
     return await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text(title),
@@ -22,15 +29,29 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
   }
   Future<void> _createCommunity(bool channel)async{
     if(!_valid||_manageBusy||_browseBusy)return;
-    final name=await _communityText(channel?'Create Telegram channel':'Create Telegram group','Name',max:128);
-    if(!_valid||name==null||name.isEmpty)return;
-    final description=await _communityText('Description','Optional description');
-    if(!_valid||description==null)return;
-    if(!await _communityConfirm('Create community','Create "$name" in your Telegram account? It will initially be private.'))return;
-    if(!_valid)return;
+    var name = '', description = '';
+    final confirmed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (page) => Scaffold(
+      appBar: AppBar(title: Text(channel ? 'New channel' : 'New group'), actions: [
+        TextButton(onPressed: () {
+          if (name.trim().isEmpty) {
+            ScaffoldMessenger.of(page).showSnackBar(const SnackBar(content: Text('Enter a name first.')));
+            return;
+          }
+          Navigator.pop(page, true);
+        }, child: const Text('Create')),
+      ]),
+      body: SafeArea(child: ListView(padding: const EdgeInsets.all(18), children: [
+        TextField(autofocus: true, maxLength: 128, onChanged: (text) => name = text,
+          decoration: InputDecoration(labelText: channel ? 'Channel name' : 'Group name')),
+        const SizedBox(height: 12),
+        TextField(minLines: 5, maxLines: null, maxLength: 255, onChanged: (text) => description = text,
+          decoration: const InputDecoration(labelText: 'Description (optional)', alignLabelWithHint: true)),
+      ])),
+    )));
+    if (!_valid || confirmed != true || name.trim().isEmpty) return;
     setState(()=>_manageBusy=true);
     try{
-      final chat=await _td.request('createNewSupergroupChat',{'title':name,'is_channel':channel,'description':description,'is_forum':false,'for_import':false});
+      final chat=await _td.request('createNewSupergroupChat',{'title':name.trim(),'is_channel':channel,'description':description.trim(),'is_forum':false,'for_import':false});
       if(!_valid||chat['id'] is! int)return;
       if (channel) _ownedChannels[chat['id'] as int] = true;
       setState(()=>_chats=[chat,..._chats.where((c)=>c['id']!=chat['id'])]);
