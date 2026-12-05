@@ -1349,12 +1349,13 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     int? previousSeason;
     void flush(){
       if(cards.isEmpty)return;
-      widgets.add(SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[for(final card in cards) Padding(padding:const EdgeInsets.only(right:12),child:card)])));
+      widgets.add(Wrap(spacing:10,runSpacing:16,children:List<Widget>.of(cards)));
       cards.clear();
     }
     final available=MediaQuery.sizeOf(context).width-24;
-    final width=available<248?((available-12)/2).clamp(72.0,118.0).toDouble():118.0;
-    final height=width*161/118;
+    final columns=available>=760?4:available>=500?3:2;
+    final width=((available-(columns-1)*10)/columns).clamp(72.0,260.0).toDouble();
+    final height=width*9/16;
     String? previousCategory;
     final ordered=[for(final kind in const ['movies','series','anime','video']) ..._rows.where((row)=>row['category']==kind)];
     for(final row in ordered){
@@ -1382,12 +1383,12 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
             const ColoredBox(color:AppThemes.kCardBg),
             if(row['thumbnailAvailable']==true&&_catalogUid!=null)
               _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_catalogUid,id,row['draft'],version])),
-                uid:_catalogUid!,id:id,version:version,ownerPreview:row['draft']==true,width:width,height:height)
+                uid:_catalogUid!,id:id,version:version,ownerPreview:row['draft']==true,width:width,height:height,fit:BoxFit.contain)
             else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:32)),
             const Positioned(right:8,bottom:8,child:Icon(Icons.play_circle_fill,color:Colors.white,size:27,shadows:[Shadow(color:Colors.black,blurRadius:8)])),
           ]))),
           const SizedBox(height:7),
-          Text(group==null?row['title'] as String:_episodeLabel(row),maxLines:2,overflow:TextOverflow.ellipsis,
+          Text(group==null?row['title'] as String:_episodeLabel(row),maxLines:4,overflow:TextOverflow.ellipsis,
             style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
           if(row['releaseDate'] is String) Text(row['releaseDate'] as String,style:const TextStyle(fontSize:10,color:Colors.white70)),
           const SizedBox(height:4),

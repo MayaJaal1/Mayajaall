@@ -7,6 +7,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
@@ -230,8 +231,9 @@ class MayaTelegramNativeScreen extends StatefulWidget {
   final String messageUrl, title, uid;
   final bool videosOnly, groupsOnly;
   final VoidCallback? onExit;
+  final ValueChanged<bool>? onChatVisibilityChanged;
   const MayaTelegramNativeScreen({super.key, this.messageUrl='',
-    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.onExit});
+    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.onExit,this.onChatVisibilityChanged});
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
@@ -259,6 +261,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   List<Map<String,dynamic>> _chats=[],_messages=[];
   int? _chatId;
   bool _isChannelChat=false,_isGroupChat=false;
+  bool _canJoinChat=false;
   bool _manageBusy=false;
   bool _canWriteChat=true;
   String _chatTitle='',_videoTitle='';
@@ -593,6 +596,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _loadChats() async {
     if(!_valid||_browseBusy||_sending)return;
     final previous=_chatId;
+    widget.onChatVisibilityChanged?.call(false);
+    _canJoinChat=false;
     _compose.clear();
     setState((){_replyTo=null;_browseBusy=true;_status='';_chatId=null;_messages=[];_isChannelChat=false;_isGroupChat=false;_canWriteChat=true;});
     try{
@@ -637,10 +642,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(!_valid||_browseBusy||_sending||chat['id'] is! int)return;
     final id=chat['id'] as int,previous=_chatId;
     final switching=previous!=id;
-    if(switching){_compose.clear();_replyTo=null;_botUserId=null;}
+    if(switching){_compose.clear();_replyTo=null;_botUserId=null;_canJoinChat=false;}
     if(older&&(_chatId!=id||_messages.isEmpty||!_hasOlderMessages))return;
     final cursor=older?_messages.last['id']:0;
     if(cursor is! int)return;
+    widget.onChatVisibilityChanged?.call(true);
     setState((){_browseBusy=true;_chatId=id;_chatTitle=chat['title']?.toString()??'Chat';
       if(switching){_messages=[];_hasOlderMessages=false;_isChannelChat=false;_isGroupChat=false;_canWriteChat=false;}_status='';});
     try{
@@ -656,17 +662,29 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             if(_valid&&_chatId==id&&user['type'] is Map&&user['type']['@type']=='userTypeBot')setState(()=>_botUserId=type['user_id'] as int);
           }catch(_){}
         }
-        if(type is Map&&type['is_channel']==true){
-          if(_valid)setState((){_isChannelChat=true;_canWriteChat=false;});
-          final group=type['supergroup_id'];
-          if(group is int){
-            try{
-              final info=await _td.request('getSupergroup',{'supergroup_id':group});
-              final status=info['status'];
-              if(_valid&&_chatId==id&&status is Map)setState(()=>_canWriteChat=status['@type']=='chatMemberStatusCreator'||
-                (status['@type']=='chatMemberStatusAdministrator'&&status['rights'] is Map&&status['rights']['can_post_messages']==true));
-            }catch(_){}
-          }
+        if(type is Map&&MayaTelegramUi.isGroupChat(actual)){
+          final channel=type['is_channel']==true;
+          if(_valid)setState((){_isChannelChat=channel;_canWriteChat=false;});
+          try{
+            final info=type['@type']=='chatTypeSupergroup'
+              ?await _td.request('getSupergroup',{'supergroup_id':type['supergroup_id']})
+              :await _td.request('getBasicGroup',{'basic_group_id':type['basic_group_id']});
+            final status=info['status'];
+            if(_valid&&_chatId==id&&status is Map){
+              final role=status['@type'];
+              final member=role=='chatMemberStatusMember'||role=='chatMemberStatusAdministrator'||role=='chatMemberStatusCreator'||(role=='chatMemberStatusRestricted'&&status['is_member']==true);
+              final rights=status['rights'];
+              final permissions=actual['permissions'];
+              setState((){
+                _canJoinChat=role=='chatMemberStatusLeft';
+                _canWriteChat=member&&(channel
+                  ?role=='chatMemberStatusCreator'||(role=='chatMemberStatusAdministrator'&&rights is Map&&rights['can_post_messages']==true)
+                  :role=='chatMemberStatusCreator'||role=='chatMemberStatusAdministrator'||(role=='chatMemberStatusRestricted'
+                    ?status['permissions'] is Map&&status['permissions']['can_send_basic_messages']==true
+                    :permissions is Map&&permissions['can_send_basic_messages']==true));
+              });
+            }
+          }catch(_){}
         }
       }
       // Reuse successful cached images.
@@ -985,6 +1003,20 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
     }
   }
+  Future<void> _joinSelectedChat() async {
+    final id=_chatId;
+    if(!_valid||id==null||!_canJoinChat||_manageBusy)return;
+    setState(()=>_manageBusy=true);
+    try{
+      await _td.request('joinChat',{'chat_id':id});
+      if(!_valid||_chatId!=id)return;
+      final chat=await _td.request('getChat',{'chat_id':id});
+      if(!_valid||_chatId!=id)return;
+      setState((){_chatId=null;_canJoinChat=false;});
+      await _loadMessages(chat);
+    }catch(_){if(_valid)setState(()=>_status='Telegram could not join this chat, or approval is required.');}
+    finally{if(_valid)setState(()=>_manageBusy=false);}
+  }
   Widget _browser(){
     final query=_search.text.trim().toLowerCase();
     final seen=<int>{};
@@ -996,8 +1028,6 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(_chatId==null)
         Padding(padding:const EdgeInsets.all(12),child:TextField(controller:_search,
           onChanged:_queueSearch,decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Search chats, channels or @username'))),
-      if(_chatId!=null)ListTile(leading:IconButton(icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())),title:Text(_chatTitle),
-        trailing:Row(mainAxisSize:MainAxisSize.min,children:[IconButton(tooltip:'Search messages',icon:const Icon(Icons.search),onPressed:_browseBusy?null:()=>unawaited(_searchInChat())),if(_isGroupChat)IconButton(tooltip:'Manage channel or group',icon:const Icon(Icons.settings_outlined),onPressed:_manageBusy||_browseBusy?null:()=>unawaited(_manageCommunity()))])),
       if(_status.isNotEmpty)Padding(padding:const EdgeInsets.all(12),child:Text(_status)),
       if(_chatId==null&&chats.isEmpty&&!_browseBusy&&!_searching)Padding(padding:const EdgeInsets.all(18),child:Text(widget.groupsOnly?'No channels or groups found. Create one or search for an existing community.':'No chats found.',textAlign:TextAlign.center)),
       Expanded(child:_chatId==null?ListView.builder(itemCount:chats.length,itemBuilder:(context,index){
@@ -1038,8 +1068,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                     SizedBox(height:112,child:Center(child:Icon(video?Icons.play_circle_outline:Icons.image_outlined,size:32))),
                     width:MediaQuery.sizeOf(context).width*.88,height:video?190:230)),
                   Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                    if(text.isNotEmpty||image==null||video)Text(text.isEmpty?mediaLabel:text,style:const TextStyle(fontSize:15,height:1.35)),
-                    for(final link in _messageLinks(message)) TextButton.icon(icon:Icon(mayaTelegramCanOpenLink(link)?Icons.play_circle_outline:Icons.link),label:Text(mayaTelegramCanOpenLink(link)?'Open in MayaJaal':link.toString(),maxLines:2,overflow:TextOverflow.ellipsis),onPressed:()=>unawaited(_openPostLink(link))),
+                    if(text.isNotEmpty||image==null||video)_MayaInlinePostText(message:message,fallback:mediaLabel,onLink:(link)=>unawaited(_openPostLink(link))),
                     _botKeyboard(message),
                     if(video)Row(children:[
                       Expanded(child:Text(_videoSize(message),style:const TextStyle(color:Colors.white60,fontSize:12))),
@@ -1050,6 +1079,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                   ])),
                 ])))));
       }))),
+      if(_chatId!=null&&!widget.videosOnly&&_canJoinChat) SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(12),child:SizedBox(width:double.infinity,child:FilledButton.icon(
+        icon:const Icon(Icons.group_add_outlined),label:Text(_isChannelChat?'Join channel':'Join group'),
+        onPressed:_manageBusy||_browseBusy?null:()=>unawaited(_joinSelectedChat()))))),
       if(_chatId!=null&&!widget.videosOnly&&_canWriteChat&&_replyTo!=null) ListTile(
         dense:true,leading:const Icon(Icons.reply),title:Text(_messageText(_replyTo!),maxLines:1,overflow:TextOverflow.ellipsis),
         trailing:IconButton(icon:const Icon(Icons.close),onPressed:()=>setState(()=>_replyTo=null))),
@@ -1163,7 +1195,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     return PopScope<Object?>(canPop:!intercept,onPopInvokedWithResult:(didPop,_){if(!didPop&&intercept)unawaited(_goBack());},
       child:Scaffold(
       backgroundColor:AppThemes.kBg,
-      appBar:AppBar(leading:intercept?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())):null,title:MayaBrandTitle(section:widget.groupsOnly?'Channels & Groups':'Telegram'),actions:[
+      appBar:AppBar(leading:intercept?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())):null,title:_chatId!=null?Text(_chatTitle,maxLines:1,overflow:TextOverflow.ellipsis):MayaBrandTitle(section:widget.groupsOnly?'Channels & Groups':'Telegram'),actions:[
+        if(_chatId!=null&&!_opening)IconButton(tooltip:'Search messages',icon:const Icon(Icons.search),onPressed:_browseBusy?null:()=>unawaited(_searchInChat())),
+        if(_chatId!=null&&_isGroupChat&&!_opening&&!_canJoinChat)IconButton(tooltip:'Channel or group settings',icon:const Icon(Icons.more_vert),onPressed:_manageBusy||_browseBusy?null:()=>unawaited(_manageCommunity())),
         if(_browse&&_opening)IconButton(tooltip:'Close video',icon:const Icon(Icons.close),onPressed:()=>unawaited(_closeVideo())),
         if(_browse&&!_opening&&_state=='authorizationStateReady')IconButton(tooltip:'Refresh',icon:const Icon(Icons.refresh),onPressed:_browseBusy?null:()=>unawaited(_chatId==null?_loadChats():_loadMessages({'id':_chatId,'title':_chatTitle}))),
       ]),
@@ -1191,5 +1225,63 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         ],
       ))))),
     ));
+  }
+}
+
+class _MayaInlinePostText extends StatefulWidget {
+  final Map<String,dynamic> message;
+  final String fallback;
+  final ValueChanged<Uri> onLink;
+  const _MayaInlinePostText({required this.message,required this.fallback,required this.onLink});
+  @override State<_MayaInlinePostText> createState()=>_MayaInlinePostTextState();
+}
+class _MayaInlinePostTextState extends State<_MayaInlinePostText>{
+  final _recognizers=<TapGestureRecognizer>[];
+  void _clear(){for(final recognizer in _recognizers){recognizer.dispose();}_recognizers.clear();}
+  @override void dispose(){_clear();super.dispose();}
+  @override Widget build(BuildContext context){
+    _clear();
+    final content=widget.message['content'];
+    final formatted=content is Map?content['text']??content['caption']:null;
+    final text=formatted is Map?formatted['text']?.toString()??'':'';
+    if(text.isEmpty)return Text(widget.fallback,style:const TextStyle(fontSize:15,height:1.35));
+    final spans=<InlineSpan>[];
+    final links=<int,MapEntry<int,Uri>>{};
+    void add(int start,int end,String raw){
+      if(start<0||end<=start||end>text.length)return;
+      final value=raw.startsWith('@')?'https://t.me/'+raw.substring(1):raw.startsWith('www.')||raw.startsWith('t.me/')?'https://'+raw:raw;
+      final uri=Uri.tryParse(value);
+      if(uri==null||!const ['https','http'].contains(uri.scheme)||uri.host.isEmpty||uri.userInfo.isNotEmpty)return;
+      if(links.entries.any((e)=>start<e.value.key&&end>e.key))return;
+      links[start]=MapEntry(end,uri);
+    }
+    final entities=formatted is Map?formatted['entities']:null;
+    if(entities is List){
+      for(final entity in entities){
+        if(entity is! Map||entity['offset'] is! int||entity['length'] is! int||entity['type'] is! Map)continue;
+        final start=entity['offset'] as int,end=start+(entity['length'] as int);
+        if(start<0||end<=start||end>text.length)continue;
+        final type=entity['type'] as Map,kind=type['@type'];
+        if(kind=='textEntityTypeTextUrl'&&type['url'] is String)add(start,end,type['url'] as String);
+        if(kind=='textEntityTypeUrl'||kind=='textEntityTypeMention')add(start,end,text.substring(start,end));
+      }
+    }
+    for(final match in RegExp(r'(?:https?://|www\.|t\.me/)[^\s<>"]+|@[A-Za-z][A-Za-z0-9_]{3,31}',caseSensitive:false).allMatches(text)){
+      final raw=match.group(0)!.replaceFirst(RegExp(r'[.,!;:)\]}]+$'),'');
+      add(match.start,match.start+raw.length,raw);
+    }
+    var cursor=0;
+    final starts=links.keys.toList()..sort();
+    for(final start in starts){
+      final link=links[start]!;
+      if(start<cursor)continue;
+      if(start>cursor)spans.add(TextSpan(text:text.substring(cursor,start)));
+      final tap=TapGestureRecognizer()..onTap=()=>widget.onLink(link.value);
+      _recognizers.add(tap);
+      spans.add(TextSpan(text:text.substring(start,link.key),style:const TextStyle(color:AppThemes.kGreen,decoration:TextDecoration.underline),recognizer:tap));
+      cursor=link.key;
+    }
+    if(cursor<text.length)spans.add(TextSpan(text:text.substring(cursor)));
+    return Text.rich(TextSpan(children:spans),style:const TextStyle(fontSize:15,height:1.35));
   }
 }

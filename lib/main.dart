@@ -5531,6 +5531,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
   bool _readingShare = false;
   bool _openedShare=false;
   bool _adsDrawerOpen = false;
+  bool _telegramInsideChat=false;
 
   @override
   void initState() {
@@ -5627,7 +5628,8 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
               key: ValueKey('telegram-native-' + FirebaseAuth.instance.currentUser!.uid),
               uid: FirebaseAuth.instance.currentUser!.uid,
               groupsOnly: _currentIndex == 1,
-              onExit: () { if(mounted){setState(()=>_currentIndex=0);mayaResumeObserver.selectTab(0,ModalRoute.of(context));} },
+              onChatVisibilityChanged: (inside) { if(mounted&&(_currentIndex==1||_currentIndex==2)&&_telegramInsideChat!=inside)setState(()=>_telegramInsideChat=inside); },
+              onExit: () { if(mounted){setState((){_currentIndex=0;_telegramInsideChat=false;});mayaResumeObserver.selectTab(0,ModalRoute.of(context));} },
             )
           else
             const SizedBox.shrink(),
@@ -5642,7 +5644,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             const SizedBox.shrink(),
         ],
       ),
-      bottomNavigationBar: Column(
+      bottomNavigationBar: ((_currentIndex==1||_currentIndex==2)&&_telegramInsideChat) ? null : Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           MayaAdSlot(key: const ValueKey('main_bottom_banner'), active: !_adsDrawerOpen && _currentIndex != 2 && MediaQuery.of(context).viewInsets.bottom == 0),
@@ -5665,7 +5667,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
           onTap: (index) {
             SoundService.playClick();
             Haptic.selection();
-            setState(() => _currentIndex = index);
+            setState(() { _currentIndex = index; _telegramInsideChat=false; });
             mayaResumeObserver.selectTab(index,ModalRoute.of(context));
           },
           items: const [
