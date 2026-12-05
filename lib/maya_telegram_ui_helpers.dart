@@ -25,6 +25,13 @@ class MayaTelegramCountry {
   }
 }
 class MayaTelegramUi{
+  static List<List<Map<String,dynamic>>> buttonRows(Map markup){
+    final rows=markup['rows'];if(rows is! List)return [];
+    return rows.whereType<List>().take(20).map((row)=>row.whereType<Map>().take(8).map((button){
+      final type=button['type'];final kind=type is Map?type['@type']:null;
+      return <String,dynamic>{...Map<String,dynamic>.from(button),'supported':const ['inlineKeyboardButtonTypeUrl','inlineKeyboardButtonTypeCallback','keyboardButtonTypeText'].contains(kind)};
+    }).toList()).where((row)=>row.isNotEmpty).toList();
+  }
   static String? phone(String raw,String dial){
     final clean=raw.replaceAll(RegExp(r'[\s()-]'),'');
     final result=clean.startsWith('+')?clean:dial+clean;

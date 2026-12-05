@@ -1,6 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_telegram_ui_helpers.dart';
 void main(){
+  test('normal bot actions supported and unsupported actions disabled',(){
+    final rows=MayaTelegramUi.buttonRows({'rows':[[{'text':'Next','type':{'@type':'inlineKeyboardButtonTypeCallback','data':'YQ=='}},{'text':'Open','type':{'@type':'inlineKeyboardButtonTypeUrl','url':'https://example.org'}},{'text':'Login','type':{'@type':'inlineKeyboardButtonTypeLoginUrl'}}]]});
+    expect(rows.single.map((b)=>b['supported']),[true,true,false]);
+  });
   test('India default, flags and international input',(){
     expect(MayaTelegramCountry.defaults.first.dial,'+91');
     expect(MayaTelegramCountry.defaults.first.flag,'🇮🇳');

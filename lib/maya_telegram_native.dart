@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 import 'main.dart' show MayaBrandTitle, NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, mayaTelegramLinkScreen, mayaTelegramCanOpenLink;
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:file_picker/file_picker.dart';
 import 'maya_telegram_ui_helpers.dart';
 
 void _tdWorker(SendPort parent) async {
@@ -244,7 +245,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   _TdSession _td=_TdSession();
   final _input=TextEditingController();
   final _compose=TextEditingController();
-  bool _sending=false;
+  bool _sending=false,_picking=false;
+  int? _botUserId;
+  final _callbackBusy=<String>{};
   Map<String,dynamic>? _replyTo;
   StreamSubscription<String>? _authSub;
   StreamSubscription<Map<String,dynamic>>? _messageSub;
@@ -625,7 +628,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(!_valid||_browseBusy||_sending||chat['id'] is! int)return;
     final id=chat['id'] as int,previous=_chatId;
     final switching=previous!=id;
-    if(switching){_compose.clear();_replyTo=null;}
+    if(switching){_compose.clear();_replyTo=null;_botUserId=null;}
     if(older&&(_chatId!=id||_messages.isEmpty||!_hasOlderMessages))return;
     final cursor=older?_messages.last['id']:0;
     if(cursor is! int)return;
@@ -635,7 +638,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(switching){
         if(previous!=null){try{await _td.request('closeChat',{'chat_id':previous});}catch(_){}}
         try{await _td.request('openChat',{'chat_id':id});}catch(_){}
-        final type=chat['type'];
+        final actual=chat['type'] is Map?chat:await _td.request('getChat',{'chat_id':id});
+        if(!_valid||_chatId!=id)return;
+        final type=actual['type'];
+        if(type is Map&&type['@type']=='chatTypePrivate'&&type['user_id'] is int){
+          try{final user=await _td.request('getUser',{'user_id':type['user_id']});
+            if(_valid&&_chatId==id&&user['type'] is Map&&user['type']['@type']=='userTypeBot')setState(()=>_botUserId=type['user_id'] as int);
+          }catch(_){}
+        }
         if(type is Map&&type['is_channel']==true){
           if(_valid)setState((){_isChannelChat=true;_canWriteChat=false;});
           final group=type['supergroup_id'];
@@ -702,23 +712,143 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     await range?.close();
     if(_valid)setState((){_opening=false;_status='';});
   }
-  Future<void> _sendText() async {
-    final id=_chatId,text=_compose.text.trim(),replyId=_replyTo?['id'];
-    if(!_valid||id==null||text.isEmpty||_sending||widget.videosOnly||!_canWriteChat)return;
+  Future<Map<String,dynamic>> _formatted(String text)async{
+    try{
+      final result=await _td.request('getTextEntities',{'text':text},const Duration(seconds:4));
+      if(result['entities'] is List)return {'@type':'formattedText','text':text,'entities':result['entities']};
+    }catch(_){}
+    return {'@type':'formattedText','text':text,'entities':[]};
+  }
+  Future<void> _sendText()async{
+    final text=_compose.text.trim(),id=_chatId;
+    if(text.isEmpty||_sending||!_valid)return;
+    final formatted=await _formatted(text);
+    if(!_valid||_chatId!=id)return;
+    await _sendContent({'@type':'inputMessageText','text':formatted},clearText:text);
+  }
+  Future<void> _sendContent(Map<String,dynamic> content,{String? clearText,int? replyTo})async{
+    final id=_chatId,replyId=replyTo??_replyTo?['id'];
+    if(!_valid||id==null||_sending||widget.videosOnly||!_canWriteChat)return;
     setState(()=>_sending=true);
-    try {
+    try{
       final message=await _td.request('sendMessage',{'chat_id':id,
         if(replyId is int)'reply_to':{'@type':'inputMessageReplyToMessage','message_id':replyId},
-        'input_message_content':{
-        '@type':'inputMessageText','text':{'@type':'formattedText','text':text,'entities':[]}}});
+        'input_message_content':content},const Duration(seconds:45));
       if(!_valid||_chatId!=id)return;
       setState((){
-        if(_compose.text.trim()==text){_compose.clear();_replyTo=null;}
+        if(clearText!=null&&_compose.text.trim()==clearText)_compose.clear();
+        _replyTo=null;
         if(message['@type']=='message'&&!_messages.any((m)=>m['id']==message['id']))_messages.insert(0,message);
         _status='';
       });
     }catch(_){if(_valid&&_chatId==id)setState(()=>_status='Message not sent. Check chat permissions or connection.');}
     finally{if(_valid)setState(()=>_sending=false);}
+  }
+  Future<void> _attach()async{
+    final id=_chatId;
+    if(!_valid||id==null||_sending||_picking||!_canWriteChat)return;
+    setState(()=>_picking=true);
+    try{
+      final mode=await showModalBottomSheet<String>(context:context,builder:(ctx)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        ListTile(leading:const Icon(Icons.photo_outlined),title:const Text('Photo'),onTap:()=>Navigator.pop(ctx,'photo')),
+        ListTile(leading:const Icon(Icons.videocam_outlined),title:const Text('Video'),onTap:()=>Navigator.pop(ctx,'video')),
+        ListTile(leading:const Icon(Icons.attach_file),title:const Text('File (original quality)'),onTap:()=>Navigator.pop(ctx,'document')),
+      ])));
+      if(!_valid||_chatId!=id||mode==null)return;
+      final picked=await FilePicker.platform.pickFiles(type:mode=='photo'?FileType.image:mode=='video'?FileType.video:FileType.any,allowMultiple:false,withData:false);
+      if(!_valid||_chatId!=id||picked==null||picked.files.isEmpty)return;
+      final file=picked.files.single,p=file.path;
+      if(p==null||!await File(p).exists())return;
+      if(!_valid||_chatId!=id)return;
+      final caption=_compose.text.trim();
+      final allowed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:Text(_isChannelChat?'Publish to '+_chatTitle:'Send to '+_chatTitle),
+        content:Text(file.name+(caption.isEmpty?'':'\n\n'+caption)),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Send'))]));
+      if(allowed!=true||!_valid||_chatId!=id)return;
+      final formatted=await _formatted(caption);
+      if(!_valid||_chatId!=id)return;
+      await _sendContent({'@type':mode=='photo'?'inputMessagePhoto':mode=='video'?'inputMessageVideo':'inputMessageDocument',
+        mode:{'@type':'inputFileLocal','path':p},'caption':formatted,
+        if(mode=='video')'supports_streaming':true,
+        if(mode=='document')'disable_content_type_detection':true},clearText:caption);
+    }catch(_){if(_valid)setState(()=>_status='Unable to select or send this attachment. Try again.');}
+    finally{if(_valid)setState(()=>_picking=false);}
+  }
+  Future<void> _startBot()async{
+    final id=_chatId,bot=_botUserId;
+    if(!_valid||id==null||bot==null||_sending)return;
+    setState(()=>_sending=true);
+    try{
+      final message=await _td.request('sendBotStartMessage',{'bot_user_id':bot,'chat_id':id,'parameter':''});
+      if(_valid&&_chatId==id&&message['@type']=='message')setState((){
+        if(!_messages.any((m)=>m['id']==message['id']))_messages.insert(0,message);
+      });
+    }catch(_){if(_valid)setState(()=>_status='Bot could not be started. Try sending /start.');}
+    finally{if(_valid)setState(()=>_sending=false);}
+  }
+  Future<void> _botButton(Map<String,dynamic> message,Map button)async{
+    if(!_valid||widget.videosOnly)return;
+    final chat=message['chat_id'],id=message['id'],type=button['type'];
+    if(chat is! int||chat!=_chatId||id is! int||type is! Map)return;
+    final kind=type['@type'],label=button['text']?.toString()??'';
+    if(kind=='inlineKeyboardButtonTypeUrl'){
+      final u=Uri.tryParse(type['url']?.toString()??'');
+      if(u!=null&&const ['https','http'].contains(u.scheme)&&u.host.isNotEmpty&&u.userInfo.isEmpty)await _openPostLink(u);
+      return;
+    }
+    if(kind=='keyboardButtonTypeText'){
+      if(label.isEmpty)return;
+      final formatted=await _formatted(label);
+      if(!_valid||_chatId!=chat)return;
+      await _sendContent({'@type':'inputMessageText','text':formatted},replyTo:id);
+      return;
+    }
+    if(kind!='inlineKeyboardButtonTypeCallback'||type['data'] is! String)return;
+    final key='$chat/$id/'+type['data'].toString();
+    if(_callbackBusy.contains(key))return;
+    setState(()=>_callbackBusy.add(key));
+    try{
+      final answer=await _td.request('getCallbackQueryAnswer',{'chat_id':chat,'message_id':id,
+        'payload':{'@type':'callbackQueryPayloadData','data':type['data']}},const Duration(seconds:30));
+      if(!_valid||_chatId!=chat)return;
+      final text=answer['text']?.toString()??'';
+      if(text.isNotEmpty){
+        if(answer['show_alert']==true){await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Bot response'),content:Text(text),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('OK'))]));}
+        else{ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(text)));}
+      }
+      if(!_valid||_chatId!=chat)return;
+      final url=Uri.tryParse(answer['url']?.toString()??'');
+      if(url!=null&&const ['http','https'].contains(url.scheme)&&url.host.isNotEmpty&&url.userInfo.isEmpty){
+        final open=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Open bot link?'),content:Text(url.toString()),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Open'))]));
+        if(open==true&&_valid)await _openPostLink(url);
+      }
+      if(!_valid||_chatId!=chat)return;
+      try{
+        final fresh=await _td.request('getMessage',{'chat_id':chat,'message_id':id},const Duration(seconds:8));
+        if(_valid&&_chatId==chat&&fresh['@type']=='message'){
+          final index=_messages.indexWhere((m)=>m['id']==id);
+          if(index>=0)setState(()=>_messages[index]=fresh);
+        }
+      }catch(_){}
+    }catch(_){if(_valid)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Bot button did not respond. Try again.')));}
+    finally{if(_valid)setState(()=>_callbackBusy.remove(key));}
+  }
+  Widget _botKeyboard(Map<String,dynamic> message){
+    final markup=message['reply_markup'];
+    if(markup is! Map||markup['rows'] is! List||widget.videosOnly)return const SizedBox.shrink();
+    final kind=markup['@type'];
+    if(kind!='replyMarkupInlineKeyboard'&&kind!='replyMarkupShowKeyboard')return const SizedBox.shrink();
+    if(kind=='replyMarkupShowKeyboard'&&!_canWriteChat)return const SizedBox.shrink();
+    final rows=MayaTelegramUi.buttonRows(markup);
+    if(rows.isEmpty)return const SizedBox.shrink();
+    return Padding(padding:const EdgeInsets.only(top:8),child:Column(children:[
+      for(final row in rows)Padding(padding:const EdgeInsets.only(bottom:4),child:Row(children:[
+        for(final button in row)Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:2),
+          child:OutlinedButton(onPressed:button['supported']==true?()=>unawaited(_botButton(message,button)):null,
+            child:Text(button['text']?.toString()??'Bot action',textAlign:TextAlign.center,maxLines:3,overflow:TextOverflow.ellipsis)))),
+      ])),
+    ]));
   }
   List<Uri> _messageLinks(Map<String,dynamic> message)=>MayaTelegramUi.links(message);
   Future<void> _openPostLink(Uri link)async{
@@ -780,7 +910,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _goBack()async{
     if(!_valid)return;
     if(_opening){await _closeVideo();return;}
-    if(_chatId!=null){if(!_browseBusy&&!_sending)await _loadChats();return;}
+    if(_chatId!=null){if(!_browseBusy&&!_sending&&!_picking)await _loadChats();return;}
     if(_search.text.isNotEmpty){_search.clear();_queueSearch('');return;}
     if(widget.onExit!=null){widget.onExit!();return;}
     if(Navigator.of(context).canPop())Navigator.of(context).pop();
@@ -855,7 +985,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(_chatId==null)
         Padding(padding:const EdgeInsets.all(12),child:TextField(controller:_search,
           onChanged:_queueSearch,decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Search chats, channels or @username'))),
-      if(_chatId!=null)ListTile(leading:IconButton(icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack()),title:Text(_chatTitle),
+      if(_chatId!=null)ListTile(leading:IconButton(icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())),title:Text(_chatTitle),
         trailing:IconButton(tooltip:'Search messages',icon:const Icon(Icons.search),onPressed:_browseBusy?null:()=>unawaited(_searchInChat()))),
       if(_status.isNotEmpty)Padding(padding:const EdgeInsets.all(12),child:Text(_status)),
       Expanded(child:_chatId==null?ListView.builder(itemCount:chats.length,itemBuilder:(context,index){
@@ -898,6 +1028,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                   Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                     if(text.isNotEmpty||image==null||video)Text(text.isEmpty?mediaLabel:text,style:const TextStyle(fontSize:15,height:1.35)),
                     for(final link in _messageLinks(message)) TextButton.icon(icon:Icon(mayaTelegramCanOpenLink(link)?Icons.play_circle_outline:Icons.link),label:Text(mayaTelegramCanOpenLink(link)?'Open in MayaJaal':link.toString(),maxLines:2,overflow:TextOverflow.ellipsis),onPressed:()=>unawaited(_openPostLink(link))),
+                    _botKeyboard(message),
                     if(video)Row(children:[
                       Expanded(child:Text(_videoSize(message),style:const TextStyle(color:Colors.white60,fontSize:12))),
                       if(playable)IconButton(tooltip:'Play in MayaJaal',icon:const Icon(Icons.play_circle_fill,color:AppThemes.kGreen),onPressed:_opening||_downloading?null:()=>unawaited(_openVideo(message))),
@@ -910,8 +1041,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(_chatId!=null&&!widget.videosOnly&&_canWriteChat&&_replyTo!=null) ListTile(
         dense:true,leading:const Icon(Icons.reply),title:Text(_messageText(_replyTo!),maxLines:1,overflow:TextOverflow.ellipsis),
         trailing:IconButton(icon:const Icon(Icons.close),onPressed:()=>setState(()=>_replyTo=null))),
+      if(_chatId!=null&&!widget.videosOnly&&_botUserId!=null&&_messages.isEmpty&&!_browseBusy) Padding(padding:const EdgeInsets.all(8),child:FilledButton.icon(onPressed:_sending?null:_startBot,icon:const Icon(Icons.play_arrow),label:const Text('Start bot'))),
       if(_chatId!=null&&!widget.videosOnly&&_canWriteChat) SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(8),child:Row(children:[
-        Expanded(child:TextField(controller:_compose,minLines:1,maxLines:4,decoration:const InputDecoration(hintText:'Message'))),
+        IconButton(tooltip:'Attach photo, video or file',onPressed:_sending||_picking?null:()=>unawaited(_attach()),icon:const Icon(Icons.attach_file)),
+        Expanded(child:TextField(controller:_compose,minLines:1,maxLines:4,decoration:InputDecoration(hintText:_isChannelChat?'Write a channel post':'Message'))),
         IconButton(tooltip:'Send message',onPressed:_sending?null:_sendText,icon:_sending?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.send_rounded,color:AppThemes.kGreen)),
       ]))),
     ]);
