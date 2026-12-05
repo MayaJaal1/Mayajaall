@@ -1188,6 +1188,23 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
   }
 }
 
+final _premiereDeletions = ValueNotifier<int>(0);
+final _premiereDeletedIds = <String, Set<String>>{};
+
+void mayaTelegramPostsDeleted(String uid, int chatId, Set<int> ids) {
+  if (!chatId.toString().startsWith('-100') || ids.isEmpty) return;
+  final removed = _premiereDeletedIds.putIfAbsent(uid, () => <String>{});
+  final before = removed.length;
+  for (final id in ids) {
+    final serverId = id >> 20;
+    if (serverId > 0) removed.add('tg_n${chatId.abs()}_$serverId');
+  }
+  if (removed.length != before) _premiereDeletions.value++;
+}
+
+bool _premiereWasDeleted(String? uid, Object? id) =>
+    _premiereDeletedIds[uid]?.contains(id) ?? false;
+
 class _MayaTelegramCinemaCatalog extends StatefulWidget {
   final String initialQuery, initialCategory;
   const _MayaTelegramCinemaCatalog({this.initialQuery='',this.initialCategory='all'});
@@ -1214,6 +1231,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   void initState() {
     super.initState();
     _catalogUid = FirebaseAuth.instance.currentUser?.uid;
+    _premiereDeletions.addListener(_removeDeleted);
     _catalogAuth = FirebaseAuth.instance.authStateChanges().listen((user) {
       if (!mounted || user?.uid == _catalogUid) return;
       _catalogUid = user?.uid;
@@ -1233,8 +1251,15 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     });
   }
 
+  void _removeDeleted() {
+    if (_rows.any((row) => _premiereWasDeleted(_catalogUid, row['id']))) {
+      setState(() => _rows.removeWhere((row) => _premiereWasDeleted(_catalogUid, row['id'])));
+    }
+  }
+
   @override
   void dispose() {
+    _premiereDeletions.removeListener(_removeDeleted);
     _generation++;
     _debounce?.cancel();
     _autoRefresh?.cancel();
@@ -1295,6 +1320,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       }
       if (_ownerPreview && data['ownerPreview']!=true) throw StateError('Owner preview not authorized');
       final rows = (data['items'] as List).whereType<Map>().where((row) =>
+        !_premiereWasDeleted(_catalogUid, row['id']) &&
         (_ownerPreview ? row['draft']==true : row['draft']!=true&&row['playbackAvailable']==true) && row['id'] is String && row['title'] is String)
         .map(_premiereDisplayRow).where((row) => _category=='all'||row['category']==_category).toList();
       setState(() {
@@ -1519,6 +1545,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _uid=FirebaseAuth.instance.currentUser?.uid;
+    _premiereDeletions.addListener(_removeDeleted);
     _auth=FirebaseAuth.instance.authStateChanges().listen((user){
       if(!mounted||user?.uid==_uid)return;
       _generation++;_busy=false;
@@ -1571,7 +1598,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
         if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
         final data=jsonDecode(response.body);
         if(data is! Map||data['success']!=true||data['items'] is! List||data['ownerPreview']==true)return;
-        rows.addAll((data['items'] as List).whereType<Map>().where((row)=>row['draft']!=true&&row['playbackAvailable']==true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String)).map((row)=>Map<String,dynamic>.from(row)));
+        rows.addAll((data['items'] as List).whereType<Map>().where((row)=>!_premiereWasDeleted(uid, row['id'])&&row['draft']!=true&&row['playbackAvailable']==true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String)).map((row)=>Map<String,dynamic>.from(row)));
         final next=data['nextPage'];
         page=next is int&&next>current?next:null;
       }
@@ -1586,7 +1613,12 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
     }
     Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const _MayaTelegramCinemaCatalog()));
   }
-  @override void dispose(){_generation++;_motion?.cancel();_refresh?.cancel();unawaited(_auth?.cancel());_scroll.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  void _removeDeleted() {
+    if (_items.any((row) => _premiereWasDeleted(_uid, row['id']))) {
+      setState(() => _items.removeWhere((row) => _premiereWasDeleted(_uid, row['id'])));
+    }
+  }
+  @override void dispose(){_premiereDeletions.removeListener(_removeDeleted);_generation++;_motion?.cancel();_refresh?.cancel();unawaited(_auth?.cancel());_scroll.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
   @override Widget build(BuildContext context){
     if(_uid!=FirebaseAuth.instance.currentUser?.uid)return const SizedBox.shrink();
     return Padding(padding:const EdgeInsets.fromLTRB(14,8,14,12),child:Material(
@@ -1802,7 +1834,7 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
     final data=jsonDecode(response.body);
     if(data is! Map||data['success']!=true||data['ownerPreview']==true||data['items'] is! List)return [];
     final ids=<String>{};
-    return (data['items'] as List).whereType<Map>().where((r)=>r['draft']!=true&&r['playbackAvailable']==true&&r['id'] is String&&r['title'] is String&&ids.add(r['id'] as String)).map(_premiereDisplayRow).toList();
+    return (data['items'] as List).whereType<Map>().where((r)=>!_premiereWasDeleted(_uid, r['id'])&&r['draft']!=true&&r['playbackAvailable']==true&&r['id'] is String&&r['title'] is String&&ids.add(r['id'] as String)).map(_premiereDisplayRow).toList();
   }
   @override Widget build(BuildContext context)=>FutureBuilder<List<Map<String,dynamic>>>(future:_results,builder:(ctx,snapshot){
     if(_uid==null||_auth?.currentUser?.uid!=_uid)return const SizedBox.shrink();

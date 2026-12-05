@@ -5684,7 +5684,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             BottomNavigationBarItem(
               icon: Icon(Icons.send_rounded, color: Color(0xFF229ED9)),
               activeIcon: Icon(Icons.send_rounded, color: AppThemes.kGreen),
-              label: 'Telegram',
+              label: 'MayaGram',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.explore_outlined),

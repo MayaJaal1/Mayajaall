@@ -240,8 +240,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
           deleted += ids.length;
           if (_valid && _chatId == chat)
             setState(() {
-              _selectedPosts.removeAll(ids);
-              _messages.removeWhere((post) => ids.contains(post['id']));
+              _removeDeletedPosts(ids.toSet());
             });
         }
       }
@@ -252,6 +251,9 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
       return;
     } finally {
       if (_valid) setState(() => _manageBusy = false);
+    }
+    if (_valid && _chatId == chat && _messages.isEmpty && deleted > 0) {
+      unawaited(_loadMessages(_activeChat));
     }
     _communityNotice('Deleted $deleted of ${selected.length} selected posts.');
   }
@@ -622,6 +624,29 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     return link.toString();
   }
 
+  Future<void> _copyVideoPostLink(BuildContext page, int chat, int message,
+      Map<String, dynamic> post) async {
+    final action = await showModalBottomSheet<String>(context: page, showDragHandle: true,
+      builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.link_rounded), title: const Text('Copy MayaJaal link'),
+          onTap: () => Navigator.pop(sheet, 'maya')),
+        ListTile(leading: const Icon(Icons.copy_rounded), title: const Text('Copy Telegram post link'),
+          onTap: () => Navigator.pop(sheet, 'telegram')),
+      ])));
+    if (action == null || !page.mounted || !_valid || _chatId != chat) return;
+    final messenger = ScaffoldMessenger.of(page);
+    try {
+      final link = action == 'maya' ? await _createPostShare(chat, message, post) :
+        (await _telegramPostLink(chat, message)).toString();
+      if (!page.mounted || !_valid || _chatId != chat) return;
+      await Clipboard.setData(ClipboardData(text: link));
+      if (page.mounted) messenger.showSnackBar(const SnackBar(content: Text('Link copied.')));
+    } catch (error) {
+      if (page.mounted) messenger.showSnackBar(SnackBar(content: Text(
+        error is FormatException ? error.message : 'Unable to create this link.')));
+    }
+  }
+
   Future<void> _replaceVideoCover(
     int chat,
     int message,
@@ -681,8 +706,12 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
   Future<void> _forwardPost(
     int id,
     int messageId,
-    Map<String, dynamic> post,
-  ) async {
+    Map<String, dynamic> post, {
+    List<int>? selectedIds,
+  }) async {
+    final messageIds = (selectedIds ?? [messageId]).toSet().toList()..sort();
+    if (messageIds.isEmpty || messageIds.length > 100) return;
+    final batch = messageIds.length > 1;
     final ids = <int>{};
     final chats = <Map<String, dynamic>>[];
     try {
@@ -728,6 +757,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     if (!_valid || _chatId != id) return;
     final selected = <int>{};
     var query = '', comment = '';
+    var searchGeneration = 0;
     var silent = false, copy = false, open = false, withMayaLink = false;
     DateTime? schedule;
     final send = await showModalBottomSheet<bool>(
@@ -753,10 +783,26 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                                 labelText: 'Find a destination chat',
                                 prefixIcon: Icon(Icons.search),
                               ),
-                              onChanged:
-                                  (value) => update(
-                                    () => query = value.trim().toLowerCase(),
-                                  ),
+                              onChanged: (value) async {
+                                final generation = ++searchGeneration;
+                                final term = value.trim();
+                                update(() => query = term.toLowerCase());
+                                if (term.length < 2) return;
+                                await Future<void>.delayed(const Duration(milliseconds: 300));
+                                if (!sheet.mounted || generation != searchGeneration || !_valid || _chatId != id) return;
+                                try {
+                                  final found = await _td.request('searchChats',
+                                    {'query': term, 'limit': 30}, const Duration(seconds: 5));
+                                  final ids = found['chat_ids'];
+                                  if (ids is! List) return;
+                                  final known = chats.map((row) => row['id']).toSet();
+                                  final rows = await Future.wait(ids.whereType<int>().where((target) => !known.contains(target))
+                                    .map((target) => _td.request('getChat', {'chat_id': target}, const Duration(seconds: 5))
+                                      .catchError((Object _) => <String,dynamic>{})));
+                                  if (!sheet.mounted || generation != searchGeneration || !_valid || _chatId != id) return;
+                                  update(() => chats.addAll(rows.where((row) => row['id'] is int)));
+                                } catch (_) {}
+                              },
                             ),
                           ),
                           Expanded(
@@ -800,7 +846,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                           ),
                           Wrap(
                             children: [
-                              if (_isVideo(post))
+                              if (!batch && _isVideo(post))
                                 FilterChip(
                                   label: const Text('Poster & MayaJaal link'),
                                   selected: withMayaLink,
@@ -931,7 +977,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
           'send_date': schedule!.millisecondsSinceEpoch ~/ 1000,
         },
     };
-    var forwarded = 0, commentsFailed = 0;
+    var forwarded = 0, deliveredPosts = 0, commentsFailed = 0;
     Map<String, dynamic>? destination;
     final note = comment.trim();
     final formatted = note.isEmpty ? null : await _formatted(note);
@@ -957,17 +1003,19 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                     : {'@type': 'inputMessageText', 'text': linkedCaption},
           });
           if (result['@type'] != 'message') continue;
+          deliveredPosts++;
         } else {
           final result = await _td.request('forwardMessages', {
             'chat_id': target,
             'from_chat_id': id,
-            'message_ids': [messageId],
+            'message_ids': messageIds,
             'options': options,
             'send_copy': copy,
             'remove_caption': false,
           });
           final rows = result['messages'];
           if (rows is! List || rows.every((row) => row == null)) continue;
+          deliveredPosts += rows.whereType<Map>().length;
         }
         forwarded++;
         destination ??= chats.firstWhere((chat) => chat['id'] == target);
@@ -988,9 +1036,10 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
       } catch (_) {}
     }
     _communityNotice(
-      'Forwarded to $forwarded of ${selected.length} chats.'
+      'Forwarded $deliveredPosts of ${messageIds.length * selected.length} posts to $forwarded chats.'
       '${commentsFailed > 0 ? ' Some comments could not be sent.' : ''}',
     );
+    if (forwarded > 0 && _valid && _chatId == id) setState(_selectedPosts.clear);
     if (open &&
         selected.length == 1 &&
         destination != null &&

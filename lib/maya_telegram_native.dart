@@ -14,7 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
 import 'package:path_provider/path_provider.dart';
-import 'main.dart' show MayaBrandTitle, NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, MayaDownload, MayaDownloadsScreen, MayaPublicDownloads, mayaTelegramLinkScreen, mayaTelegramCanOpenLink;
+import 'main.dart' show MayaBrandTitle, NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, MayaDownload, MayaDownloadsScreen, MayaPublicDownloads, mayaTelegramLinkScreen, mayaTelegramCanOpenLink, mayaTelegramPostsDeleted;
 import 'maya_ads.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -280,7 +280,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   }
   void _toggleSelectedPost(int id) {
     setState(() {
-      if (!_selectedPosts.add(id)) _selectedPosts.remove(id);
+      if (!_selectedPosts.remove(id) && _selectedPosts.length < 100) _selectedPosts.add(id);
     });
   }
   final Map<int, bool> _ownedChannels = {};
@@ -824,6 +824,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   void _onMessageUpdate(Map<String,dynamic> update){
     if (!_valid) return;
     final changed = update['chat_id'];
+    if (changed is int && changed != _chatId && update['@type'] == 'updateDeleteMessages' &&
+        update['is_permanent'] == true && update['message_ids'] is List) {
+      mayaTelegramPostsDeleted(widget.uid, changed, (update['message_ids'] as List).whereType<int>().toSet());
+    }
     if (const {'updateChatLastMessage', 'updateChatReadInbox'}.contains(update['@type'])) {
       final index = _chats.indexWhere((chat) => chat['id'] == changed);
       if (index >= 0) setState(() => _chats[index] = {..._chats[index],
@@ -856,8 +860,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       return;
     }
     if(update['chat_id']==_chatId&&update['@type']=='updateDeleteMessages'&&update['is_permanent']==true&&update['message_ids'] is List){
-      final ids=(update['message_ids'] as List).toSet();
-      setState(()=>_messages.removeWhere((m)=>ids.contains(m['id'])));
+      final ids = (update['message_ids'] as List).whereType<int>().toSet();
+      setState(() => _removeDeletedPosts(ids));
+      if (_messages.isEmpty && !_browseBusy && !_manageBusy) unawaited(_loadMessages(_activeChat));
       return;
     }
     if (update['@type'] == 'updatePoll' && update['poll'] is Map) {
@@ -1005,6 +1010,28 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       }
     }
   }
+  final _deletedPosts = <int>{};
+  int? _olderCursor;
+
+  void _removeDeletedPosts(Set<int> ids) {
+    _deletedPosts.addAll(ids);
+    if (ids.contains(_olderCursor)) _olderCursor = null;
+    if (_chatId case final int id) mayaTelegramPostsDeleted(widget.uid, id, ids);
+    _selectedPosts.removeAll(ids);
+    _pendingPosts.removeWhere((id, _) => ids.contains(id));
+    _messages.removeWhere((post) => ids.contains(post['id']));
+  }
+
+  Future<void> _forwardSelectedPosts() async {
+    final chat = _chatId;
+    final selection = _selectedPosts.toList();
+    if (!_valid || chat == null || selection.isEmpty) return;
+    final rows = _messages.where((row) => selection.contains(row['id'])).toList();
+    if (rows.isEmpty) return;
+    await _forwardPost(chat, rows.first['id'] as int, rows.first,
+      selectedIds: rows.map((row) => row['id'] as int).toList());
+  }
+
   Future<void> _loadMessages(Map<String,dynamic> chat, {bool older=false}) async {
     if(!_valid||_browseBusy||_sending||chat['id'] is! int)return;
     final id=chat['id'] as int,previous=_chatId;
@@ -1012,13 +1039,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if (switching) {
       _rememberVisiblePost();
       _pendingPosts.clear();
+      _deletedPosts.clear();
+      _olderCursor = null;
       _postKeys.clear();
       _resumedHistory = false;
       _unreadOnResume = 0;
     }
     if(switching){_activeChat=chat;_chatMemberCount=0;_clearPostEditor();_selectedPosts.clear();_replyTo=null;_botUserId=null;_botCommands=const [];_botMenuUrl=null;_botMenuTitle='Menu';_canJoinChat=false;_chatAdsEligible=false;}
-    if(older&&(_chatId!=id||_messages.isEmpty||!_hasOlderMessages))return;
-    final cursor=older?_messages.last['id']:0;
+    if(older&&(_chatId!=id||!_hasOlderMessages))return;
+    final cursor=older?(_olderCursor ?? (_messages.isEmpty ? 0 : _messages.last['id'])):0;
     if(cursor is! int)return;
     widget.onChatVisibilityChanged?.call(true);
     setState((){_browseBusy=true;_chatId=id;_chatTitle=chat['title']?.toString()??'Chat';
@@ -1118,7 +1147,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         collected.addAll(next);
         if(_valid&&_chatId==id)setState((){
           final byId=<int,Map<String,dynamic>>{for(final item in _messages)if(item['id'] is int)(item['id'] as int):item};
-          for(final item in next){byId.putIfAbsent(item['id'] as int,()=>item);}
+          for(final item in next){if (!_deletedPosts.contains(item['id'])) byId.putIfAbsent(item['id'] as int,()=>item);}
           _messages=byId.values.toList()..sort((a,b)=>(b['id'] as int).compareTo(a['id'] as int));
         });
         from=next.map((m)=>m['id'] as int).reduce((a,b)=>a<b?a:b);
@@ -1126,7 +1155,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(!_valid||_chatId!=id)return;
       setState((){
         final byId=<int,Map<String,dynamic>>{for(final item in _messages)if(item['id'] is int)(item['id'] as int):item};
-        for(final item in collected){byId.putIfAbsent(item['id'] as int,()=>item);}
+        for(final item in collected){if (!_deletedPosts.contains(item['id'])) byId.putIfAbsent(item['id'] as int,()=>item);}
+        if (from > 0 && (_olderCursor == null || from < _olderCursor!)) _olderCursor = from;
         _messages=byId.values.toList()..sort((a,b)=>(b['id'] as int).compareTo(a['id'] as int));
         _hasOlderMessages=collected.isNotEmpty||(!older&&_messages.isNotEmpty&&_hasOlderMessages);
         if(_messages.isEmpty)_status='No posts returned by Telegram. Pull down to refresh.';
@@ -1308,18 +1338,34 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final file=picked.files.single,p=file.path;
       if(p==null||!await File(p).exists())return;
       if(!_valid||_chatId!=id)return;
-      final caption=_compose.text.trim();
+      final draft = _compose.text;
+      var caption = draft;
       String? cover;
       final allowed = await showModalBottomSheet<bool>(context: context, showDragHandle: true,
         isScrollControlled: true, builder: (sheet) => StatefulBuilder(builder: (sheet, update) =>
           SafeArea(child: SingleChildScrollView(child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.viewInsetsOf(sheet).bottom),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(_isChannelChat ? 'Publish to $_chatTitle' : 'Send to $_chatTitle',
                 style: Theme.of(sheet).textTheme.titleLarge),
               const SizedBox(height: 10),
-              Text(file.name, style: Theme.of(sheet).textTheme.titleSmall),
-              if (caption.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(caption)),
+              if (mode == 'photo')
+                ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.file(File(p),
+                  height: 220, fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined)))
+              else ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(mode == 'video' ? Icons.movie_outlined : Icons.insert_drive_file_outlined),
+                title: Text(file.name),
+                subtitle: Text('${(file.size / (1024 * 1024)).toStringAsFixed(1)} MiB'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                initialValue: draft, minLines: 2, maxLines: 8,
+                keyboardType: TextInputType.multiline, textInputAction: TextInputAction.newline,
+                decoration: const InputDecoration(labelText: 'Caption', alignLabelWithHint: true),
+                onChanged: (value) => caption = value,
+              ),
               if (mode == 'video') ...[
                 if (cover != null) Padding(padding: const EdgeInsets.only(top: 12), child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
@@ -1339,7 +1385,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             ]),
           )))));
       if(allowed!=true||!_valid||_chatId!=id)return;
-      final formatted=await _formatted(caption);
+      final formatted=await _formatted(caption.trim());
       if(!_valid||_chatId!=id)return;
       final local = {'@type': 'inputFileLocal', 'path': p};
       final media = switch (mode) {
@@ -1349,7 +1395,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         _ => {'@type': 'inputDocument', 'document': local, 'disable_content_type_detection': true},
       };
       await _sendContent({'@type': mode=='photo'?'inputMessagePhoto':mode=='video'?'inputMessageVideo':'inputMessageDocument',
-        mode: media, 'caption': formatted}, clearText: caption);
+        mode: media, 'caption': formatted}, clearText: draft.trim());
     }catch(_){if(_valid)setState(()=>_status='Unable to select or send this attachment. Try again.');}
     finally{if(_valid)setState(()=>_picking=false);}
   }
@@ -1739,7 +1785,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }).toList();
     final displayed=widget.videosOnly?_messages.where(_isVideo).toList():_messages;
     return Column(children:[
-      if(_browseBusy||_searching||_manageBusy)const LinearProgressIndicator(),
+      if(_browseBusy||_searching||_manageBusy||_opening)const LinearProgressIndicator(),
       if (_chatId == null && widget.groupsOnly)
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
@@ -1784,11 +1830,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       }):Stack(key: _viewportKey, children: [
         NotificationListener<ScrollEndNotification>(onNotification: (_) {
           _rememberAfterScroll(); return false;
-        }, child: RefreshIndicator(onRefresh: _jumpToLatest, child: ListView.builder(
+        }, child: RefreshIndicator(onRefresh: () => _loadMessages(_activeChat), child: ListView.builder(
         controller: _chatScroll, key: ValueKey(_chatId), reverse:true,physics:const AlwaysScrollableScrollPhysics(),itemCount:displayed.length+(_hasOlderMessages?1:0),itemBuilder:(context,index){
         if(index==displayed.length)return TextButton(
           onPressed:_browseBusy?null:()=>unawaited(_loadMessages({'id':_chatId,'title':_chatTitle},older:true)),
-          child:const Text('Load older messages and videos'));
+          child:const Text('Load older posts'));
         final message=displayed[index];final video=_isVideo(message);
         final text=_messageText(message);
         final image=_messageImage(message);
@@ -1798,6 +1844,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final mediaLabel=video?(_videoMedia(message)?['file_name']?.toString()??'Video'):
           message['content'] is Map?(message['content']['@type']=='messagePhoto'?'Photo':message['content']['@type']=='messageSticker'?'Sticker':'Telegram post'):'Telegram post';
         final playable=video&&message['can_be_saved']==true;
+        final body = message['content'];
+        final document = !video && body is Map && body['@type'] == 'messageDocument' ? body['document'] : null;
         final screenWidth = MediaQuery.sizeOf(context).width;
         final bubbleWidth = _isChannelChat ? screenWidth * .95 :
             min(screenWidth * (image != null || video ? .82 : .90), 520.0);
@@ -1827,7 +1875,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                         icon: const Icon(Icons.play_arrow_rounded, size: 30)),
                     ])),
                   Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                    if((text.isNotEmpty||image==null||video) && !(message['content'] is Map && message['content']['@type'] == 'messagePoll'))_MayaInlinePostText(message:message,fallback:mediaLabel,onLink:(link)=>unawaited(_openPostLink(link))),
+                    if (document is Map) ListTile(
+                      dense: true, contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.insert_drive_file_outlined, color: AppThemes.kGreen),
+                      title: Text(document['file_name']?.toString() ?? 'Document'),
+                    ),
+                    if((text.isNotEmpty||(image==null && document==null)||video) && !(message['content'] is Map && message['content']['@type'] == 'messagePoll'))_MayaInlinePostText(message:message,fallback:mediaLabel,onLink:(link)=>unawaited(_openPostLink(link))),
                     _pollPost(message),
                     _botKeyboard(message),
                     if(video)Row(children:[
@@ -1869,7 +1922,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           }, child: Text(_botMenuTitle))
         else if (_botUserId != null && _botCommands.isNotEmpty)
           TextButton(onPressed: () => unawaited(_showBotCommands()), child: const Text('Menu')),
-        Expanded(child:TextField(controller:_compose,minLines:1,maxLines:4,decoration:InputDecoration(hintText:_isChannelChat?'Write a channel post':'Message'))),
+        Expanded(child:TextField(controller:_compose,minLines:1,maxLines:7,keyboardType:TextInputType.multiline,
+          textInputAction:TextInputAction.newline,decoration:InputDecoration(hintText:_isChannelChat?'Write a channel post':'Message'))),
         Tooltip(message: 'Send message · hold for options', triggerMode: TooltipTriggerMode.manual,
           child: Semantics(label: 'Send message', button: true, child: InkWell(
             customBorder: const CircleBorder(),
@@ -1929,11 +1983,16 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(!_valid)return;
       if (!_valid || !identical(_range, range)) return;
       final title = _videoTitle.trim().isNotEmpty ? _videoTitle.trim() : widget.title;
+      final sourceChat = typed['chat_id'];
+      final sourceMessage = typed['id'];
+      final share = widget.shareVideo ?? (selected != null && sourceChat is int && sourceMessage is int
+          ? (BuildContext page) => _copyVideoPostLink(page, sourceChat, sourceMessage, typed)
+          : null);
       final player = NativeVideoPlayerScreen(
         videoUrl: url.toString(), title: title,
         uploader: _chatTitle.isNotEmpty ? _chatTitle : 'Telegram',
         sourcePageUrl: '', videoId: '', privateTelegram: true,
-        catalogReferral: widget.catalogReferral, onTelegramShare: widget.shareVideo,
+        catalogReferral: widget.catalogReferral, onTelegramShare: share,
         telegramAdsAllowed: _communityAds || widget.premiereAds,
         sourceDuration: Duration(seconds: seconds),
       );
@@ -1942,7 +2001,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final fallback = _inlineThumbnail(typed,
           const Center(child: Icon(Icons.movie_outlined, size: 48, color: Colors.white38)));
         return StreamPreviewScreen.telegram(
-          onTelegramShare: widget.shareVideo,
+          onTelegramShare: share,
           telegramPoster: FutureBuilder<String?>(
             future: posterFuture,
             builder: (_, snapshot) {
@@ -2011,11 +2070,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     return PopScope<Object?>(canPop:!intercept,onPopInvokedWithResult:(didPop,_){if(!didPop&&intercept)unawaited(_goBack());},
       child:Scaffold(
       backgroundColor:AppThemes.kBg,
-      appBar:AppBar(leading:intercept?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())):null,title:_selectedPosts.isNotEmpty?Text('${_selectedPosts.length} selected'):_chatId!=null?_chatHeading():MayaBrandTitle(section:widget.groupsOnly?'My Channels':'Telegram'),actions:[
+      appBar:AppBar(leading:intercept?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())):null,title:_selectedPosts.isNotEmpty?Text('${_selectedPosts.length} selected'):_chatId!=null?_chatHeading():MayaBrandTitle(section:widget.groupsOnly?'My Channels':'MayaGram'),actions:[
         if (_selectedPosts.isNotEmpty) ...[
           IconButton(tooltip: 'Select all loaded posts', icon: const Icon(Icons.select_all),
             onPressed: _manageBusy ? null : () => setState(() =>
-              _selectedPosts.addAll(_messages.map((post) => post['id']).whereType<int>()))),
+              _selectedPosts.addAll(_messages.map((post) => post['id']).whereType<int>()
+                .where((id) => !_selectedPosts.contains(id)).take(100 - _selectedPosts.length).toList()))),
+          IconButton(tooltip: 'Forward selected posts', icon: const Icon(Icons.forward_rounded),
+            onPressed: _manageBusy ? null : () => unawaited(_forwardSelectedPosts())),
           IconButton(tooltip: 'Delete selected posts', icon: const Icon(Icons.delete_outline),
             onPressed: _manageBusy ? null : () => unawaited(_deleteSelectedPosts())),
         ] else if (_chatId != null && !_opening) PopupMenuButton<String>(
@@ -2056,7 +2118,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           ),
         if(_browse&&_chatId==null&&!_opening&&_state=='authorizationStateReady')IconButton(tooltip:'Refresh',icon:const Icon(Icons.refresh),onPressed:_browseBusy?null:()=>unawaited(_chatId==null?_loadChats():_loadMessages({'id':_chatId,'title':_chatTitle}))),
       ]),
-      body:SafeArea(child:_browse&&!_opening&&_state=='authorizationStateReady'?_browser():Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:440),child:Column(
+      body:SafeArea(child:_browse&&_state=='authorizationStateReady'?_browser():Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:440),child:Column(
         mainAxisSize:MainAxisSize.min,children:[
           Container(width:88,height:88,padding:const EdgeInsets.all(5),decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(24),border:Border.all(color:AppThemes.kGreen.withValues(alpha:.55))),child:ClipRRect(borderRadius:BorderRadius.circular(19),child:Image.asset('assets/icon/logo.png',fit:BoxFit.cover))),
           const SizedBox(height:20),const Text('MayaJaal',style:TextStyle(fontFamily:'Roboto',fontSize:34,fontWeight:FontWeight.w800,letterSpacing:-1.2)),
