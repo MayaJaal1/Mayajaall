@@ -16,6 +16,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import 'maya_telegram_ui_helpers.dart';
+part 'maya_telegram_communities.dart';
 
 void _tdWorker(SendPort parent) async {
   try {
@@ -227,10 +228,10 @@ class _TelegramRangeStream {
 
 class MayaTelegramNativeScreen extends StatefulWidget {
   final String messageUrl, title, uid;
-  final bool videosOnly;
+  final bool videosOnly, groupsOnly;
   final VoidCallback? onExit;
   const MayaTelegramNativeScreen({super.key, this.messageUrl='',
-    this.title='Telegram', required this.uid,this.videosOnly=false,this.onExit});
+    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.onExit});
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
@@ -257,7 +258,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   final _search=TextEditingController();
   List<Map<String,dynamic>> _chats=[],_messages=[];
   int? _chatId;
-  bool _isChannelChat=false;
+  bool _isChannelChat=false,_isGroupChat=false;
+  bool _manageBusy=false;
   bool _canWriteChat=true;
   String _chatTitle='',_videoTitle='';
   bool _browseBusy=false;
@@ -581,11 +583,18 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(update['@type']=='updateMessageSendFailed')_status='Telegram could not deliver a message.';
     });
   }
+  @override void didUpdateWidget(covariant MayaTelegramNativeScreen oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.groupsOnly!=widget.groupsOnly&&_browse&&_state=='authorizationStateReady'){
+      _search.clear();_searchResults=[];_searchGeneration++;_searchDebounce?.cancel();_searching=false;
+      if(!_sending&&!_picking&&!_manageBusy&&!_browseBusy)unawaited(_loadChats());
+    }
+  }
   Future<void> _loadChats() async {
     if(!_valid||_browseBusy||_sending)return;
     final previous=_chatId;
     _compose.clear();
-    setState((){_replyTo=null;_browseBusy=true;_status='';_chatId=null;_messages=[];_isChannelChat=false;_canWriteChat=true;});
+    setState((){_replyTo=null;_browseBusy=true;_status='';_chatId=null;_messages=[];_isChannelChat=false;_isGroupChat=false;_canWriteChat=true;});
     try{
       if(previous!=null){try{await _td.request('closeChat',{'chat_id':previous});}catch(_){}}
 
@@ -633,7 +642,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final cursor=older?_messages.last['id']:0;
     if(cursor is! int)return;
     setState((){_browseBusy=true;_chatId=id;_chatTitle=chat['title']?.toString()??'Chat';
-      if(switching){_messages=[];_hasOlderMessages=false;_isChannelChat=false;_canWriteChat=true;}_status='';});
+      if(switching){_messages=[];_hasOlderMessages=false;_isChannelChat=false;_isGroupChat=false;_canWriteChat=false;}_status='';});
     try{
       if(switching){
         if(previous!=null){try{await _td.request('closeChat',{'chat_id':previous});}catch(_){}}
@@ -641,6 +650,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final actual=chat['type'] is Map?chat:await _td.request('getChat',{'chat_id':id});
         if(!_valid||_chatId!=id)return;
         final type=actual['type'];
+        if(_valid&&_chatId==id)setState((){_isGroupChat=MayaTelegramUi.isGroupChat(actual);_canWriteChat=type is Map&&type['is_channel']!=true&&(actual['permissions'] is! Map||actual['permissions']['can_send_basic_messages']==true);});
         if(type is Map&&type['@type']=='chatTypePrivate'&&type['user_id'] is int){
           try{final user=await _td.request('getUser',{'user_id':type['user_id']});
             if(_valid&&_chatId==id&&user['type'] is Map&&user['type']['@type']=='userTypeBot')setState(()=>_botUserId=type['user_id'] as int);
@@ -910,7 +920,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _goBack()async{
     if(!_valid)return;
     if(_opening){await _closeVideo();return;}
-    if(_chatId!=null){if(!_browseBusy&&!_sending&&!_picking)await _loadChats();return;}
+    if(_chatId!=null){if(!_browseBusy&&!_sending&&!_picking&&!_manageBusy)await _loadChats();return;}
     if(_search.text.isNotEmpty){_search.clear();_queueSearch('');return;}
     if(widget.onExit!=null){widget.onExit!();return;}
     if(Navigator.of(context).canPop())Navigator.of(context).pop();
@@ -978,16 +988,18 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Widget _browser(){
     final query=_search.text.trim().toLowerCase();
     final seen=<int>{};
-    final chats=[..._chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)),if(query.isNotEmpty)..._searchResults].where((chat)=>chat['id'] is int&&seen.add(chat['id'] as int)).toList();
+    final chats=[..._chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)),if(query.isNotEmpty)..._searchResults].where((chat)=>chat['id'] is int&&(!widget.groupsOnly||MayaTelegramUi.isGroupChat(chat))&&seen.add(chat['id'] as int)).toList();
     final displayed=widget.videosOnly?_messages.where(_isVideo).toList():_messages;
     return Column(children:[
-      if(_browseBusy||_searching)const LinearProgressIndicator(),
+      if(_browseBusy||_searching||_manageBusy)const LinearProgressIndicator(),
+      if(_chatId==null&&widget.groupsOnly)Padding(padding:const EdgeInsets.fromLTRB(12,12,12,0),child:Row(children:[Expanded(child:FilledButton.icon(onPressed:_browseBusy||_manageBusy?null:()=>unawaited(_createCommunity(true)),icon:const Icon(Icons.campaign_outlined),label:const Text('New channel'))),const SizedBox(width:8),Expanded(child:OutlinedButton.icon(onPressed:_browseBusy||_manageBusy?null:()=>unawaited(_createCommunity(false)),icon:const Icon(Icons.group_add),label:const Text('New group')))])),
       if(_chatId==null)
         Padding(padding:const EdgeInsets.all(12),child:TextField(controller:_search,
           onChanged:_queueSearch,decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Search chats, channels or @username'))),
       if(_chatId!=null)ListTile(leading:IconButton(icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())),title:Text(_chatTitle),
-        trailing:IconButton(tooltip:'Search messages',icon:const Icon(Icons.search),onPressed:_browseBusy?null:()=>unawaited(_searchInChat()))),
+        trailing:Row(mainAxisSize:MainAxisSize.min,children:[IconButton(tooltip:'Search messages',icon:const Icon(Icons.search),onPressed:_browseBusy?null:()=>unawaited(_searchInChat())),if(_isGroupChat)IconButton(tooltip:'Manage channel or group',icon:const Icon(Icons.settings_outlined),onPressed:_manageBusy||_browseBusy?null:()=>unawaited(_manageCommunity()))])),
       if(_status.isNotEmpty)Padding(padding:const EdgeInsets.all(12),child:Text(_status)),
+      if(_chatId==null&&chats.isEmpty&&!_browseBusy&&!_searching)Padding(padding:const EdgeInsets.all(18),child:Text(widget.groupsOnly?'No channels or groups found. Create one or search for an existing community.':'No chats found.',textAlign:TextAlign.center)),
       Expanded(child:_chatId==null?ListView.builder(itemCount:chats.length,itemBuilder:(context,index){
         final chat=chats[index];
         return Card(margin:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:ListTile(
@@ -1151,7 +1163,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     return PopScope<Object?>(canPop:!intercept,onPopInvokedWithResult:(didPop,_){if(!didPop&&intercept)unawaited(_goBack());},
       child:Scaffold(
       backgroundColor:AppThemes.kBg,
-      appBar:AppBar(leading:intercept?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())):null,title:const MayaBrandTitle(section:'Telegram'),actions:[
+      appBar:AppBar(leading:intercept?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())):null,title:MayaBrandTitle(section:widget.groupsOnly?'Channels & Groups':'Telegram'),actions:[
         if(_browse&&_opening)IconButton(tooltip:'Close video',icon:const Icon(Icons.close),onPressed:()=>unawaited(_closeVideo())),
         if(_browse&&!_opening&&_state=='authorizationStateReady')IconButton(tooltip:'Refresh',icon:const Icon(Icons.refresh),onPressed:_browseBusy?null:()=>unawaited(_chatId==null?_loadChats():_loadMessages({'id':_chatId,'title':_chatTitle}))),
       ]),

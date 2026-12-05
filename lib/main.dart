@@ -5618,14 +5618,15 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
       drawer: const MoreDrawer(),
       onDrawerChanged: (open) { if (mounted) setState(() => _adsDrawerOpen = open); },
       body: IndexedStack(
-        index: _currentIndex,
+        index: _currentIndex == 1 ? 2 : _currentIndex,
         children: [
           HomeScreen(onMenuTap: () => _scaffoldKey.currentState?.openDrawer(), adsActive: _currentIndex == 0 && !_adsDrawerOpen),
-          const ChannelScreen(),
-          if (_currentIndex == 2 && FirebaseAuth.instance.currentUser != null)
+          const SizedBox.shrink(),
+          if ((_currentIndex == 1 || _currentIndex == 2) && FirebaseAuth.instance.currentUser != null)
             MayaTelegramNativeScreen(
               key: ValueKey('telegram-native-' + FirebaseAuth.instance.currentUser!.uid),
               uid: FirebaseAuth.instance.currentUser!.uid,
+              groupsOnly: _currentIndex == 1,
               onExit: () { if(mounted){setState(()=>_currentIndex=0);mayaResumeObserver.selectTab(0,ModalRoute.of(context));} },
             )
           else
@@ -5674,9 +5675,9 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
               label: 'Home',
             ),
             BottomNavigationBarItem(
-              icon: Icon(Icons.ondemand_video_outlined),
-              activeIcon: Icon(Icons.ondemand_video, color: AppThemes.kGreen),
-              label: 'Channel',
+              icon: Icon(Icons.groups_outlined),
+              activeIcon: Icon(Icons.groups, color: AppThemes.kGreen),
+              label: 'Channels',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.send_rounded, color: Color(0xFF229ED9)),

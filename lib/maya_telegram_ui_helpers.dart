@@ -25,6 +25,7 @@ class MayaTelegramCountry {
   }
 }
 class MayaTelegramUi{
+  static bool isGroupChat(Map chat){final type=chat['type'];return type is Map&&const ['chatTypeSupergroup','chatTypeBasicGroup'].contains(type['@type']);}
   static List<List<Map<String,dynamic>>> buttonRows(Map markup){
     final rows=markup['rows'];if(rows is! List)return [];
     return rows.whereType<List>().take(20).map((row)=>row.whereType<Map>().take(8).map((button){
