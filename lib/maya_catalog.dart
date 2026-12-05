@@ -98,14 +98,6 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
           ),
         ),
       ),
-      ListTile(
-        leading: Icon(Icons.video_library_outlined, color: _cinemaAccent(context)),
-        title: const Text('Telegram Cinema'),
-        subtitle: const Text('Approved channel videos'),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(
-          builder: (_) => const _MayaTelegramCinemaCatalog())),
-      ),
       _CinemaFilters(value: _kind, onChanged: (kind) => setState(() => _kind = kind)),
       MayaCinemaLanguageFilter(value: _contentLanguage, onChanged: (value) => setState(() => _contentLanguage = value)),
       const MayaAdSlot(key: ValueKey('cinema_search_banner')),
@@ -1398,6 +1390,11 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
               _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([_catalogUid,id,row['draft'],version])),
                 uid:_catalogUid!,id:id,version:version,ownerPreview:row['draft']==true,width:width,height:height,fit:BoxFit.contain)
             else const Center(child:Icon(Icons.movie_outlined,color:Colors.white38,size:32)),
+            if (row['draft'] != true)
+              Positioned(top: 0, right: 0, child: IconButton.filledTonal(
+                tooltip: 'Share Premiere video', icon: const Icon(Icons.share_outlined, size: 17),
+                onPressed: () => unawaited(_mayaCatalogShareSheet(context,
+                  Uri.https('www.mayajaal.online', '/premiere/$id'), row['title'] as String)))),
             const Positioned(right:8,bottom:8,child:Icon(Icons.play_circle_fill,color:Colors.white,size:27,shadows:[Shadow(color:Colors.black,blurRadius:8)])),
           ]))),
           const SizedBox(height:7),

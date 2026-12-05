@@ -1,6 +1,133 @@
 part of 'maya_telegram_native.dart';
 
 extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
+  Future<void> _chatListOptions(Map<String, dynamic> chat) async {
+    final id = chat['id'];
+    final positions = chat['positions'];
+    if (!_valid || id is! int || positions is! List) return;
+    final main = positions.whereType<Map>().where((p) => p['list'] is Map &&
+      p['list']['@type'] == 'chatListMain').firstOrNull;
+    if (main == null) return;
+    final pinned = main['is_pinned'] == true;
+    final chosen = await showModalBottomSheet<bool>(context: context, showDragHandle: true,
+      builder: (sheet) => SafeArea(child: ListTile(leading: const Icon(Icons.push_pin_outlined),
+        title: Text(pinned ? 'Unpin chat' : 'Pin chat'), onTap: () => Navigator.pop(sheet, true))));
+    if (chosen != true || !_valid || _chatId != null) return;
+    try {
+      await _td.request('toggleChatIsPinned', {'chat_list': {'@type': 'chatListMain'},
+        'chat_id': id, 'is_pinned': !pinned});
+      if (_valid) await _loadChats();
+    } catch (_) { _communityNotice('Telegram could not change the pinned chat.'); }
+  }
+
+  Future<void> _createPoll(int chat) async {
+    var question = '';
+    final options = List<String>.filled(4, '');
+    final send = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (page) => Scaffold(
+      appBar: AppBar(title: const Text('New poll'), actions: [
+        TextButton(onPressed: () {
+          final unique = options.map((o) => o.trim()).where((o) => o.isNotEmpty).toSet();
+          if (question.trim().isNotEmpty && unique.length >= 2) Navigator.pop(page, true);
+          else ScaffoldMessenger.of(page).showSnackBar(const SnackBar(content: Text('Enter a question and two distinct options.')));
+        }, child: const Text('Post')),
+      ]),
+      body: SafeArea(child: ListView(padding: const EdgeInsets.all(18), children: [
+        TextField(maxLength: 300, decoration: const InputDecoration(labelText: 'Question'),
+          onChanged: (text) => question = text),
+        for (var index = 0; index < options.length; index++) TextField(maxLength: 100,
+          decoration: InputDecoration(labelText: 'Option ${index + 1}'),
+          onChanged: (text) => options[index] = text),
+      ])),
+    )));
+    if (send != true || !_valid || _chatId != chat) return;
+    Map<String, dynamic> text(String value) => {'@type': 'formattedText', 'text': value.trim(), 'entities': []};
+    await _sendContent({
+      '@type': 'inputMessagePoll',
+      'question': text(question),
+      'options': options.map((o) => o.trim()).where((o) => o.isNotEmpty).toSet()
+        .map((o) => {'@type': 'inputPollOption', 'text': text(o)}).toList(),
+      'is_anonymous': true, 'type': {'@type': 'inputPollTypeRegular', 'allow_adding_options': false},
+    });
+  }
+
+  Widget _pollPost(Map<String, dynamic> post) {
+    final content = post['content'];
+    final poll = content is Map ? content['poll'] : null;
+    if (poll is! Map || poll['options'] is! List) return const SizedBox.shrink();
+    final options = poll['options'] as List;
+    final question = poll['question'];
+    final chat = _chatId;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(question is Map ? question['text']?.toString() ?? 'Poll' : 'Poll',
+        style: Theme.of(context).textTheme.titleMedium),
+      for (var index = 0; index < options.length; index++)
+        if (options[index] is Map) ListTile(
+          leading: Icon(options[index]['is_chosen'] == true ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+          contentPadding: EdgeInsets.zero,
+          title: Text(options[index]['text'] is Map ? '${options[index]['text']['text']}' : ''),
+          trailing: poll['can_see_results'] == true ? Text('${options[index]['vote_percentage']}%') : null,
+          onTap: poll['is_closed'] == true || chat == null ? null : () async {
+            try {
+              await _td.request('setPollAnswer', {'chat_id': chat, 'message_id': post['id'], 'option_ids': [index]});
+            } catch (_) { _communityNotice('Telegram could not accept this vote.'); }
+          }),
+      Text('${poll['total_voter_count'] ?? 0} votes'),
+    ]);
+  }
+
+  Future<void> _postChannelStory(int id) async {
+    final role = await _td.request('canPostStory', {'chat_id': id});
+    if (!_valid || _chatId != id) return;
+    if (role['@type'] != 'canPostStoryResultOk') {
+      _communityNotice('Telegram has not enabled story posting for this channel or account.');
+      return;
+    }
+    final picked = await FilePicker.platform.pickFiles(type: FileType.image);
+    final file = picked?.files.single.path;
+    if (file == null || !_valid || _chatId != id) return;
+    if (!await _communityConfirm('Post photo story', 'Publish this photo to $_chatTitle for 24 hours?') ||
+        !_valid || _chatId != id) return;
+    await _td.request('postStory', {
+      'chat_id': id, 'content': {'@type': 'inputStoryContentPhoto',
+        'photo': {'@type': 'inputFileLocal', 'path': file}},
+      'privacy_settings': {'@type': 'storyPrivacySettingsEveryone', 'except_user_ids': []},
+      'active_period': 86400, 'protect_content': true,
+    }, const Duration(seconds: 60));
+    _communityNotice('Story sent to Telegram.');
+  }
+
+  Future<void> _showChannelStories(int id) async {
+    final result = await _td.request('getChatActiveStories', {'chat_id': id});
+    if (!_valid || _chatId != id) return;
+    final list = result['stories'];
+    if (list is! List || list.isEmpty) { _communityNotice('No active channel stories.'); return; }
+    final selected = await Navigator.of(context).push<int>(MaterialPageRoute(builder: (page) => Scaffold(
+      appBar: AppBar(title: const Text('Channel stories')),
+      body: ListView(children: [
+        for (final row in list.whereType<Map>())
+          if (row['story_id'] is int && row['date'] is int)
+            ListTile(leading: const Icon(Icons.auto_stories_outlined),
+              title: Text(MaterialLocalizations.of(page).formatFullDate(
+                DateTime.fromMillisecondsSinceEpoch((row['date'] as int) * 1000))),
+              onTap: () => Navigator.pop(page, row['story_id'])),
+      ]),
+    )));
+    if (selected == null || !_valid || _chatId != id) return;
+    final keys = {'story_poster_chat_id': id, 'story_id': selected};
+    final story = await _td.request('getStory', {...keys, 'only_local': false});
+    if (!_valid || _chatId != id) return;
+    final content = story['content'];
+    final photo = content is Map ? content['photo'] : null;
+    final sizes = photo is Map ? photo['sizes'] : null;
+    if (sizes is! List) { _communityNotice('This build opens photo stories.'); return; }
+    final file = sizes.whereType<Map>().where((row) => row['photo'] is Map &&
+      (row['photo']['size'] as num? ?? 0) <= 2 * 1024 * 1024).lastOrNull?['photo'];
+    if (file is! Map) return;
+    await _td.request('openStory', keys);
+    try { if (_valid && _chatId == id) await _viewImage(file); }
+    finally { try { await _td.request('closeStory', keys); } catch (_) {} }
+  }
+
   Map? _chatPhoto(Map chat) {
     final photo = chat['photo'];
     return photo is Map && photo['small'] is Map ? photo['small'] as Map : null;
@@ -251,6 +378,11 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
   Future<void> _chatAction(String action) async {
     final id = _chatId;
     if (!_valid || id == null) return;
+    if (action == 'chat-id') {
+      await Clipboard.setData(ClipboardData(text: id.toString()));
+      _communityNotice('Telegram chat ID copied.');
+      return;
+    }
     if (action == 'follow') return _joinSelectedChat();
     if (action == 'leave') {
       if (!await _communityConfirm(
@@ -280,6 +412,8 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     try {
       final chat = await _td.request('getChat', {'chat_id': id});
       if (!_valid || _chatId != id) return;
+      if (action == 'stories') { await _showChannelStories(id); return; }
+      if (action == 'post-story') { await _postChannelStory(id); return; }
       if (action == 'mute') {
         final old = chat['notification_settings'];
         final muted =
