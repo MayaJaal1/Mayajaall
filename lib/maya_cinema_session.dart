@@ -210,7 +210,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
             if (!MayaCinemaMedia.publicHttps(address)) throw const MayaCinemaSourceException('Invalid video response.');
             _context = context;
             checked = MayaCinemaMedia(url:address!,headers:Map<String,String>.from(raw?['headers'] ?? {}),
-              format:'${raw?['format'] ?? ''}',duration:candidate.duration);
+              format:'${raw?['format'] ?? ''}',duration:candidate.duration,
+              fileSizeBytes: (raw?['fileSizeBytes'] as num?)?.toInt() ?? 0);
           } else { checked = await MayaCinemaProbe.verify(candidate); }
           if (!found.isCompleted && !_disposed) found.complete(checked);
         } catch (error) {

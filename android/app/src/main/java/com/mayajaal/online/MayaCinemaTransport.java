@@ -133,6 +133,18 @@ public final class MayaCinemaTransport {
             if(format.isEmpty())throw new java.io.IOException("The source returned a page instead of video.");
             Map<String,Object> result=new HashMap<>();
             result.put("url",response.request().url().toString());result.put("format",format);
+            if (!format.equals("hls")) {
+                long fileSize = response.code() == 200 ? response.body().contentLength() : 0;
+                String range = response.header("Content-Range", "");
+                if (response.code() == 206 && range.matches("bytes [0-9]+-[0-9]+/[0-9]+")) {
+                    try {
+                        fileSize = Long.parseLong(range.substring(range.lastIndexOf('/') + 1));
+                    } catch (NumberFormatException ignored) {
+                        fileSize = 0;
+                    }
+                }
+                if (fileSize > 0) result.put("fileSizeBytes", fileSize);
+            }
             Map<String,String> safe=new HashMap<>(c.headers);safe.put(HEADER,id);result.put("headers",safe);
             return result;
         }

@@ -8028,6 +8028,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       _startCountdown();
       _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'',exclusive:true);
       unawaited(_loadCinemaPreview());
+      unawaited(_loadPreparedCinemaFacts(_previewCinema!));
     } else if (_isTeraBox) {
       _rawId = 'terabox_stream_${DateTime.now().millisecondsSinceEpoch}';
       _videoTitle = 'TeraBox Video';
@@ -8128,6 +8129,28 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     _fetchStreamMetadata();
   }
 
+  Future<void> _loadPreparedCinemaFacts(MayaCinemaSession session) async {
+    try {
+      final media = await session.media;
+      if (!mounted || !identical(session, _previewCinema) || _previewHandedOff) return;
+      final size = session.previewController?.videoPlayerController?.value.size;
+      setState(() {
+        if (media.fileSizeBytes > 0) {
+          _videoSize = VideoMetaResolver.formatSize(media.fileSizeBytes);
+        }
+        if (size != null && size.isFinite && !size.isEmpty) {
+          _previewQuality = '${math.min(size.width, size.height).round()}p';
+        }
+        if (_previewDuration.isEmpty && media.duration > Duration.zero) {
+          _previewDuration = media.duration.inMinutes > 0
+              ? '${media.duration.inMinutes} min' : '${media.duration.inSeconds} sec';
+        }
+      });
+    } catch (_) {
+      // Catalog details can still be shown if stream preparation fails.
+    }
+  }
+
   Future<void> _loadCinemaPreview() async {
     try {
       final detail = await MayaCatalogRepository.shared.detail(Uri.parse(widget.targetUrl));
@@ -8135,8 +8158,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       setState(() {
         if (widget.initialTitle.isEmpty) _videoTitle = detail.title.title;
         if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster;
-        _previewQuality=detail.quality;
-        _previewDuration=detail.runtime;
+        if (_previewQuality.isEmpty) _previewQuality = detail.quality;
+        if (detail.runtime.isNotEmpty) _previewDuration = detail.runtime;
         final languages=detail.title.languages.map((code)=>MayaContentLanguage.names[code]??code).join(' / ');
         _previewLanguage=detail.language.isNotEmpty?detail.language:languages;
       });
@@ -13694,6 +13717,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _playbackHeaders = Map.of(media.headers);
         _playbackFormat = media.format;
         _sourceDuration = media.duration;
+        _videoSize = media.fileSizeBytes > 0
+            ? VideoMetaResolver.formatSize(media.fileSizeBytes) : '';
         bufferedCinema = await session.takeController();
         if (!mounted || attempt != _playbackAttempt) { bufferedCinema?.dispose(forceDispose:true); return; }
         if (!pending.isCompleted) pending.complete(media);

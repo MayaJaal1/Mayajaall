@@ -21,11 +21,13 @@ class MayaCinemaMedia {
   final Map<String, String> headers;
   final Duration duration;
   final String format;
+  final int fileSizeBytes;
   const MayaCinemaMedia({
     required this.url,
     this.headers = const {},
     this.duration = Duration.zero,
     this.format = '',
+    this.fileSizeBytes = 0,
   });
 
   bool get downloadable => const {'mp4', 'webm', 'mkv'}.contains(format);
@@ -113,6 +115,14 @@ class MayaCinemaSourceException implements Exception {
 /// Check the bytes returned to the native client, rather than trusting a URL
 /// extension or a browser event. Cancel the response after a small prefix.
 class MayaCinemaProbe {
+  static int fileSize(http.StreamedResponse response, String format) {
+    if (format == 'hls') return 0;
+    if (response.statusCode == 200) return response.contentLength ?? 0;
+    final range = response.headers['content-range'] ?? '';
+    final total = RegExp(r'^bytes \d+-\d+/(\d+)$').firstMatch(range);
+    return int.tryParse(total?.group(1) ?? '') ?? 0;
+  }
+
   static String formatForBytes(List<int> bytes, {Uri? uri}) {
     final prefix = utf8.decode(bytes, allowMalformed: true).replaceFirst('\uFEFF', '').trimLeft();
     if (prefix.startsWith('#EXTM3U') && RegExp(r'#EXT(?:INF:|-X-(?:STREAM-INF|TARGETDURATION|MEDIA):)').hasMatch(prefix)) return 'hls';
@@ -194,6 +204,7 @@ class MayaCinemaProbe {
         headers: media.headers,
         duration: media.duration,
         format: format,
+        fileSizeBytes: fileSize(response, format),
       );
     }
     throw const MayaCinemaSourceException(

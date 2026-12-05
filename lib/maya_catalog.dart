@@ -1352,14 +1352,23 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     final cards=<Widget>[];
     String? previousGroup;
     int? previousSeason;
-    void flush(){
-      if(cards.isEmpty)return;
-      widgets.add(SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[for(final card in cards)Padding(padding:const EdgeInsets.only(right:10),child:card)])));
+    final available = MediaQuery.sizeOf(context).width - 24;
+    final width = (available * .36).clamp(108.0, 170.0).toDouble();
+    final height = width * 9 / 16;
+    void flush() {
+      if (cards.isEmpty) return;
+      final shelf = List<Widget>.of(cards);
+      widgets.add(SizedBox(
+        height: height + MediaQuery.textScalerOf(context).scale(125),
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: shelf.length,
+          itemBuilder: (_, index) => shelf[index],
+          separatorBuilder: (_, __) => const SizedBox(width: 10),
+        ),
+      ));
       cards.clear();
     }
-    final available=MediaQuery.sizeOf(context).width-24;
-    final width=(available*.36).clamp(108.0,170.0).toDouble();
-    final height=width*9/16;
     String? previousCategory;
     final ordered=[for(final kind in const ['movies','series','anime','video']) ..._rows.where((row)=>row['category']==kind)];
     for(final row in ordered){
@@ -1686,22 +1695,23 @@ class _MayaPremiereSearchResults extends StatefulWidget{
   @override State<_MayaPremiereSearchResults> createState()=>_MayaPremiereSearchResultsState();
 }
 class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
-  final String? _uid=FirebaseAuth.instance.currentUser?.uid;
+  final FirebaseAuth? _auth = Firebase.apps.isEmpty ? null : FirebaseAuth.instance;
+  late final String? _uid = _auth?.currentUser?.uid;
   late final Future<List<Map<String,dynamic>>> _results=_fetch();
   Future<List<Map<String,dynamic>>> _fetch()async{
-    final user=FirebaseAuth.instance.currentUser;
+    final user=_auth?.currentUser;
     final token=await user?.getIdToken();
     if(token==null||user?.uid!=_uid)return [];
     final uri=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'q':widget.query,'category':'all','page':'1','ready':'1','sort':'release'});
     final response=await http.get(uri,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
-    if(FirebaseAuth.instance.currentUser?.uid!=_uid||response.statusCode!=200||response.bodyBytes.length>512*1024)return [];
+    if(_auth?.currentUser?.uid!=_uid||response.statusCode!=200||response.bodyBytes.length>512*1024)return [];
     final data=jsonDecode(response.body);
     if(data is! Map||data['success']!=true||data['ownerPreview']==true||data['items'] is! List)return [];
     final ids=<String>{};
     return (data['items'] as List).whereType<Map>().where((r)=>r['draft']!=true&&r['playbackAvailable']==true&&r['id'] is String&&r['title'] is String&&ids.add(r['id'] as String)).map((r)=>Map<String,dynamic>.from(r)).toList();
   }
   @override Widget build(BuildContext context)=>FutureBuilder<List<Map<String,dynamic>>>(future:_results,builder:(ctx,snapshot){
-    if(_uid==null||FirebaseAuth.instance.currentUser?.uid!=_uid)return const SizedBox.shrink();
+    if(_uid==null||_auth?.currentUser?.uid!=_uid)return const SizedBox.shrink();
     final rows=snapshot.data??[];
     if(rows.isEmpty)return const SizedBox.shrink();
     return Padding(padding:const EdgeInsets.fromLTRB(12,8,12,12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
