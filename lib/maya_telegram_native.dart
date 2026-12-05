@@ -26,6 +26,10 @@ void _tdWorker(SendPort parent) async {
       for (var i = 0; i < 32; i++) {
         final raw = td.tdReceive(0.0);
         if (raw == null || raw.isEmpty) break;
+        try{
+          final decoded=jsonDecode(raw);
+          if(decoded is Map&&decoded['@client_id'] is int&&decoded['@client_id']!=id)continue;
+        }catch(_){}
         parent.send(raw);
       }
     });
@@ -38,7 +42,7 @@ void _tdWorker(SendPort parent) async {
 }
 
 class _TdSession {
-  final _inbox = ReceivePort();
+  late final _inbox = ReceivePort();
   final _commands = Completer<SendPort>();
   final _pending = <int, Completer<Map<String, dynamic>>>{};
   final authUpdates = StreamController<String>.broadcast();
@@ -517,15 +521,22 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     try{
       if(previous!=null){try{await _td.request('closeChat',{'chat_id':previous});}catch(_){}}
 
-      try { await _td.request('loadChats',{'chat_list':{'@type':'chatListMain'},'limit':100}); } catch(_) {}
-      final result=await _td.request('getChats',{'chat_list':{'@type':'chatListMain'},'limit':100});
-      final ids=result['chat_ids'];
+      final chatIds=<int>{};
+      for(final list in ['chatListMain','chatListArchive']){
+        try{
+          await _td.request('loadChats',{'chat_list':{'@type':list},'limit':100},const Duration(seconds:10));
+        }catch(_){}
+        if(!_valid)return;
+        try{
+          final result=await _td.request('getChats',{'chat_list':{'@type':list},'limit':100});
+          final ids=result['chat_ids'];
+          if(ids is List)chatIds.addAll(ids.whereType<int>());
+        }catch(_){}
+      }
       final chats=<Map<String,dynamic>>[];
-      if(ids is List){
-        for(final id in ids.whereType<int>()){
-          if(!_valid)return;
-          try{chats.add(await _td.request('getChat',{'chat_id':id}));}catch(_){}
-        }
+      for(final id in chatIds){
+        if(!_valid)return;
+        try{chats.add(await _td.request('getChat',{'chat_id':id}));}catch(_){}
       }
       final official=<Map<String,dynamic>>[];
       for(final username in _officialBots){
@@ -656,6 +667,52 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(_isVideo(message)&&message['can_be_saved']==true) ListTile(leading:const Icon(Icons.download),title:const Text('Download video'),onTap:(){Navigator.pop(ctx);unawaited(_downloadVideo(message));}),
     ])));
   }
+  Future<void> _searchInChat() async{
+    final id=_chatId;
+    if(!_valid||id==null||_browseBusy)return;
+    String query='';
+    final term=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Search messages'),
+      content:TextField(autofocus:true,onChanged:(value)=>query=value,
+        onSubmitted:(value)=>Navigator.pop(ctx,value.trim()),
+        decoration:const InputDecoration(hintText:'Search this chat')),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,query.trim()),child:const Text('Search'))]));
+    if(!_valid||_chatId!=id||term==null||term.isEmpty)return;
+    setState(()=>_browseBusy=true);
+    List<Map<String,dynamic>> matches=[];
+    try{
+      final result=await _td.request('searchChatMessages',{'chat_id':id,'query':term,
+        'from_message_id':0,'offset':0,'limit':50});
+      final messages=result['messages'];
+      if(messages is List)matches=messages.whereType<Map<String,dynamic>>().toList();
+    }catch(_){
+      if(_valid)setState(()=>_status='Message search unavailable. Try again.');
+      return;
+    }finally{if(_valid)setState(()=>_browseBusy=false);}
+    if(!_valid||_chatId!=id)return;
+    final selected=await showModalBottomSheet<Map<String,dynamic>>(context:context,isScrollControlled:true,
+      builder:(ctx)=>SafeArea(child:SizedBox(height:MediaQuery.sizeOf(ctx).height*.68,
+        child:Column(children:[
+          ListTile(title:Text('Search · '+term),subtitle:Text(matches.length.toString()+' results')),
+          Expanded(child:ListView.builder(itemCount:matches.length,itemBuilder:(ctx,index){
+            final message=matches[index];
+            final label=_messageText(message);
+            return ListTile(
+              leading:Icon(_isVideo(message)?Icons.play_circle_outline:Icons.chat_bubble_outline),
+              title:Text(label.isNotEmpty?label:(_videoMedia(message)?['file_name']?.toString()??'Telegram post'),maxLines:3,overflow:TextOverflow.ellipsis),
+              onTap:()=>Navigator.pop(ctx,message));
+          })),
+        ]))));
+    if(!_valid||selected==null||_chatId!=id)return;
+    if(_isVideo(selected)&&selected['can_be_saved']==true){
+      await _openVideo(selected);
+    }else{
+      await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Message'),
+        content:SingleChildScrollView(child:Text(_messageText(selected).isNotEmpty?_messageText(selected):'Telegram post')),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
+    }
+  }
   Widget _browser(){
     final query=_search.text.trim().toLowerCase();
     final chats=_chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)).toList();
@@ -665,7 +722,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(_chatId==null)
         Padding(padding:const EdgeInsets.all(12),child:TextField(controller:_search,
           onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Search your Telegram chats'))),
-      if(_chatId!=null)ListTile(leading:IconButton(icon:const Icon(Icons.arrow_back),onPressed:_browseBusy?null:()=>unawaited(_loadChats())),title:Text(_chatTitle)),
+      if(_chatId!=null)ListTile(leading:IconButton(icon:const Icon(Icons.arrow_back),onPressed:_browseBusy?null:()=>unawaited(_loadChats())),title:Text(_chatTitle),
+        trailing:IconButton(tooltip:'Search messages',icon:const Icon(Icons.search),onPressed:_browseBusy?null:()=>unawaited(_searchInChat()))),
       if(_status.isNotEmpty)Padding(padding:const EdgeInsets.all(12),child:Text(_status)),
       Expanded(child:_chatId==null?ListView.builder(itemCount:chats.length,itemBuilder:(context,index){
         final chat=chats[index];

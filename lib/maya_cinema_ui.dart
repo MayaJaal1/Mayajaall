@@ -76,7 +76,7 @@ String _mayaAudioCode(String language,String label){
   if(labelCode.isNotEmpty)return labelCode;
   // Some containers omit the language tag and put the full language in the label.
   final longAliases=MayaContentLanguage.aliases.entries.where((entry)=>entry.value.any((name)=>
-    name.length>=3&&RegExp('(^|[^a-z])'+RegExp.escape(name)+'([^a-z]|\\$)',caseSensitive:false).hasMatch(label))).map((e)=>e.key).toList();
+    name.length>=3&&RegExp(r'(^|[^a-z])'+RegExp.escape(name)+r'([^a-z]|$)',caseSensitive:false).hasMatch(label))).map((e)=>e.key).toList();
   return longAliases.length==1?longAliases.first:'';
 }
 Future<void> mayaRestorePlaybackLanguages(BetterPlayerController controller,{String? preferred}) async {
