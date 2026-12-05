@@ -539,7 +539,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
             'mayajaal.online',
           }.contains(link.host) &&
           RegExp(
-            r'^/(?:cinema-share/[a-f0-9]{36}|v/[a-f0-9]{8})$',
+            r'^/(?:cinema-share/[a-f0-9]{36}|v/[a-f0-9]{8}|premiere/[A-Za-z0-9_-]{1,100})$',
           ).hasMatch(link.path)) {
         source = link;
         break;
@@ -552,14 +552,21 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
         'for_album': false,
         'in_message_thread': false,
       });
-      if (info['is_public'] != true)
-        throw StateError('Public video link unavailable');
-      source = Uri.tryParse(info['link']?.toString() ?? '');
+      final telegramLink = Uri.tryParse(info['link']?.toString() ?? '');
+      if (info['is_public'] != true || telegramLink == null ||
+          telegramLink.scheme != 'https' || telegramLink.host != 't.me' ||
+          telegramLink.port != 443 || telegramLink.userInfo.isNotEmpty ||
+          !RegExp(r'^/[A-Za-z][A-Za-z0-9_]{3,31}/[1-9][0-9]{0,15}$')
+              .hasMatch(telegramLink.path)) {
+        throw const FormatException('This post has no public Telegram link.');
+      }
+      source = Uri.https('t.me', telegramLink.path);
     }
     final user = FirebaseAuth.instance.currentUser;
     final token = await user?.getIdToken();
-    if (!_valid || _chatId != chat || token == null || source == null) {
-      throw StateError('Unable to create a link');
+    if (!_valid || _chatId != chat) throw StateError('Chat changed');
+    if (token == null || token.isEmpty) {
+      throw const FormatException('Sign in to MayaJaal to create a share link.');
     }
     final response = await http
         .post(
@@ -572,11 +579,21 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
           body: jsonEncode({'source': source.toString()}),
         )
         .timeout(const Duration(seconds: 15));
+    switch (response.statusCode) {
+      case 401:
+        throw const FormatException('Sign in to MayaJaal again to create a share link.');
+      case 400:
+      case 403:
+      case 404:
+        throw const FormatException('MayaJaal could not create a link for this source.');
+      case 429:
+        throw const FormatException('Too many share links created. Try again in a minute.');
+    }
+    if (response.statusCode != 200) throw StateError('Share unavailable');
     final result = jsonDecode(response.body);
     final link =
         result is Map ? Uri.tryParse(result['url']?.toString() ?? '') : null;
-    if (response.statusCode != 200 ||
-        result is! Map ||
+    if (result is! Map ||
         result['success'] != true ||
         link == null ||
         link.scheme != 'https' ||
@@ -817,7 +834,13 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
         final link = await _createPostShare(id, messageId, post);
         if (!_valid || _chatId != id) return;
         final poster = _messageImage(post);
-        if (poster != null) sharePoster = await _cachedImage(poster);
+        if (poster != null) {
+          try {
+            sharePoster = await _cachedImage(poster);
+          } catch (_) {
+            // A missing thumbnail should not discard a valid video link.
+          }
+        }
         if (!_valid || _chatId != id) return;
         final content = post['content'];
         final original = content is Map ? content['caption'] : null;
@@ -826,7 +849,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                     (original['text']?.toString().isNotEmpty ?? false)
                 ? original['text'].toString()
                 : (_videoMedia(post)?['file_name']?.toString() ?? '');
-        final suffix = '${caption.isEmpty ? '' : '\n\n'}Watch on MayaJaal';
+        final suffix = '${caption.isEmpty ? '' : '\n\n'}$link';
         linkedCaption = {
           '@type': 'formattedText',
           'text': caption + suffix,
@@ -836,16 +859,19 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
             {
               '@type': 'textEntity',
               'offset':
-                  caption.length + suffix.length - 'Watch on MayaJaal'.length,
-              'length': 'Watch on MayaJaal'.length,
+                  caption.length + suffix.length - link.length,
+              'length': link.length,
               'type': {'@type': 'textEntityTypeTextUrl', 'url': link},
             },
           ],
         };
+      } on FormatException catch (error) {
+        if (_valid && _chatId == id) _communityNotice(error.message);
+        return;
       } catch (_) {
-        _communityNotice(
-          'MayaJaal link unavailable for this post. Choose standard forwarding to send it.',
-        );
+        if (_valid && _chatId == id) {
+          _communityNotice('Could not create a MayaJaal link. Try again.');
+        }
         return;
       }
     }
