@@ -313,7 +313,116 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     }
   }
 
-  Future<void> _forwardPost(int id, int messageId) async {
+  Future<String> _createPostShare(
+    int chat,
+    int message,
+    Map<String, dynamic> post,
+  ) async {
+    Uri? source;
+    for (final link in _messageLinks(post)) {
+      if (link.scheme == 'https' &&
+          const {
+            'www.mayajaal.online',
+            'mayajaal.online',
+          }.contains(link.host) &&
+          RegExp(
+            r'^/(?:cinema-share/[a-f0-9]{36}|v/[a-f0-9]{8})$',
+          ).hasMatch(link.path)) {
+        source = link;
+        break;
+      }
+    }
+    if (source == null) {
+      final info = await _td.request('getMessageLink', {
+        'chat_id': chat,
+        'message_id': message,
+        'for_album': false,
+        'in_message_thread': false,
+      });
+      if (info['is_public'] != true)
+        throw StateError('Public video link unavailable');
+      source = Uri.tryParse(info['link']?.toString() ?? '');
+    }
+    final user = FirebaseAuth.instance.currentUser;
+    final token = await user?.getIdToken();
+    if (!_valid || _chatId != chat || token == null || source == null) {
+      throw StateError('Unable to create a link');
+    }
+    final response = await http
+        .post(
+          Uri.https('www.mayajaal.online', '/api/catalog-share'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+            'X-Maya-Catalog-Rewards': '1',
+          },
+          body: jsonEncode({'source': source.toString()}),
+        )
+        .timeout(const Duration(seconds: 15));
+    final result = jsonDecode(response.body);
+    final link =
+        result is Map ? Uri.tryParse(result['url']?.toString() ?? '') : null;
+    if (response.statusCode != 200 ||
+        result is! Map ||
+        result['success'] != true ||
+        link == null ||
+        link.scheme != 'https' ||
+        link.host != 'www.mayajaal.online' ||
+        link.userInfo.isNotEmpty ||
+        link.port != 443 ||
+        link.hasFragment ||
+        !RegExp(
+          r'^/(?:cinema-share/[a-f0-9]{36}|v/[a-f0-9]{8})$',
+        ).hasMatch(link.path)) {
+      throw StateError('Share unavailable');
+    }
+    return link.toString();
+  }
+
+  Future<void> _replaceVideoCover(
+    int chat,
+    int message,
+    Map<String, dynamic> post,
+  ) async {
+    final content = post['content'];
+    if (content is! Map || content['@type'] != 'messageVideo') return;
+    final video = _videoMedia(post);
+    final file = _videoFile(post);
+    if (video == null || file?['id'] is! int) return;
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.image,
+      allowMultiple: false,
+    );
+    final path = picked?.files.single.path;
+    if (!_valid || _chatId != chat || path == null) return;
+    await _td.request('editMessageMedia', {
+      'chat_id': chat,
+      'message_id': message,
+      if (post['reply_markup'] is Map) 'reply_markup': post['reply_markup'],
+      'input_message_content': {
+        '@type': 'inputMessageVideo',
+        'video': {
+          '@type': 'inputVideo',
+          'video': {'@type': 'inputFileId', 'id': file!['id']},
+          'cover': {'@type': 'inputFileLocal', 'path': path},
+          'duration': video['duration'] ?? 0,
+          'width': video['width'] ?? 0,
+          'height': video['height'] ?? 0,
+          'supports_streaming': video['supports_streaming'] == true,
+        },
+        'caption': content['caption'],
+        'show_caption_above_media': content['show_caption_above_media'] == true,
+        'has_spoiler': content['has_spoiler'] == true,
+      },
+    }, const Duration(seconds: 45));
+    _communityNotice('Video cover updated.');
+  }
+
+  Future<void> _forwardPost(
+    int id,
+    int messageId,
+    Map<String, dynamic> post,
+  ) async {
     final ids = <int>{};
     final chats = <Map<String, dynamic>>[];
     for (final name in ['chatListMain', 'chatListArchive']) {
@@ -344,7 +453,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     if (!_valid || _chatId != id) return;
     final selected = <int>{};
     var query = '', comment = '';
-    var silent = false, copy = false, open = false;
+    var silent = false, copy = false, open = false, withMayaLink = false;
     DateTime? schedule;
     final send = await showModalBottomSheet<bool>(
       context: context,
@@ -414,6 +523,14 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                           ),
                           Wrap(
                             children: [
+                              if (_isVideo(post))
+                                FilterChip(
+                                  label: const Text('Add MayaJaal link'),
+                                  selected: withMayaLink,
+                                  onSelected:
+                                      (value) =>
+                                          update(() => withMayaLink = value),
+                                ),
                               FilterChip(
                                 label: const Text('Silent'),
                                 selected: silent,
@@ -480,6 +597,38 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
           ),
     );
     if (send != true || !_valid || _chatId != id) return;
+    Map<String, dynamic>? linkedCaption;
+    if (withMayaLink) {
+      try {
+        final link = await _createPostShare(id, messageId, post);
+        if (!_valid || _chatId != id) return;
+        final content = post['content'];
+        final original = content is Map ? content['caption'] : null;
+        final caption =
+            original is Map ? original['text']?.toString() ?? '' : '';
+        final suffix = '${caption.isEmpty ? '' : '\n\n'}Watch on MayaJaal';
+        linkedCaption = {
+          '@type': 'formattedText',
+          'text': caption + suffix,
+          'entities': [
+            if (original is Map && original['entities'] is List)
+              ...(original['entities'] as List),
+            {
+              '@type': 'textEntity',
+              'offset':
+                  caption.length + suffix.length - 'Watch on MayaJaal'.length,
+              'length': 'Watch on MayaJaal'.length,
+              'type': {'@type': 'textEntityTypeTextUrl', 'url': link},
+            },
+          ],
+        };
+      } catch (_) {
+        _communityNotice(
+          'MayaJaal link unavailable for this post. Choose standard forwarding to send it.',
+        );
+        return;
+      }
+    }
     final options = {
       '@type': 'messageSendOptions',
       'disable_notification': silent,
@@ -496,16 +645,39 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     for (final target in selected) {
       if (!_valid || _chatId != id) break;
       try {
-        final result = await _td.request('forwardMessages', {
-          'chat_id': target,
-          'from_chat_id': id,
-          'message_ids': [messageId],
-          'options': options,
-          'send_copy': copy,
-          'remove_caption': false,
-        });
-        final rows = result['messages'];
-        if (rows is! List || rows.every((row) => row == null)) continue;
+        if (linkedCaption != null) {
+          final content = post['content'];
+          final result = await _td.request('sendMessage', {
+            'chat_id': target,
+            'options': options,
+            'input_message_content': {
+              '@type': 'inputMessageForwarded',
+              'from_chat_id': id,
+              'message_id': messageId,
+              'copy_options': {
+                '@type': 'messageCopyOptions',
+                'send_copy': true,
+                'replace_caption': true,
+                'new_caption': linkedCaption,
+                'new_show_caption_above_media':
+                    content is Map &&
+                    content['show_caption_above_media'] == true,
+              },
+            },
+          });
+          if (result['@type'] != 'message') continue;
+        } else {
+          final result = await _td.request('forwardMessages', {
+            'chat_id': target,
+            'from_chat_id': id,
+            'message_ids': [messageId],
+            'options': options,
+            'send_copy': copy,
+            'remove_caption': false,
+          });
+          final rows = result['messages'];
+          if (rows is! List || rows.every((row) => row == null)) continue;
+        }
         forwarded++;
         destination ??= chats.firstWhere((chat) => chat['id'] == target);
         if (formatted != null) {

@@ -8632,7 +8632,9 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
           uri.queryParameters['ref'] != widget.id) throw const HttpException('Invalid referral.');
       return uri;
     }
-    if (!MayaCatalogSource.isWatchUri(uri)) throw const HttpException('This source cannot be played in the app.');
+    if (!MayaCatalogSource.isWatchUri(uri) && !_mayaPublicTelegramPost(uri)) {
+      throw const HttpException('This source cannot be played in the app.');
+    }
     return uri;
   }
   @override
@@ -8661,10 +8663,20 @@ bool mayaTelegramCanOpenLink(Uri target) {
 }
 Widget mayaTelegramLinkScreen(String target) => _mayaLinkScreen(target);
 
+bool _mayaPublicTelegramPost(Uri uri) =>
+  uri.scheme == 'https' && uri.host == 't.me' && uri.port == 443 &&
+  uri.userInfo.isEmpty && !uri.hasQuery && !uri.hasFragment &&
+  RegExp(r'^/[a-zA-Z][a-zA-Z0-9_]{3,31}/[1-9][0-9]{0,15}$').hasMatch(uri.path);
+
 Widget _mayaLinkScreen(String target) {
   final uri = Uri.tryParse(target);
   final referralId = _mayaCatalogShareId(uri);
   if (referralId != null) return _MayaCatalogReferralEntry(id: referralId);
+  final telegramUid = FirebaseAuth.instance.currentUser?.uid;
+  if (uri != null && telegramUid != null && _mayaPublicTelegramPost(uri)) {
+    return MayaTelegramNativeScreen(uid: telegramUid, messageUrl: uri.toString(),
+        title: 'Telegram video', videosOnly: true);
+  }
   if (MayaCatalogSource.isWatchUri(uri)) {
     return MayaCatalogDetailScreen(source: uri!);
   }

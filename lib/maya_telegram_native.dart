@@ -7,6 +7,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -348,6 +349,21 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }
   }
 
+  double _postMediaHeight(Map<String, dynamic> post, double width, double fallback) {
+    final content = post['content'];
+    final cover = content is Map ? content['cover'] : null;
+    final sizes = cover is Map ? cover['sizes'] : null;
+    if (sizes is List) {
+      for (final size in sizes.reversed.whereType<Map>()) {
+        final w = size['width'], h = size['height'];
+        if (w is num && h is num && w > 0 && h > 0) {
+          return (width * h / w).clamp(110, 560).toDouble();
+        }
+      }
+    }
+    return fallback;
+  }
+
   Map? _messageImage(Map<String,dynamic> message){
     final content=message['content'];
     if(content is! Map)return null;
@@ -365,6 +381,13 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         if(compact!=null)return compact;
         if(best!=null)return best;
       }
+    }
+    final cover = content['cover'];
+    final coverSizes = cover is Map ? cover['sizes'] : null;
+    if (coverSizes is List) {
+      final suitable = coverSizes.whereType<Map>().where((size) => size['photo'] is Map &&
+        (size['photo']['size'] as num? ?? 0) <= 2 * 1024 * 1024).toList();
+      if (suitable.isNotEmpty) return suitable.last['photo'] as Map;
     }
     final media=content['@type']=='messageVideo'?content['video']:content['document'];
     final thumb=media is Map?media['thumbnail']:null;
@@ -886,26 +909,53 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }catch(_){}
     return {'@type':'formattedText','text':text,'entities':[]};
   }
-  Future<void> _sendText()async{
+  Future<void> _sendOptions() async {
+    final chat = _chatId;
+    if (!_valid || chat == null || _compose.text.trim().isEmpty) return;
+    final action = await showModalBottomSheet<String>(context: context, showDragHandle: true,
+      builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.notifications_off_outlined), title: const Text('Send without sound'),
+          onTap: () => Navigator.pop(sheet, 'silent')),
+        ListTile(leading: const Icon(Icons.schedule), title: const Text('Schedule message'),
+          onTap: () => Navigator.pop(sheet, 'schedule')),
+      ])));
+    if (!_valid || _chatId != chat || action == null) return;
+    DateTime? scheduled;
+    if (action == 'schedule') {
+      final now = DateTime.now();
+      final date = await showDatePicker(context: context, firstDate: now, lastDate: now.add(const Duration(days: 365)));
+      if (!_valid || _chatId != chat || date == null) return;
+      final time = await showTimePicker(context: context, initialTime: TimeOfDay.now());
+      if (!_valid || _chatId != chat || time == null) return;
+      scheduled = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+      if (!scheduled.isAfter(DateTime.now())) { _communityNotice('Choose a future time.'); return; }
+    }
+    await _sendText(options: {'@type': 'messageSendOptions', 'disable_notification': action == 'silent',
+      if (scheduled != null) 'scheduling_state': {'@type': 'messageSchedulingStateSendAtDate',
+        'send_date': scheduled.millisecondsSinceEpoch ~/ 1000}});
+  }
+
+  Future<void> _sendText({Map<String, dynamic>? options})async{
     final text=_compose.text.trim(),id=_chatId;
     if(text.isEmpty||_sending||!_valid)return;
     final formatted=await _formatted(text);
     if(!_valid||_chatId!=id)return;
-    await _sendContent({'@type':'inputMessageText','text':formatted},clearText:text);
+    await _sendContent({'@type':'inputMessageText','text':formatted},clearText:text,options:options);
   }
-  Future<void> _sendContent(Map<String,dynamic> content,{String? clearText,int? replyTo})async{
+  Future<void> _sendContent(Map<String,dynamic> content,{String? clearText,int? replyTo, Map<String, dynamic>? options})async{
     final id=_chatId,replyId=replyTo??_replyTo?['id'];
     if(!_valid||id==null||_sending||widget.videosOnly||!_canWriteChat)return;
     setState(()=>_sending=true);
     try{
       final message=await _td.request('sendMessage',{'chat_id':id,
         if(replyId is int)'reply_to':{'@type':'inputMessageReplyToMessage','message_id':replyId},
+        if (options != null) 'options': options,
         'input_message_content':content},const Duration(seconds:45));
       if(!_valid||_chatId!=id)return;
       setState((){
         if(clearText!=null&&_compose.text.trim()==clearText)_compose.clear();
         _replyTo=null;
-        if(message['@type']=='message'&&!_messages.any((m)=>m['id']==message['id']))_messages.insert(0,message);
+        if(message['@type']=='message'&&message['scheduling_state']==null&&!_messages.any((m)=>m['id']==message['id']))_messages.insert(0,message);
         _status='';
       });
     }catch(_){if(_valid&&_chatId==id)setState(()=>_status='Message not sent. Check chat permissions or connection.');}
@@ -1107,6 +1157,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         if (properties['can_be_forwarded'] == true) ListTile(leading: const Icon(Icons.forward), title: const Text('Forward'), onTap: () => Navigator.pop(sheet, 'forward')),
         if (properties['can_be_edited'] == true && (isText || hasCaption)) ListTile(leading: const Icon(Icons.edit_outlined),
           title: Text(isText ? 'Edit message' : 'Edit caption'), onTap: () => Navigator.pop(sheet, 'edit')),
+        if (properties['can_edit_media'] == true && body is Map && body['@type'] == 'messageVideo')
+          ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Change video cover'),
+            onTap: () => Navigator.pop(sheet, 'cover')),
         if (text.isNotEmpty && saveable) ListTile(leading: const Icon(Icons.copy), title: const Text('Copy text'), onTap: () => Navigator.pop(sheet, 'copy')),
         if (_isVideo(message) && saveable) ListTile(leading: const Icon(Icons.download), title: const Text('Download video'), onTap: () => Navigator.pop(sheet, 'download')),
         ListTile(leading: const Icon(Icons.add_reaction_outlined), title: const Text('React'), onTap: () => Navigator.pop(sheet, 'react')),
@@ -1121,7 +1174,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         case 'reply': setState(() => _replyTo = message);
         case 'copy': await Clipboard.setData(ClipboardData(text: text));
         case 'download': await _downloadVideo(message);
-        case 'forward': await _forwardPost(chat, id);
+        case 'forward': await _forwardPost(chat, id, message);
+        case 'cover': await _replaceVideoCover(chat, id, message);
         case 'stats': await _telegramStats(chat, message: id);
         case 'delete':
           final forAll = properties['can_be_deleted_for_all_users'] == true;
@@ -1288,7 +1342,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                     maxLines:1,overflow:TextOverflow.ellipsis,style:Theme.of(context).textTheme.labelLarge)),
                   if(image!=null||video)Center(child:_image(image,
                     _inlineThumbnail(message, SizedBox(height:112,child:Center(child:Icon(video?Icons.play_circle_outline:Icons.image_outlined,size:32)))),
-                    width:MediaQuery.sizeOf(context).width*.88,height:video?190:230)),
+                    width:MediaQuery.sizeOf(context).width*.88,height:_postMediaHeight(message, MediaQuery.sizeOf(context).width*.88, video?190:230))),
                   Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                     if(text.isNotEmpty||image==null||video)_MayaInlinePostText(message:message,fallback:mediaLabel,onLink:(link)=>unawaited(_openPostLink(link))),
                     _botKeyboard(message),
@@ -1333,7 +1387,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             ],
           ),
         Expanded(child:TextField(controller:_compose,minLines:1,maxLines:4,decoration:InputDecoration(hintText:_isChannelChat?'Write a channel post':'Message'))),
-        IconButton(tooltip:'Send message',onPressed:_sending?null:_sendText,icon:_sending?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.send_rounded,color:AppThemes.kGreen)),
+        Tooltip(message: 'Send message · hold for options', triggerMode: TooltipTriggerMode.manual,
+          child: Semantics(label: 'Send message', button: true, child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: _sending ? null : () => unawaited(_sendText()),
+            onLongPress: _sending ? null : () => unawaited(_sendOptions()),
+            child: SizedBox(width: 48, height: 48, child: Center(child: _sending
+              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.send_rounded, color: AppThemes.kGreen))),
+          ))),
       ]))),
     ]);
   }
