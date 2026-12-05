@@ -1621,43 +1621,32 @@ class _MayaOwnerCatalogThumb extends StatefulWidget {
   State<_MayaOwnerCatalogThumb> createState() => _MayaOwnerCatalogThumbState();
 }
 
+final _mayaPremiereThumbnails = MayaPremiereThumbnailLoader();
+
 class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
-  late final Future<Uint8List?> _image = _fetch();
-  final _client = http.Client();
-  Future<Uint8List?> _fetch() async {
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null || user.uid != widget.uid) return null;
-      final token = await user.getIdToken();
-      if (token == null || !mounted ||
-          FirebaseAuth.instance.currentUser?.uid != widget.uid) return null;
-      final request = http.Request('GET', Uri.https('www.mayajaal.online',
-          '/api/telegram-cinema/catalog', {
-        if (widget.ownerPreview) 'view': 'owner',
-        'thumbnail': widget.id, 'v': widget.version,
-      }))..followRedirects = false;
-      request.headers['Authorization'] = 'Bearer $token';
-      final result = await _client.send(request).timeout(const Duration(seconds: 20));
-      if (result.statusCode != 200 ||
-          !(result.headers['content-type'] ?? '').startsWith('image/') ||
-          (result.contentLength ?? 0) > 1024 * 1024) return null;
-      final bytes = <int>[];
-      await for (final chunk in result.stream.timeout(const Duration(seconds: 10))) {
-        if (bytes.length + chunk.length > 1024 * 1024) return null;
-        bytes.addAll(chunk);
-      }
-      if (!mounted || FirebaseAuth.instance.currentUser?.uid != widget.uid) return null;
-      return Uint8List.fromList(bytes);
-    } catch (_) {
-      return null;
-    } finally {
-      _client.close();
-    }
+  late Future<Uint8List?> _image;
+  @override
+  void initState() {
+    super.initState();
+    _image = _fetch();
   }
   @override
-  void dispose() {
-    _client.close();
-    super.dispose();
+  void didUpdateWidget(covariant _MayaOwnerCatalogThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.uid != widget.uid || oldWidget.id != widget.id ||
+        oldWidget.version != widget.version || oldWidget.ownerPreview != widget.ownerPreview) {
+      _image = _fetch();
+    }
+  }
+  Future<Uint8List?> _fetch() {
+    final uid=widget.uid;
+    return _mayaPremiereThumbnails.load(
+      uid:uid,id:widget.id,version:widget.version,ownerPreview:widget.ownerPreview,
+      currentUid:()=>FirebaseAuth.instance.currentUser?.uid,
+      token:(refresh) async {
+        final user=FirebaseAuth.instance.currentUser;
+        return user?.uid==uid ? await user!.getIdToken(refresh) : null;
+      });
   }
   @override
   Widget build(BuildContext context) => SizedBox(
@@ -1667,12 +1656,18 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
       child: FutureBuilder<Uint8List?>(
         future: _image,
         builder: (context, snapshot) {
-          final data = snapshot.data;
-          if (data == null || FirebaseAuth.instance.currentUser?.uid != widget.uid) {
-            return const Icon(Icons.movie_outlined);
+          if (FirebaseAuth.instance.currentUser?.uid != widget.uid) {
+            return const Center(child: Icon(Icons.movie_outlined));
           }
-          return Image.memory(data, fit: widget.fit,
-            errorBuilder: (_, __, ___) => const Icon(Icons.movie_outlined));
+          if(snapshot.connectionState!=ConnectionState.done) {
+            return const Center(child:SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:1.5)));
+          }
+          final data=snapshot.data;
+          if(data==null) {
+            return const Center(child:Icon(Icons.movie_outlined));
+          }
+          return Image.memory(data,fit:widget.fit,gaplessPlayback:false,
+            errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined)));
         },
       ),
     ),
