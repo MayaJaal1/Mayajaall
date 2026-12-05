@@ -1,0 +1,91 @@
+// Device-local Telegram UI helpers.
+class MayaTelegramCountry {
+  const MayaTelegramCountry(this.iso,this.name,this.dial);
+  final String iso,name,dial;
+  String get flag=>RegExp(r'^[A-Z]{2}$').hasMatch(iso)?String.fromCharCodes(iso.codeUnits.map((c)=>c+127397)):'🌐';
+  bool matches(String raw){final q=raw.trim().toLowerCase();return name.toLowerCase().contains(q)||iso.toLowerCase().contains(q)||dial.contains(q);}
+  static const defaults=[MayaTelegramCountry('IN','India','+91'),MayaTelegramCountry('US','United States','+1'),MayaTelegramCountry('GB','United Kingdom','+44'),MayaTelegramCountry('AE','United Arab Emirates','+971'),MayaTelegramCountry('PK','Pakistan','+92'),MayaTelegramCountry('BD','Bangladesh','+880'),MayaTelegramCountry('NP','Nepal','+977'),MayaTelegramCountry('LK','Sri Lanka','+94')];
+  static List<MayaTelegramCountry> parse(Map result){
+    final entries=result['countries'];
+    if(entries is! List)return [];
+    final out=<MayaTelegramCountry>[];
+    for(final c in entries){
+      if(c is! Map||c['is_hidden']==true)continue;
+      final iso=c['country_code']?.toString().toUpperCase()??'';
+      final name=c['name']?.toString()??'';
+      final codes=c['calling_codes'];
+      if(!RegExp(r'^[A-Z]{2}$').hasMatch(iso)||name.isEmpty||codes is! List)continue;
+      for(final raw in codes){
+        final code=raw.toString();
+        if(RegExp(r'^\d{1,5}$').hasMatch(code))out.add(MayaTelegramCountry(iso,name,'+'+code));
+      }
+    }
+    out.sort((a,b)=>a.iso=='IN'&&b.iso!='IN'?-1:b.iso=='IN'&&a.iso!='IN'?1:a.name.compareTo(b.name));
+    return out;
+  }
+}
+class MayaTelegramUi{
+  static String? phone(String raw,String dial){
+    final clean=raw.replaceAll(RegExp(r'[\s()-]'),'');
+    final result=clean.startsWith('+')?clean:dial+clean;
+    return RegExp(r'^\+[1-9]\d{6,14}$').hasMatch(result)?result:null;
+  }
+  static String otpHint(Map state){
+    if(state['@type']=='authorizationStateWaitEmailCode'){
+      final info=state['code_info'];
+      final pattern=info is Map?info['email_address_pattern']?.toString()??'':'';
+      return 'Open your email app (Gmail if applicable). '+pattern+' Check Inbox or Spam, and enter the code sent by Telegram here.';
+    }
+    final info=state['code_info'];
+    final type=info is Map?info['type']:null;
+    final name=type is Map?type['@type']?.toString()??'':'';
+    if(name=='authenticationCodeTypeTelegramMessage')return 'Open the Telegram app on a device where you are already logged in. Find the official Telegram login message and enter its code here.';
+    if(name.contains('Email')){
+      final pattern=type is Map?type['email_address_pattern']?.toString()??'':'';
+      return 'Check your email (Gmail if applicable). '+pattern+' Check Inbox or Spam for the Telegram code and enter it here.';
+    }
+    if(name.contains('Sms')||name.contains('SMS'))return 'Open your phone Messages (SMS) app. Enter the verification code sent by Telegram.';
+    if(name.contains('Call'))return 'Telegram is using phone call verification. Follow the instructions from Telegram and enter the requested code.';
+    if(name.contains('Fragment'))return 'Telegram is using Fragment verification. Follow the instructions shown by Telegram.';
+    return 'Check Telegram on your other signed-in device, SMS or email as indicated by Telegram. Enter the received login code here.';
+  }
+  static List<Uri> links(Map message){
+    final out=<Uri>[];
+    void add(Object? value){
+      if(value is! String)return;
+      final raw=value.trim().replaceFirst(RegExp(r'[.,!;:)\]}]+$'),'');
+      final url=Uri.tryParse(raw.startsWith('www.')||raw.startsWith('t.me/')?'https://'+raw:raw);
+      if(url!=null&&const ['http','https'].contains(url.scheme)&&url.host.isNotEmpty&&url.userInfo.isEmpty&&!out.contains(url))out.add(url);
+    }
+    final content=message['content'];
+    if(content is Map){
+      final formatted=content['text']??content['caption'];
+      if(formatted is Map){
+        final text=formatted['text']?.toString()??'';
+        final entities=formatted['entities'];
+        if(entities is List){
+          for(final entity in entities){
+            if(entity is! Map||entity['type'] is! Map)continue;
+            final type=entity['type'] as Map;
+            if(type['@type']=='textEntityTypeTextUrl')add(type['url']);
+            if(type['@type']=='textEntityTypeUrl'){
+              final start=entity['offset'],len=entity['length'];
+              if(start is int&&len is int&&start>=0&&len>0&&start+len<=text.length)add(text.substring(start,start+len));
+            }
+          }
+        }
+        for(final match in RegExp(r'(?:https?://|www\.|t\.me/)[^\s<>"]+',caseSensitive:false).allMatches(text)){add(match.group(0));}
+      }
+    }
+    final markup=message['reply_markup'];
+    if(markup is Map&&markup['rows'] is List){
+      for(final row in markup['rows']){
+        if(row is! List)continue;
+        for(final button in row){
+          if(button is Map&&button['type'] is Map&&button['type']['@type']=='inlineKeyboardButtonTypeUrl')add(button['type']['url']);
+        }
+      }
+    }
+    return out.take(30).toList();
+  }
+}

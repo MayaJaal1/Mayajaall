@@ -5626,6 +5626,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             MayaTelegramNativeScreen(
               key: ValueKey('telegram-native-' + FirebaseAuth.instance.currentUser!.uid),
               uid: FirebaseAuth.instance.currentUser!.uid,
+              onExit: () { if(mounted){setState(()=>_currentIndex=0);mayaResumeObserver.selectTab(0,ModalRoute.of(context));} },
             )
           else
             const SizedBox.shrink(),
@@ -8625,6 +8626,12 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
   );
 }
 
+bool mayaTelegramCanOpenLink(Uri target) {
+  if(target.scheme!='https'||target.userInfo.isNotEmpty||target.port!=443)return false;
+  return _mayaCatalogShareId(target)!=null||_mayaChannelId(target)!=null||
+    ((target.host=='mayajaal.online'||target.host=='www.mayajaal.online')&&target.path.startsWith('/v/'))||
+    MayaCatalogSource.isWatchUri(target)||TeraBoxResolver.isTeraBoxLink(target.toString());
+}
 Widget mayaTelegramLinkScreen(String target) => _mayaLinkScreen(target);
 
 Widget _mayaLinkScreen(String target) {
