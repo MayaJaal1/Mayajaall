@@ -726,8 +726,8 @@ bool _mayaCatalogReferralLink(Uri? uri, {bool hostedOnly = false}) {
       uri.queryParametersAll['ref']?.length == 1 &&
       RegExp(r'^\d{9,12}\.[a-f0-9]{6,64}$', caseSensitive: false).hasMatch(uri.queryParameters['t'] ?? '') &&
       RegExp(r'^[a-f0-9]{36}$').hasMatch(uri.queryParameters['ref'] ?? '');
-  return hosted || (!hostedOnly && !uri.hasQuery &&
-      RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(uri.path));
+  return hosted || (!hostedOnly && (_isMayaCatalogAlias(uri) ||
+      (!uri.hasQuery && RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(uri.path))));
 }
 
 Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
@@ -746,7 +746,7 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
   final action = await showModalBottomSheet<String>(
     context: context,
     builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
-      const ListTile(title: Text('Share title'), subtitle: Text('Eligible hosted titles can earn from verified playback only. Other titles do not earn.')),
+      const ListTile(title: Text('Share title'), subtitle: Text('Eligible links earn from verified playback.')),
       ListTile(leading: const Icon(Icons.copy), title: const Text('Copy MayaJaal referral link'),
         onTap: () => Navigator.pop(sheet, 'copy')),
       ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal referral link'),
@@ -762,7 +762,8 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
     final token = await user.getIdToken();
     if (token == null || token.isEmpty) throw Exception('Login required');
     final response = await http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
-      headers: {'Authorization':'Bearer $token','Content-Type':'application/json'},
+      headers: {'Authorization':'Bearer $token','Content-Type':'application/json',
+        'X-Maya-Catalog-Rewards':'1'},
       body: jsonEncode({'source':source.toString()})).timeout(const Duration(seconds: 15));
     final data = jsonDecode(response.body);
     if (response.statusCode != 200 || data is! Map || data['success'] != true) {
@@ -772,14 +773,14 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
     final link = Uri.tryParse(data['url'].toString());
     final eligible = data['earningsEnabled'] == true;
     if (link == null || link.host != 'www.mayajaal.online' ||
-        !_mayaCatalogReferralLink(link, hostedOnly: eligible) ||
-        (!eligible && _mayaCatalogReferralLink(link, hostedOnly: true))) {
+        !_mayaCatalogReferralLink(link) ||
+        (eligible != (_isMayaCatalogAlias(link) || _mayaCatalogReferralLink(link, hostedOnly: true)))) {
       throw Exception('Invalid referral link');
     }
     if (!context.mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
     if (action == 'copy') {
       await Clipboard.setData(ClipboardData(text:link.toString()));
-      if (context.mounted) messenger.showSnackBar(SnackBar(content:Text(eligible ? 'Eligible referral copied. Verified views may earn; payouts require approval.' : 'Referral copied. This title does not earn.')));
+      if (context.mounted) messenger.showSnackBar(SnackBar(content:Text(eligible ? 'Eligible referral copied. Verified views may earn; payouts require approval.' : 'Referral copied.')));
     } else {
       await Share.share('$title\n$link');
     }
