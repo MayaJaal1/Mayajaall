@@ -531,6 +531,8 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
       'chat_id': chat,
       'message_id': message,
       'media_timestamp': 0,
+      'checklist_task_id': 0,
+      'poll_option_id': '',
       'for_album': false,
       'in_message_thread': false,
     });
@@ -570,22 +572,26 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
       source = telegramLink;
     }
     final user = FirebaseAuth.instance.currentUser;
-    final token = await user?.getIdToken();
-    if (!_valid || _chatId != chat) throw StateError('Chat changed');
-    if (token == null || token.isEmpty) {
-      throw const FormatException('Sign in to MayaJaal to create a share link.');
+    Future<http.Response> requestLink({bool refresh = false}) async {
+      final token = await user?.getIdToken(refresh);
+      if (!_valid || _chatId != chat || FirebaseAuth.instance.currentUser?.uid != user?.uid) {
+        throw StateError('Chat changed');
+      }
+      if (token == null || token.isEmpty) {
+        throw const FormatException('Sign in to MayaJaal to create a share link.');
+      }
+      return http.post(
+        Uri.https('www.mayajaal.online', '/api/catalog-share'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+          'X-Maya-Catalog-Rewards': '1',
+        },
+        body: jsonEncode({'source': source.toString()}),
+      ).timeout(const Duration(seconds: 15));
     }
-    final response = await http
-        .post(
-          Uri.https('www.mayajaal.online', '/api/catalog-share'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-            'X-Maya-Catalog-Rewards': '1',
-          },
-          body: jsonEncode({'source': source.toString()}),
-        )
-        .timeout(const Duration(seconds: 15));
+    var response = await requestLink();
+    if (response.statusCode == 401) response = await requestLink(refresh: true);
     switch (response.statusCode) {
       case 401:
         throw const FormatException('Sign in to MayaJaal again to create a share link.');
@@ -679,6 +685,20 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
   ) async {
     final ids = <int>{};
     final chats = <Map<String, dynamic>>[];
+    try {
+      final me = await _td.request('getMe', const {}, const Duration(seconds: 4));
+      if (!_valid || _chatId != id) return;
+      final userId = me['id'];
+      if (userId is int) {
+        final saved = await _td.request('createPrivateChat', {'user_id': userId, 'force': false},
+          const Duration(seconds: 4));
+        final savedId = saved['id'];
+        if (savedId is int) {
+          ids.add(savedId);
+          chats.add({...saved, 'title': 'Saved Messages', 'maya_saved_messages': true});
+        }
+      }
+    } catch (_) {}
     for (final name in ['chatListMain', 'chatListArchive']) {
       try {
         final result = await _td.request('getChats', {
@@ -689,6 +709,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
         if (rows is List) ids.addAll(rows.whereType<int>());
       } catch (_) {}
     }
+    ids.removeAll(chats.map((chat) => chat['id']).whereType<int>());
     final local = {for (final chat in _chats) chat['id']: chat};
     for (var offset = 0; offset < ids.length; offset += 16) {
       if (!_valid || _chatId != id) return;
@@ -747,7 +768,9 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                                       .contains(query))
                                     CheckboxListTile(
                                       value: selected.contains(chat['id']),
-                                      secondary: _chatAvatar(chat),
+                                      secondary: chat['maya_saved_messages'] == true
+                                          ? const CircleAvatar(child: Icon(Icons.bookmark_outline_rounded))
+                                          : _chatAvatar(chat),
                                       title: Text(
                                         chat['title']?.toString() ?? 'Chat',
                                         maxLines: 1,
