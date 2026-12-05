@@ -287,6 +287,12 @@ class MayaCinemaSession with WidgetsBindingObserver {
 }
 
 class MayaCinemaTransfer {
+  static Future<void> cancel(String job) async {
+    try {
+      await MayaCinemaSession.bridge.invokeMethod<void>('cancelDownload', {'job': job});
+    } catch (_) {}
+  }
+
   static Future<Map<String,dynamic>> download(String context,Uri url,String destination,String job,ValueChanged<double> progress) async {
     final events = MethodChannel('mayajaal/cinema_transfer/$job');
     events.setMethodCallHandler((call) async { if(call.method=='progress' && call.arguments is num) progress((call.arguments as num).toDouble()); });

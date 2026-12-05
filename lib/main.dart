@@ -7920,12 +7920,13 @@ class StreamPreviewScreen extends StatefulWidget {
   // Local Telegram streams are scoped to the current native session and never
   // enter the link resolver, persistent history, or sharing workflow.
   final NativeVideoPlayerScreen? localTelegramPlayer;
+  final Widget? telegramPoster;
   final String localTelegramPoster, localTelegramDetails, localTelegramQuality, localTelegramDuration;
   const StreamPreviewScreen({super.key, required this.targetUrl,
     this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio})
-    :localTelegramPlayer=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
+    :localTelegramPlayer=null,telegramPoster=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen player,
-    this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
+    this.telegramPoster,this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
     :localTelegramPlayer=player,targetUrl='',initialTitle='',initialThumbnail='',preferredAudio=null;
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
@@ -8503,9 +8504,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             child:Stack(fit:StackFit.expand,children:[
               const ColoredBox(color:Colors.black),
               if(widget.localTelegramPlayer!=null)
-                (widget.localTelegramPoster.isNotEmpty
+                (widget.telegramPoster ?? (widget.localTelegramPoster.isNotEmpty
                   ?Image.file(File(widget.localTelegramPoster),fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38)))
-                  :const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38)))
+                  :const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38))))
               else _isCinema?_MayaPoster(thumb:_thumbnailUrl,title:_videoTitle,isSmall:false,sourceUrl:widget.targetUrl,fit:BoxFit.contain):
                 buildMediaThumbnail(_thumbnailUrl.isNotEmpty?_thumbnailUrl:null,_videoTitle,_streamUrl,
                   sourceUrl:widget.targetUrl,loopPreview:true,onFrameCaptured:(b64){
@@ -16748,8 +16749,26 @@ class MayaDownload extends ChangeNotifier {
   final String title;
   double? progress;
   bool failed = false;
+  bool cancelled = false;
+  bool _finishing = false;
+  VoidCallback? onCancel;
+
+  bool get canCancel => !failed && !cancelled && !_finishing && onCancel != null;
+
+  void cancel() {
+    if (!canCancel) return;
+    cancelled = true;
+    onCancel?.call();
+    notifyListeners();
+  }
+
+  void finishTransfer() {
+    _finishing = true;
+    notifyListeners();
+  }
 
   void update(double? value, {bool failed = false}) {
+    if (cancelled) return;
     progress = value;
     this.failed = failed;
     notifyListeners();
@@ -16877,9 +16896,13 @@ class MayaDownloads {
         : String.fromCharCodes(cleaned.runes.take(52));
     final poster = _cachePoster(thumbnail);
     final job = MayaDownload(uid, id, name, thumbnail);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    final mediaContext = headers[MayaCinemaSession.mediaHeader] ?? '';
+    job.onCancel = () {
+      client.close(force: true);
+      if (mediaContext.isNotEmpty) unawaited(MayaCinemaTransfer.cancel(id));
+    };
     jobs.value = [...jobs.value, job];
-    final client =
-        HttpClient()..connectionTimeout = const Duration(seconds: 20);
     File? partial;
     IOSink? sink;
 
@@ -16890,7 +16913,7 @@ class MayaDownloads {
       String? extension;
       var received = 0;
       var expected = -1;
-      final mediaContext = headers[MayaCinemaSession.mediaHeader] ?? '';
+      if (job.cancelled) throw StateError('Download cancelled');
       if (mediaContext.isNotEmpty) {
         final file = await MayaCinemaTransfer.download(mediaContext, source, partial.path, id, job.update);
         mime = '${file['mime'] ?? ''}';
@@ -16924,6 +16947,8 @@ class MayaDownloads {
         throw const FormatException('Incomplete download.');
       }
       final filename = name.toLowerCase().endsWith(extension) ? name : '$name$extension';
+      if (job.cancelled) throw StateError('Download cancelled');
+      job.finishTransfer();
       final completed = await partial.rename('${folder.path}/${id}_$filename');
       // Publish only a fully received file. A failed public export must not
       // destroy the completed private download or its offline playback.
@@ -16963,7 +16988,8 @@ class MayaDownloads {
         'completedAt': DateTime.now().millisecondsSinceEpoch,
       }).catchError((Object _) {});
     } catch (_) {
-      job.update(null, failed: true);
+      if (job.cancelled) dismiss(job);
+      else job.update(null, failed: true);
       try {
         await sink?.close();
         if (partial != null && await partial.exists()) await partial.delete();
@@ -17137,7 +17163,9 @@ class _MayaDownloadsScreenState extends State<MayaDownloadsScreen> {
                                         ),
                                       ),
                                       subtitle:
-                                          job.failed
+                                          job.cancelled
+                                              ? const Text('Cancelling…')
+                                              : job.failed
                                               ? const Text(
                                                 'Download failed. Try again from the player.',
                                               )
@@ -17173,7 +17201,13 @@ class _MayaDownloadsScreenState extends State<MayaDownloadsScreen> {
                                                       job,
                                                     ),
                                               )
-                                              : null,
+                                              : job.canCancel
+                                                  ? IconButton(
+                                                      tooltip: 'Cancel download',
+                                                      icon: const Icon(Icons.cancel_outlined),
+                                                      onPressed: job.cancel,
+                                                    )
+                                                  : null,
                                     ),
                               ),
                             )

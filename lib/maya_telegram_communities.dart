@@ -32,6 +32,7 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
     try{
       final chat=await _td.request('createNewSupergroupChat',{'title':name,'is_channel':channel,'description':description,'is_forum':false,'for_import':false});
       if(!_valid||chat['id'] is! int)return;
+      if (channel) _ownedChannels[chat['id'] as int] = true;
       setState(()=>_chats=[chat,..._chats.where((c)=>c['id']!=chat['id'])]);
       await _loadMessages(chat);
     }catch(_){_communityNotice('Telegram could not create the community. Check account limits.');}

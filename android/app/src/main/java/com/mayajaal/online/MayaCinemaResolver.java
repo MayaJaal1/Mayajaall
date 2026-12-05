@@ -48,6 +48,7 @@ public final class MayaCinemaResolver {
     private final BinaryMessenger messenger;
     private final ArrayList<Slot> slots = new ArrayList<>();
     private final MethodChannel service;
+    private final Map<String,MayaCinemaTransport.Download> downloads=new java.util.concurrent.ConcurrentHashMap<>();
     private final ExecutorService io=Executors.newFixedThreadPool(3);
     private int nextSession=1000000;
     private boolean closed;
@@ -74,7 +75,14 @@ public final class MayaCinemaResolver {
                 result.success(null);
             } else if(call.method.equals("forget")) {
                 MayaCinemaTransport.forget(string(args.get("context")));result.success(null);
+            } else if(call.method.equals("cancelDownload")) {
+                MayaCinemaTransport.Download transfer=downloads.get(string(args.get("job")));
+                if(transfer!=null)transfer.cancel();
+                result.success(null);
             } else if(call.method.equals("probe") || call.method.equals("download") || call.method.equals("text")) {
+                String job=string(args.get("job"));
+                MayaCinemaTransport.Download transfer=call.method.equals("download")?new MayaCinemaTransport.Download():null;
+                if(transfer!=null)downloads.put(job,transfer);
                 io.execute(()->{
                     try {
                         Object reply;
@@ -82,12 +90,14 @@ public final class MayaCinemaResolver {
                         else if(call.method.equals("text")) reply=MayaCinemaTransport.text(string(args.get("context")),string(args.get("url")));
                         else {
                             MethodChannel progress=new MethodChannel(messenger,"mayajaal/cinema_transfer/"+string(args.get("job")));
-                            reply=MayaCinemaTransport.download(activity,string(args.get("context")),string(args.get("url")),string(args.get("destination")),
+                            reply=MayaCinemaTransport.download(activity,string(args.get("context")),string(args.get("url")),string(args.get("destination")),transfer,
                                 value->activity.runOnUiThread(()->progress.invokeMethod("progress",value)));
                         }
                         activity.runOnUiThread(()->result.success(reply));
                     } catch(Exception error) {
                         activity.runOnUiThread(()->result.error("MEDIA_SOURCE",error.getMessage(),null));
+                    } finally {
+                        if(transfer!=null)downloads.remove(job,transfer);
                     }
                 });
             } else result.notImplemented();

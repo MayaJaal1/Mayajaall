@@ -168,14 +168,31 @@ public final class MayaCinemaTransport {
             throw new java.io.IOException("The source did not return a playlist or subtitles.");
         }
     }
-    static Map<String,Object> download(Activity activity,String id,String address,String destination,
+    static final class Download {
+        private boolean cancelled;
+        private okhttp3.Call call;
+
+        synchronized void attach(okhttp3.Call call) {
+            this.call = call;
+            if (cancelled) call.cancel();
+        }
+
+        synchronized void cancel() {
+            cancelled = true;
+            if (call != null) call.cancel();
+        }
+    }
+
+    static Map<String,Object> download(Activity activity,String id,String address,String destination,Download transfer,
             java.util.function.DoubleConsumer progress) throws Exception {
         if(!publicHttps(Uri.parse(address)))throw new java.io.IOException("Unsupported file address");
         File target=new File(destination).getCanonicalFile();
         String root=new File(activity.getApplicationInfo().dataDir).getCanonicalPath()+File.separator;
         if(!target.getPath().startsWith(root) || !target.getName().endsWith(".part"))throw new java.io.IOException("Invalid download destination");
         Context c=context(id);
-        try(Response response=c.client.newCall(new Request.Builder().url(address).build()).execute()) {
+        okhttp3.Call call=c.client.newCall(new Request.Builder().url(address).build());
+        transfer.attach(call);
+        try(Response response=call.execute()) {
             if(response.code()!=200 || response.body()==null)throw new java.io.IOException("File source HTTP "+response.code());
             long total=response.body().contentLength(),received=0;
             byte[] prefix=new byte[4096],buffer=new byte[65536];int prefixSize=0;
