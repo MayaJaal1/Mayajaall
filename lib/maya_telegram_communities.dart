@@ -50,9 +50,18 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
       if(!_valid||_chatId!=id)return;
       final raw=group['status'],status=raw is Map?raw:null;
       final owner=status?['@type']=='chatMemberStatusCreator';
+      final admin = owner || status?['@type'] == 'chatMemberStatusAdministrator';
+      final changeInfo = _communityRight(status, 'can_change_info');
+      final timer = (chat['message_auto_delete_time'] as num?)?.toInt() ?? 0;
+      final protected = chat['has_protected_content'] == true;
+      final signed = group['sign_messages'] == true;
       final action=await showModalBottomSheet<String>(context:context,isScrollControlled:true,builder:(ctx)=>SafeArea(child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
         ListTile(title:Text(chat['title']?.toString()??'Community'),subtitle:Text(owner?'Owner':status?['@type']=='chatMemberStatusAdministrator'?'Administrator':'Member')),
-        ListTile(leading:const Icon(Icons.people_outline),title:const Text('Members and administrators'),onTap:()=>Navigator.pop(ctx,'members')),
+        ListTile(leading: const Icon(Icons.people_outline), title: const Text('Members'), onTap: () => Navigator.pop(ctx, 'members')),
+        if (admin && supergroup) ...[
+          ListTile(leading: const Icon(Icons.admin_panel_settings_outlined), title: const Text('Administrators'), onTap: () => Navigator.pop(ctx, 'admins')),
+          ListTile(leading: const Icon(Icons.block_outlined), title: const Text('Blocked members'), onTap: () => Navigator.pop(ctx, 'blocked')),
+        ],
         if(_communityRight(status,'can_change_info'))...[
           ListTile(leading:const Icon(Icons.edit),title:const Text('Change name'),onTap:()=>Navigator.pop(ctx,'title')),
           ListTile(leading:const Icon(Icons.description_outlined),title:const Text('Change description'),onTap:()=>Navigator.pop(ctx,'description')),
@@ -60,17 +69,44 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
         ],
         if(owner&&supergroup)ListTile(leading:const Icon(Icons.public),title:const Text('Public username / private'),onTap:()=>Navigator.pop(ctx,'username')),
         if(_communityRight(status,'can_invite_users'))...[
-          ListTile(leading:const Icon(Icons.link),title:const Text('Create invite link'),onTap:()=>Navigator.pop(ctx,'invite')),
+          ListTile(leading:const Icon(Icons.link),title:const Text('Invite links'),onTap:()=>Navigator.pop(ctx,'invite')),
           ListTile(leading:const Icon(Icons.person_add),title:const Text('Add member by username'),onTap:()=>Navigator.pop(ctx,'add')),
+        ],
+        if (changeInfo) ...[
+          ListTile(leading: const Icon(Icons.timer_outlined), title: const Text('Auto-delete posts'),
+            subtitle: Text(_autoDeleteLabel(timer)), onTap: () => Navigator.pop(ctx, 'timer')),
+          ListTile(leading: const Icon(Icons.emoji_emotions_outlined), title: const Text('Allowed reactions'),
+            onTap: () => Navigator.pop(ctx, 'reactions')),
+        ],
+        if (owner) ListTile(leading: const Icon(Icons.lock_outline), title: const Text('Restrict saving content'),
+          subtitle: Text(protected ? 'On' : 'Off'), onTap: () => Navigator.pop(ctx, 'protection')),
+        if (changeInfo && _isChannelChat) ...[
+          ListTile(leading: const Icon(Icons.edit_note), title: const Text('Sign posts'),
+            subtitle: Text(signed ? 'On' : 'Off'), onTap: () => Navigator.pop(ctx, 'signature')),
+          ListTile(leading: const Icon(Icons.forum_outlined), title: const Text('Linked discussion group'),
+            onTap: () => Navigator.pop(ctx, 'discussion')),
+        ],
+        if (admin && supergroup) ...[
+          ListTile(leading: const Icon(Icons.bar_chart), title: const Text('Channel statistics'),
+            onTap: () => Navigator.pop(ctx, 'stats')),
+          ListTile(leading: const Icon(Icons.history), title: const Text('Recent actions'),
+            onTap: () => Navigator.pop(ctx, 'events')),
         ],
         ListTile(leading:const Icon(Icons.notifications_outlined),title:const Text('Mute / unmute notifications'),onTap:()=>Navigator.pop(ctx,'mute')),
         if(!owner)ListTile(leading:const Icon(Icons.logout),title:const Text('Leave community'),onTap:()=>Navigator.pop(ctx,'leave')),
       ]))));
       if(!_valid||_chatId!=id||action==null)return;
       setState(()=>_manageBusy=true);
-      if(action=='members'){await _communityMembers(chat,status);return;}
+      if (const {'members', 'admins', 'blocked'}.contains(action)) { await _communityMembers(chat, status, filter: action); return; }
       if(action=='title'||action=='description'){
-        final value=await _communityText(action=='title'?'Change name':'Change description',action=='title'?'Name':'Description',initial:action=='title'?chat['title']?.toString()??'':'',max:action=='title'?128:255);
+        var description = '';
+        if (action == 'description') {
+          final full = await _td.request(supergroup ? 'getSupergroupFullInfo' : 'getBasicGroupFullInfo',
+            supergroup ? {'supergroup_id': type['supergroup_id']} : {'basic_group_id': type['basic_group_id']});
+          if (!_valid || _chatId != id) return;
+          description = full['description']?.toString() ?? '';
+        }
+        final value=await _communityText(action=='title'?'Change name':'Change description',action=='title'?'Name':'Description',initial:action=='title'?chat['title']?.toString()??'':description,max:action=='title'?128:255);
         if(!_valid||_chatId!=id||value==null||(action=='title'&&value.isEmpty))return;
         await _td.request(action=='title'?'setChatTitle':'setChatDescription',{'chat_id':id,(action=='title'?'title':'description'):value});
         if(_valid&&action=='title')setState(()=>_chatTitle=value);
@@ -87,11 +123,68 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
         if(!await _communityConfirm('Change visibility',name.isEmpty?'Remove public username?':'Make this community available at t.me/$name?'))return;
         if(!_valid||_chatId!=id)return;
         await _td.request('setSupergroupUsername',{'supergroup_id':type['supergroup_id'],'username':name});
-      }else if(action=='invite'){
-        final result=await _td.request('createChatInviteLink',{'chat_id':id,'name':'MayaJaal','expiration_date':0,'member_limit':0,'creates_join_request':false});
-        final link=result['invite_link'];
-        if(!_valid||_chatId!=id||link is! String)return;
-        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Invite link'),content:SelectableText(link),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close')),TextButton(onPressed:()async{await Clipboard.setData(ClipboardData(text:link));if(ctx.mounted)Navigator.pop(ctx);},child:const Text('Copy'))]));
+      } else if (action == 'invite') {
+        await _inviteLinks(id);
+        return;
+      } else if (action == 'stats') {
+        await _telegramStats(id);
+        return;
+      } else if (action == 'events') {
+        await _recentActions(id);
+        return;
+      } else if (action == 'timer') {
+        final value = await showDialog<int>(context: context, builder: (dialog) => SimpleDialog(
+          title: const Text('Auto-delete new posts'), children: [
+            for (final seconds in [0, 86400, 604800, 2592000])
+              SimpleDialogOption(onPressed: () => Navigator.pop(dialog, seconds),
+                child: Text('${_autoDeleteLabel(seconds)}${seconds == timer ? '  ✓' : ''}')),
+          ]));
+        if (value == null || value == timer || !_valid || _chatId != id) return;
+        if (!await _communityConfirm('Change auto-delete', value == 0 ? 'Turn off auto-delete for new posts?' :
+          'Automatically delete new posts after ${_autoDeleteLabel(value)}?') || !_valid || _chatId != id) return;
+        await _td.request('setChatMessageAutoDeleteTime', {'chat_id': id, 'message_auto_delete_time': value});
+      } else if (action == 'protection') {
+        await _td.request('toggleChatHasProtectedContent', {'chat_id': id, 'has_protected_content': !protected});
+        if (_valid && _chatId == id) setState(() {
+          _activeChat = {..._activeChat, 'has_protected_content': !protected};
+          if (!protected) _chatAdsEligible = false;
+        });
+      } else if (action == 'signature') {
+        await _td.request('toggleSupergroupSignMessages', {'supergroup_id': type['supergroup_id'],
+          'sign_messages': !signed, 'show_message_sender': false});
+      } else if (action == 'reactions') {
+        final value = await showDialog<String>(context: context, builder: (dialog) => SimpleDialog(
+          title: const Text('Allowed reactions'), children: [
+            for (final mode in ['All', 'Common emoji', 'Off'])
+              SimpleDialogOption(onPressed: () => Navigator.pop(dialog, mode), child: Text(mode)),
+          ]));
+        if (value == null || !_valid || _chatId != id) return;
+        await _td.request('setChatAvailableReactions', {'chat_id': id, 'available_reactions': {
+          '@type': value == 'All' ? 'chatAvailableReactionsAll' : 'chatAvailableReactionsSome',
+          'max_reaction_count': 11,
+          if (value != 'All') 'reactions': [
+            if (value == 'Common emoji') for (final emoji in ['👍', '❤️', '🔥', '👏', '😂', '👎'])
+              {'@type': 'reactionTypeEmoji', 'emoji': emoji},
+          ],
+        }});
+      } else if (action == 'discussion') {
+        final options = await _td.request('getSuitableDiscussionChats', {});
+        final groups = <Map>[];
+        final ids = options['chat_ids'];
+        if (ids is List) {
+          for (final target in ids.whereType<int>().take(50)) {
+            try { groups.add(await _td.request('getChat', {'chat_id': target})); } catch (_) {}
+          }
+        }
+        if (!_valid || _chatId != id) return;
+        final groupId = await showDialog<int>(context: context, builder: (dialog) => SimpleDialog(
+          title: const Text('Link a discussion group'), children: [
+            for (final row in groups)
+              SimpleDialogOption(onPressed: () => Navigator.pop(dialog, row['id']), child: Text('${row['title']}')),
+            SimpleDialogOption(onPressed: () => Navigator.pop(dialog, 0), child: const Text('Unlink group')),
+          ]));
+        if (groupId == null || !_valid || _chatId != id) return;
+        await _td.request('setChatDiscussionGroup', {'chat_id': id, 'discussion_chat_id': groupId});
       }else if(action=='add'){
         final name=await _communityText('Add member','Telegram username',max:32);
         if(!_valid||_chatId!=id||name==null||name.isEmpty)return;
@@ -116,12 +209,98 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
     }catch(_){_communityNotice('Telegram rejected this action. Check permissions, limits or connection.');}
     finally{if(_valid)setState(()=>_manageBusy=false);}
   }
-  Future<void> _communityMembers(Map chat,Map? status)async{
+  Future<void> _inviteLinks(int id) async {
+    final me = await _td.request('getMe', {});
+    final counts = await _td.request('getChatInviteLinkCounts', {'chat_id': id}).catchError((Object _) => <String, dynamic>{});
+    final creators = {if (me['id'] is int) me['id'] as int};
+    final creatorCounts = counts['invite_link_counts'];
+    if (creatorCounts is List) {
+      creators.addAll(creatorCounts.whereType<Map>().map((row) => row['user_id']).whereType<int>());
+    }
+    final links = <Map>[];
+    for (final creator in creators.take(25)) {
+      try {
+        final response = await _td.request('getChatInviteLinks', {'chat_id': id, 'creator_user_id': creator,
+          'is_revoked': false, 'offset_date': 0, 'offset_invite_link': '', 'limit': 100});
+        final list = response['invite_links'];
+        if (list is List) links.addAll(list.whereType<Map>());
+      } catch (_) {}
+    }
+    if (!_valid || _chatId != id) return;
+    final selected = await showModalBottomSheet<Map>(context: context, showDragHandle: true,
+      isScrollControlled: true, builder: (sheet) => SafeArea(child: SizedBox(
+        height: MediaQuery.sizeOf(sheet).height * .66, child: ListView(children: [
+          ListTile(title: Text('Invite links', style: Theme.of(sheet).textTheme.titleLarge)),
+          ListTile(leading: const Icon(Icons.add_link), title: const Text('Create invite link'),
+            onTap: () => Navigator.pop(sheet, <String, dynamic>{})),
+          for (final row in links)
+            ListTile(leading: const Icon(Icons.link), title: Text(row['is_primary'] == true ? 'Primary invite link' :
+              (row['name']?.toString().isNotEmpty == true ? row['name'].toString() : 'Invite link')),
+              subtitle: Text('${row['member_count'] ?? 0} joined'),
+              onTap: () => Navigator.pop(sheet, row)),
+        ]),
+      )));
+    if (selected == null || !_valid || _chatId != id) return;
+    Map row = selected;
+    if (selected.isEmpty) {
+      final name = await _communityText('New invite link', 'Optional name', max: 32);
+      if (name == null || !_valid || _chatId != id) return;
+      final days = await showDialog<int>(context: context, builder: (dlg) => SimpleDialog(
+        title: const Text('Invite link expiry'), children: [
+          for (final d in [0, 1, 7, 30])
+            SimpleDialogOption(onPressed: () => Navigator.pop(dlg, d), child: Text(d == 0 ? 'No expiry' : '$d days')),
+        ]));
+      if (days == null || !_valid || _chatId != id) return;
+      final cap = await _communityText('Invite link limit', 'Maximum joins, or leave blank', max: 5);
+      if (cap == null || !_valid || _chatId != id) return;
+      final limit = cap.isEmpty ? 0 : int.tryParse(cap);
+      if (limit == null || limit < 0 || limit > 99999) { _communityNotice('Enter a valid member limit.'); return; }
+      row = await _td.request('createChatInviteLink', {'chat_id': id, 'name': name,
+        'expiration_date': days == 0 ? 0 : DateTime.now().add(Duration(days: days)).millisecondsSinceEpoch ~/ 1000,
+        'member_limit': limit, 'creates_join_request': false});
+    }
+    final link = row['invite_link'];
+    if (!_valid || _chatId != id || link is! String) return;
+    final action = await showDialog<String>(context: context, builder: (dialog) => AlertDialog(
+      title: const Text('Invite link'), content: SelectableText(link), actions: [
+        if (row['creator_user_id'] == me['id']) TextButton(onPressed: () => Navigator.pop(dialog, 'revoke'), child: const Text('Revoke')),
+        TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Close')),
+        FilledButton(onPressed: () => Navigator.pop(dialog, 'copy'), child: const Text('Copy')),
+      ]));
+    if (!_valid || _chatId != id) return;
+    if (action == 'copy') await Clipboard.setData(ClipboardData(text: link));
+    if (action == 'revoke' && await _communityConfirm('Revoke invite link', 'This link will stop accepting new members.')
+        && _valid && _chatId == id) {
+      await _td.request('revokeChatInviteLink', {'chat_id': id, 'invite_link': link});
+      _communityNotice('Invite link revoked.');
+    }
+  }
+
+  Future<void> _recentActions(int id) async {
+    final result = await _td.request('getChatEventLog', {'chat_id': id, 'query': '', 'from_event_id': 0,
+      'limit': 50, 'user_ids': []});
+    if (!_valid || _chatId != id) return;
+    final events = result['events'];
+    await showModalBottomSheet<void>(context: context, showDragHandle: true,
+      builder: (sheet) => SafeArea(child: ListView(children: [
+        ListTile(title: Text('Recent actions', style: Theme.of(sheet).textTheme.titleLarge)),
+        if (events is List) for (final event in events.whereType<Map>())
+          if (event['action'] is Map && event['date'] is int)
+            ListTile(leading: const Icon(Icons.history),
+              title: Text((event['action']['@type']?.toString() ?? 'Action').replaceFirst('chatEvent', '')
+                .replaceAllMapped(RegExp(r'(?<=[a-z])(?=[A-Z])'), (_) => ' ')),
+              subtitle: Text(MaterialLocalizations.of(sheet).formatFullDate(
+                DateTime.fromMillisecondsSinceEpoch((event['date'] as int) * 1000)))),
+        if (events is! List || events.isEmpty) const ListTile(title: Text('No recent actions')),
+      ])));
+  }
+
+  Future<void> _communityMembers(Map chat,Map? status,{required String filter})async{
     final id=chat['id'],type=chat['type'];
     if(!_valid||id!=_chatId||type is! Map)return;
     try{
       final result=type['@type']=='chatTypeSupergroup'
-        ?await _td.request('getSupergroupMembers',{'supergroup_id':type['supergroup_id'],'filter':{'@type':'supergroupMembersFilterRecent'},'offset':0,'limit':100})
+        ?await _td.request('getSupergroupMembers',{'supergroup_id':type['supergroup_id'],'filter':{'@type':switch(filter){'admins'=>'supergroupMembersFilterAdministrators','blocked'=>'supergroupMembersFilterBanned',_=>'supergroupMembersFilterRecent'},if(filter=='blocked')'query':''},'offset':0,'limit':100})
         :await _td.request('getBasicGroupFullInfo',{'basic_group_id':type['basic_group_id']});
       final raw=result['members'];
       if(raw is! List){_communityNotice('No member list available.');return;}
@@ -138,7 +317,7 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
       if(!_valid||_chatId!=id)return;
       final list=people.whereType<Map<String,dynamic>>().toList();
       final chosen=await showModalBottomSheet<Map<String,dynamic>>(context:context,isScrollControlled:true,builder:(ctx)=>SafeArea(child:SizedBox(height:MediaQuery.sizeOf(ctx).height*.7,child:Column(children:[
-        ListTile(title:const Text('Members'),subtitle:Text('Showing '+list.length.toString()+' available members')),
+        ListTile(title:Text(switch(filter){'admins'=>'Administrators','blocked'=>'Blocked members',_=>'Members'}),subtitle:Text('Showing '+list.length.toString()+' available members')),
         Expanded(child:ListView.builder(itemCount:list.length,itemBuilder:(ctx,i){
           final p=list[i],st=p['status'];final role=st is Map?st['@type']?.toString()??'':'';
           final canAct=p['id']!=me['id']&&role!='chatMemberStatusCreator'&&(_communityRight(status,'can_restrict_members')||_communityRight(status,'can_promote_members'));
@@ -148,14 +327,20 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
       if(!_valid||_chatId!=id||chosen==null)return;
       final action=await showModalBottomSheet<String>(context:context,builder:(ctx)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
         ListTile(title:Text(chosen['name'].toString())),
-        if(_communityRight(status,'can_restrict_members'))ListTile(leading:const Icon(Icons.person_remove_outlined),title:const Text('Remove member'),onTap:()=>Navigator.pop(ctx,'remove')),
+        if(_communityRight(status,'can_restrict_members')) ...[
+          if(filter=='blocked') ListTile(leading:const Icon(Icons.lock_open),title:const Text('Unban member'),onTap:()=>Navigator.pop(ctx,'remove'))
+          else ...[
+            ListTile(leading:const Icon(Icons.person_remove_outlined),title:const Text('Remove member'),onTap:()=>Navigator.pop(ctx,'remove')),
+            ListTile(leading:const Icon(Icons.block),title:const Text('Ban member'),onTap:()=>Navigator.pop(ctx,'ban')),
+          ],
+        ],
         if(_communityRight(status,'can_promote_members'))ListTile(leading:const Icon(Icons.admin_panel_settings_outlined),title:const Text('Promote with limited rights'),onTap:()=>Navigator.pop(ctx,'promote')),
         if(_communityRight(status,'can_promote_members'))ListTile(leading:const Icon(Icons.person_outline),title:const Text('Remove administrator rights'),onTap:()=>Navigator.pop(ctx,'demote')),
       ])));
       if(!_valid||_chatId!=id||action==null)return;
       if(!await _communityConfirm('Confirm member change',action+' '+chosen['name'].toString()+' in '+_chatTitle+'?'))return;
       if(!_valid||_chatId!=id)return;
-      final next=action=='remove'?{'@type':'chatMemberStatusLeft'}:action=='demote'?{'@type':'chatMemberStatusMember'}:{
+      final next=action=='ban'?{'@type':'chatMemberStatusBanned','banned_until_date':0}:action=='remove'?{'@type':'chatMemberStatusLeft'}:action=='demote'?{'@type':'chatMemberStatusMember'}:{
         '@type':'chatMemberStatusAdministrator','custom_title':'','can_be_edited':true,'rights':{'@type':'chatAdministratorRights','can_manage_chat':true,'can_invite_users':true}};
       await _td.request('setChatMemberStatus',{'chat_id':id,'member_id':{'@type':'messageSenderUser','user_id':chosen['id']},'status':next});
       _communityNotice('Member settings updated.');
