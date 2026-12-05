@@ -254,6 +254,23 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   bool _sending=false,_picking=false;
   int? _botUserId;
   List<Map> _botCommands = const [];
+  Uri? _botMenuUrl;
+  String _botMenuTitle = 'Menu';
+  String _chatFilter = 'All';
+  final Set<int> _botChats = {};
+  final Set<int> _selectedPosts = {};
+  int? _editingPost;
+  bool _editingCaption = false;
+  void _clearPostEditor() {
+    _editingPost = null;
+    _editingCaption = false;
+    _compose.clear();
+  }
+  void _toggleSelectedPost(int id) {
+    setState(() {
+      if (!_selectedPosts.add(id)) _selectedPosts.remove(id);
+    });
+  }
   final Map<int, bool> _ownedChannels = {};
   bool? _loadedOwnedOnly;
   final _callbackBusy=<String>{};
@@ -704,7 +721,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final previous=_chatId;
     widget.onChatVisibilityChanged?.call(false);
     _canJoinChat=false;_chatAdsEligible=false;
-    _compose.clear();
+    _clearPostEditor();
+    _selectedPosts.clear();
     setState((){_replyTo=null;_browseBusy=true;_status='';_chatId=null;_messages=[];_isChannelChat=false;_isGroupChat=false;_canWriteChat=true;});
     try{
       if (previous != null) {
@@ -732,8 +750,16 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final batch=await Future.wait(allIds.skip(i).take(12).map((id)async{
           try {
             final chat = await _td.request('getChat', {'chat_id': id}, const Duration(seconds: 8));
-            if (!ownedOnly) return chat;
             final type = chat['type'];
+            if (!ownedOnly) {
+              if (type is Map && type['@type'] == 'chatTypePrivate' && type['user_id'] is int) {
+                try {
+                  final user = await _td.request('getUser', {'user_id': type['user_id']}, const Duration(seconds: 3));
+                  if (user['type'] is Map && user['type']['@type'] == 'userTypeBot') _botChats.add(id);
+                } catch (_) {}
+              }
+              return chat;
+            }
             if (type is! Map || type['is_channel'] != true) return null;
             final group = await _td.request('getSupergroup',
                 {'supergroup_id': type['supergroup_id']}, const Duration(seconds: 8));
@@ -775,7 +801,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(!_valid||_browseBusy||_sending||chat['id'] is! int)return;
     final id=chat['id'] as int,previous=_chatId;
     final switching=previous!=id;
-    if(switching){_activeChat=chat;_chatMemberCount=0;_compose.clear();_replyTo=null;_botUserId=null;_botCommands=const [];_canJoinChat=false;_chatAdsEligible=false;}
+    if(switching){_activeChat=chat;_chatMemberCount=0;_clearPostEditor();_selectedPosts.clear();_replyTo=null;_botUserId=null;_botCommands=const [];_botMenuUrl=null;_botMenuTitle='Menu';_canJoinChat=false;_chatAdsEligible=false;}
     if(older&&(_chatId!=id||_messages.isEmpty||!_hasOlderMessages))return;
     final cursor=older?_messages.last['id']:0;
     if(cursor is! int)return;
@@ -876,10 +902,18 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _loadBotCommands(int chat, int bot) async {
     try {
       final info = await _td.request('getUserFullInfo', {'user_id': bot});
-      final commands = info['commands'];
-      if (!_valid || _chatId != chat || _botUserId != bot || commands is! List) return;
-      setState(() => _botCommands = commands.whereType<Map>().where((command) =>
-          RegExp(r'^[a-zA-Z0-9_]{1,32}$').hasMatch(command['command']?.toString() ?? '')).toList());
+      final botInfo = info['bot_info'];
+      final commands = botInfo is Map ? botInfo['commands'] : info['commands'];
+      final button = botInfo is Map ? botInfo['menu_button'] : null;
+      final url = button is Map ? Uri.tryParse(button['url']?.toString() ?? '') : null;
+      if (!_valid || _chatId != chat || _botUserId != bot) return;
+      setState(() {
+        _botCommands = commands is List ? commands.whereType<Map>().where((command) =>
+          RegExp(r'^[a-zA-Z0-9_]{1,32}$').hasMatch(command['command']?.toString() ?? '')).toList() : [];
+        _botMenuUrl = url != null && url.scheme == 'https' && url.host.isNotEmpty && url.userInfo.isEmpty ? url : null;
+        final label = button is Map ? button['text']?.toString() ?? '' : '';
+        _botMenuTitle = label.isEmpty || label.length > 15 ? 'Menu' : label;
+      });
     } catch (_) {}
   }
 
@@ -937,9 +971,31 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
 
   Future<void> _sendText({Map<String, dynamic>? options})async{
     final text=_compose.text.trim(),id=_chatId;
-    if(text.isEmpty||_sending||!_valid)return;
+    if((text.isEmpty&&!_editingCaption)||_sending||!_valid)return;
     final formatted=await _formatted(text);
-    if(!_valid||_chatId!=id)return;
+    if (!_valid || _chatId != id) return;
+    final editing = _editingPost;
+    if (editing != null) {
+      setState(() => _sending = true);
+      try {
+        final caption = _editingCaption;
+        final old = _messages.where((row) => row['id'] == editing).firstOrNull;
+        final body = old?['content'];
+        await _td.request(caption ? 'editMessageCaption' : 'editMessageText', {
+          'chat_id': id, 'message_id': editing,
+          if (old?['reply_markup'] is Map) 'reply_markup': old!['reply_markup'],
+          if (caption) ...{'caption': formatted,
+            'show_caption_above_media': body is Map && body['show_caption_above_media'] == true}
+          else 'input_message_content': {'@type': 'inputMessageText', 'text': formatted},
+        });
+        if (_valid && _chatId == id) setState(_clearPostEditor);
+      } catch (_) {
+        _communityNotice('Telegram could not save this edit.');
+      } finally {
+        if (_valid) setState(() => _sending = false);
+      }
+      return;
+    }
     await _sendContent({'@type':'inputMessageText','text':formatted},clearText:text,options:options);
   }
   Future<void> _sendContent(Map<String,dynamic> content,{String? clearText,int? replyTo, Map<String, dynamic>? options})async{
@@ -1132,6 +1188,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:const Text('Telegram download is still running.'),action:SnackBarAction(label:'Downloads',onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen())))));
       return;
     }
+    if (_selectedPosts.isNotEmpty) { setState(_selectedPosts.clear); return; }
     if(_chatId!=null){if(!_browseBusy&&!_sending&&!_picking&&!_manageBusy)await _loadChats();return;}
     if(_search.text.isNotEmpty){_search.clear();_queueSearch('');return;}
     if(widget.onExit!=null){widget.onExit!();return;}
@@ -1153,6 +1210,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final saveable = properties['can_be_saved'] == true || message['can_be_saved'] == true;
     final action = await showModalBottomSheet<String>(context: context, showDragHandle: true,
       builder: (sheet) => SafeArea(child: ListView(shrinkWrap: true, children: [
+        ListTile(leading: const Icon(Icons.check_circle_outline), title: const Text('Select posts'),
+          onTap: () => Navigator.pop(sheet, 'select')),
         if (_canWriteChat) ListTile(leading: const Icon(Icons.reply), title: const Text('Reply'), onTap: () => Navigator.pop(sheet, 'reply')),
         if (properties['can_be_forwarded'] == true) ListTile(leading: const Icon(Icons.forward), title: const Text('Forward'), onTap: () => Navigator.pop(sheet, 'forward')),
         if (properties['can_be_edited'] == true && (isText || hasCaption)) ListTile(leading: const Icon(Icons.edit_outlined),
@@ -1183,16 +1242,13 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               && _valid && _chatId == chat) {
             await _td.request('deleteMessages', {'chat_id': chat, 'message_ids': [id], 'revoke': forAll});
           }
+        case 'select': _toggleSelectedPost(id);
         case 'edit':
-          final value = await _communityText(isText ? 'Edit message' : 'Edit caption', isText ? 'Message' : 'Caption',
-            initial: text, max: isText ? 4096 : 1024);
-          if (value == null || !_valid || _chatId != chat || (isText && value.isEmpty)) return;
-          final formatted = await _formatted(value);
-          if (!_valid || _chatId != chat) return;
-          await _td.request(isText ? 'editMessageText' : 'editMessageCaption', {
-            ...keys, if (message['reply_markup'] is Map) 'reply_markup': message['reply_markup'],
-            if (isText) 'input_message_content': {'@type': 'inputMessageText', 'text': formatted}
-            else ...{'caption': formatted, 'show_caption_above_media': (body as Map)['show_caption_above_media'] == true},
+          setState(() {
+            _editingPost = id;
+            _editingCaption = !isText;
+            _compose.value = TextEditingValue(text: text,
+              selection: TextSelection.collapsed(offset: text.length));
           });
         case 'react':
           final available = await _td.request('getMessageAvailableReactions', {...keys, 'row_size': 8});
@@ -1288,7 +1344,16 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Widget _browser(){
     final query=_search.text.trim().toLowerCase();
     final seen=<int>{};
-    final chats=[..._chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)),if(query.isNotEmpty)..._searchResults].where((chat)=>chat['id'] is int&&(!widget.groupsOnly||_ownedChannels[chat['id']]==true)&&seen.add(chat['id'] as int)).toList();
+    final chats=[..._chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)),if(query.isNotEmpty)..._searchResults].where((chat)=>chat['id'] is int&&(!widget.groupsOnly||_ownedChannels[chat['id']]==true)&&seen.add(chat['id'] as int)).where((chat) {
+      if (widget.groupsOnly || _chatFilter == 'All') return true;
+      final type = chat['type'];
+      return switch (_chatFilter) {
+        'Channels' => type is Map && type['is_channel'] == true,
+        'Groups' => MayaTelegramUi.isGroupChat(chat) && type is Map && type['is_channel'] != true,
+        'Bots' => chat['maya_official_bot'] != null || _botChats.contains(chat['id']),
+        _ => true,
+      };
+    }).toList();
     final displayed=widget.videosOnly?_messages.where(_isVideo).toList():_messages;
     return Column(children:[
       if(_browseBusy||_searching||_manageBusy)const LinearProgressIndicator(),
@@ -1301,6 +1366,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             label: const Text('New channel'),
           )),
         ),
+      if (_chatId == null && !widget.groupsOnly)
+        SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(children: [
+            for (final filter in ['All', 'Channels', 'Groups', 'Bots'])
+              Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(
+                label: Text(filter), selected: _chatFilter == filter,
+                onSelected: (_) => setState(() => _chatFilter = filter))),
+          ])),
       if(_chatId==null)
         Padding(padding:const EdgeInsets.all(12),child:TextField(controller:_search,
           onChanged:_queueSearch,decoration:InputDecoration(prefixIcon:const Icon(Icons.search),hintText:widget.groupsOnly?'Search my channels':'Search chats, channels or @username'))),
@@ -1336,8 +1409,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             child:Material(color:outgoing?AppThemes.kGreen.withOpacity(.12):AppThemes.kCardBg,
               borderRadius:BorderRadius.circular(14),clipBehavior:Clip.antiAlias,
               child:InkWell(onLongPress:widget.videosOnly?null:()=>unawaited(_messageOptions(message)),
-                onTap:playable&&!_downloading?()=>unawaited(_openVideo(message)):!video&&image!=null?()=>unawaited(_viewImage(image)):null,
+                onTap:_selectedPosts.isNotEmpty && message['id'] is int
+                  ? () => _toggleSelectedPost(message['id'] as int) : playable&&!_downloading?()=>unawaited(_openVideo(message)):!video&&image!=null?()=>unawaited(_viewImage(image)):null,
                 child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+                  if(_selectedPosts.contains(message['id'])) const Padding(padding: EdgeInsets.all(8),
+                    child: Icon(Icons.check_circle, color: AppThemes.kGreen)),
                   if(_isChannelChat)Padding(padding:const EdgeInsets.fromLTRB(12,10,12,6),child:Text(_chatTitle,
                     maxLines:1,overflow:TextOverflow.ellipsis,style:Theme.of(context).textTheme.labelLarge)),
                   if(image!=null||video)Center(child:_image(image,
@@ -1366,15 +1442,24 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         dense:true,leading:const Icon(Icons.reply),title:Text(_messageText(_replyTo!),maxLines:1,overflow:TextOverflow.ellipsis),
         trailing:IconButton(icon:const Icon(Icons.close),onPressed:()=>setState(()=>_replyTo=null))),
       if(_chatId!=null&&!widget.videosOnly&&_botUserId!=null&&_messages.isEmpty&&!_browseBusy) Padding(padding:const EdgeInsets.all(8),child:FilledButton.icon(onPressed:_sending?null:_startBot,icon:const Icon(Icons.play_arrow),label:const Text('Start bot'))),
-      if(_chatId!=null&&!widget.videosOnly&&_canWriteChat) SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(8),child:Row(children:[
+      if (_editingPost != null) ListTile(dense: true, leading: const Icon(Icons.edit_outlined),
+        title: Text(_editingCaption ? 'Editing caption' : 'Editing message'),
+        trailing: IconButton(tooltip: 'Cancel edit', onPressed: _sending ? null : () => setState(_clearPostEditor),
+          icon: const Icon(Icons.close))),
+      if(_chatId!=null&&!widget.videosOnly&&(_canWriteChat||_editingPost!=null)) SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(8),child:Row(children:[
         IconButton(tooltip:'Attach photo, video or file',onPressed:_sending||_picking?null:()=>unawaited(_attach()),icon:const Icon(Icons.attach_file)),
-        if (_botUserId != null)
+        if (_botUserId != null && _botMenuUrl != null)
+          TextButton(onPressed: () {
+            final url = _botMenuUrl;
+            if (url != null) unawaited(_openPostLink(url));
+          }, child: Text(_botMenuTitle))
+        else if (_botUserId != null && _botCommands.isNotEmpty)
           PopupMenuButton<String>(
             tooltip: 'Bot commands',
-            icon: const Icon(Icons.terminal),
+            child: const Padding(padding: EdgeInsets.all(8), child: Text('Menu',
+              style: TextStyle(color: AppThemes.kGreen, fontWeight: FontWeight.w600))),
             onSelected: _insertBotCommand,
             itemBuilder: (_) => [
-              const PopupMenuItem(value: '/', child: Text('Type a command')),
               for (final command in _botCommands)
                 PopupMenuItem(
                   value: '/${command['command']}',
@@ -1391,10 +1476,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           child: Semantics(label: 'Send message', button: true, child: InkWell(
             customBorder: const CircleBorder(),
             onTap: _sending ? null : () => unawaited(_sendText()),
-            onLongPress: _sending ? null : () => unawaited(_sendOptions()),
+            onLongPress: _sending || _editingPost != null ? null : () => unawaited(_sendOptions()),
             child: SizedBox(width: 48, height: 48, child: Center(child: _sending
               ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.send_rounded, color: AppThemes.kGreen))),
+              : Icon(_editingPost == null ? Icons.send_rounded : Icons.check, color: AppThemes.kGreen))),
           ))),
       ]))),
     ]);
@@ -1508,15 +1593,25 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     return PopScope<Object?>(canPop:!intercept,onPopInvokedWithResult:(didPop,_){if(!didPop&&intercept)unawaited(_goBack());},
       child:Scaffold(
       backgroundColor:AppThemes.kBg,
-      appBar:AppBar(leading:intercept?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())):null,title:_chatId!=null?_chatHeading():MayaBrandTitle(section:widget.groupsOnly?'My Channels':'Telegram'),actions:[
-        if (_chatId != null && !_opening) PopupMenuButton<String>(
+      appBar:AppBar(leading:intercept?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())):null,title:_selectedPosts.isNotEmpty?Text('${_selectedPosts.length} selected'):_chatId!=null?_chatHeading():MayaBrandTitle(section:widget.groupsOnly?'My Channels':'Telegram'),actions:[
+        if (_selectedPosts.isNotEmpty) ...[
+          IconButton(tooltip: 'Select all loaded posts', icon: const Icon(Icons.select_all),
+            onPressed: _manageBusy ? null : () => setState(() =>
+              _selectedPosts.addAll(_messages.map((post) => post['id']).whereType<int>()))),
+          IconButton(tooltip: 'Delete selected posts', icon: const Icon(Icons.delete_outline),
+            onPressed: _manageBusy ? null : () => unawaited(_deleteSelectedPosts())),
+        ] else if (_chatId != null && !_opening) PopupMenuButton<String>(
           tooltip: 'Chat menu', enabled: !_browseBusy && !_manageBusy,
           onSelected: (action) => unawaited(_chatAction(action)),
           itemBuilder: (_) => [
             const PopupMenuItem(value: 'profile', child: Text('Chat info')),
             const PopupMenuItem(value: 'search', child: Text('Search messages')),
             const PopupMenuItem(value: 'mute', child: Text('Notifications')),
-            if (_isGroupChat) const PopupMenuItem(value: 'manage', child: Text('Manage')),
+            if (_isGroupChat) ...[
+              const PopupMenuItem(value: 'manage', child: Text('Manage')),
+              if (_canJoinChat) PopupMenuItem(value: 'follow', child: Text(_isChannelChat ? 'Follow channel' : 'Join group'))
+              else PopupMenuItem(value: 'leave', child: Text(_isChannelChat ? 'Unfollow channel' : 'Leave group')),
+            ],
             if (_botUserId != null) ...[
               const PopupMenuItem(value: 'report', child: Text('Report bot')),
               const PopupMenuItem(value: 'clear', child: Text('Clear history')),

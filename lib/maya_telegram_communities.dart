@@ -55,8 +55,13 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
       final timer = (chat['message_auto_delete_time'] as num?)?.toInt() ?? 0;
       final protected = chat['has_protected_content'] == true;
       final signed = group['sign_messages'] == true;
-      final action=await showModalBottomSheet<String>(context:context,isScrollControlled:true,builder:(ctx)=>SafeArea(child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        ListTile(title:Text(chat['title']?.toString()??'Community'),subtitle:Text(owner?'Owner':status?['@type']=='chatMemberStatusAdministrator'?'Administrator':'Member')),
+      final action = await Navigator.of(context).push<String>(MaterialPageRoute(builder: (ctx) => Scaffold(
+        appBar: AppBar(title: Text(_isChannelChat ? 'Manage channel' : 'Manage group')),
+        body: SafeArea(child: ListView(padding: const EdgeInsets.symmetric(vertical: 12), children: [
+        ListTile(leading: _chatAvatar(chat, size: 52), title: Text(chat['title']?.toString() ?? 'Community',
+          style: Theme.of(ctx).textTheme.titleLarge),
+          subtitle: Text(owner ? 'Owner' : admin ? 'Administrator' : 'Member')),
+        const Divider(),
         ListTile(leading: const Icon(Icons.people_outline), title: const Text('Members'), onTap: () => Navigator.pop(ctx, 'members')),
         if (admin && supergroup) ...[
           ListTile(leading: const Icon(Icons.admin_panel_settings_outlined), title: const Text('Administrators'), onTap: () => Navigator.pop(ctx, 'admins')),
@@ -70,6 +75,8 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
         if(owner&&supergroup)ListTile(leading:const Icon(Icons.public),title:const Text('Public username / private'),onTap:()=>Navigator.pop(ctx,'username')),
         if(_communityRight(status,'can_invite_users'))...[
           ListTile(leading:const Icon(Icons.link),title:const Text('Invite links'),onTap:()=>Navigator.pop(ctx,'invite')),
+          ListTile(leading: const Icon(Icons.contacts_outlined), title: const Text('Add Telegram contacts'),
+            onTap: () => Navigator.pop(ctx, 'contacts')),
           ListTile(leading:const Icon(Icons.person_add),title:const Text('Add member by username'),onTap:()=>Navigator.pop(ctx,'add')),
         ],
         if (changeInfo) ...[
@@ -80,10 +87,10 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
         ],
         if (owner) ListTile(leading: const Icon(Icons.lock_outline), title: const Text('Restrict saving content'),
           subtitle: Text(protected ? 'On' : 'Off'), onTap: () => Navigator.pop(ctx, 'protection')),
-        if (changeInfo && _isChannelChat) ...[
-          ListTile(leading: const Icon(Icons.edit_note), title: const Text('Sign posts'),
+        if (changeInfo && supergroup) ...[
+          if (_isChannelChat) ListTile(leading: const Icon(Icons.edit_note), title: const Text('Sign posts'),
             subtitle: Text(signed ? 'On' : 'Off'), onTap: () => Navigator.pop(ctx, 'signature')),
-          ListTile(leading: const Icon(Icons.forum_outlined), title: const Text('Linked discussion group'),
+          ListTile(leading: const Icon(Icons.forum_outlined), title: Text(_isChannelChat ? 'Linked discussion group' : 'Linked channel'),
             onTap: () => Navigator.pop(ctx, 'discussion')),
         ],
         if (admin && supergroup) ...[
@@ -93,11 +100,39 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
             onTap: () => Navigator.pop(ctx, 'events')),
         ],
         ListTile(leading:const Icon(Icons.notifications_outlined),title:const Text('Mute / unmute notifications'),onTap:()=>Navigator.pop(ctx,'mute')),
-        if(!owner)ListTile(leading:const Icon(Icons.logout),title:const Text('Leave community'),onTap:()=>Navigator.pop(ctx,'leave')),
-      ]))));
+        if (!owner) ListTile(leading: const Icon(Icons.logout), title: const Text('Leave community'), onTap: () => Navigator.pop(ctx, 'leave')),
+        if (owner && chat['can_be_deleted_for_all_users'] == true) ...[
+          ListTile(leading: const Icon(Icons.delete_sweep_outlined), title: const Text('Delete all posts'),
+            onTap: () => Navigator.pop(ctx, 'deletePosts')),
+          ListTile(leading: Icon(Icons.delete_forever_outlined, color: Theme.of(ctx).colorScheme.error),
+            title: Text(_isChannelChat ? 'Delete channel' : 'Delete group'), onTap: () => Navigator.pop(ctx, 'deleteChat')),
+        ],
+      ])))));
       if(!_valid||_chatId!=id||action==null)return;
       setState(()=>_manageBusy=true);
       if (const {'members', 'admins', 'blocked'}.contains(action)) { await _communityMembers(chat, status, filter: action); return; }
+      if (action == 'contacts') { await _addTelegramContacts(id); return; }
+      if (action == 'deletePosts') {
+        if (!await _communityConfirm('Delete all posts', 'Permanently delete all posts in $_chatTitle for everyone?') ||
+            !_valid || _chatId != id) return;
+        await _td.request('deleteChatHistory', {'chat_id': id, 'remove_from_chat_list': false, 'revoke': true});
+        if (_valid && _chatId == id) {
+          setState(() { _messages = []; _selectedPosts.clear(); _hasOlderMessages = false; });
+          _communityNotice('Channel history deleted.');
+        }
+        return;
+      }
+      if (action == 'deleteChat') {
+        if (!await _communityConfirm('Delete permanently', 'Delete $_chatTitle and its posts for everyone? This cannot be undone.') ||
+            !_valid || _chatId != id) return;
+        await _td.request('deleteChat', {'chat_id': id});
+        if (_valid && _chatId == id) {
+          _ownedChannels.remove(id);
+          _chats.removeWhere((chat) => chat['id'] == id);
+          await _loadChats();
+        }
+        return;
+      }
       if(action=='title'||action=='description'){
         var description = '';
         if (action == 'description') {
@@ -168,23 +203,42 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
           ],
         }});
       } else if (action == 'discussion') {
-        final options = await _td.request('getSuitableDiscussionChats', {});
+        final channel = _isChannelChat;
         final groups = <Map>[];
-        final ids = options['chat_ids'];
-        if (ids is List) {
-          for (final target in ids.whereType<int>().take(50)) {
-            try { groups.add(await _td.request('getChat', {'chat_id': target})); } catch (_) {}
+        if (channel) {
+          final options = await _td.request('getSuitableDiscussionChats', {});
+          final ids = options['chat_ids'];
+          if (ids is List) {
+            final found = await Future.wait(ids.whereType<int>().take(50).map((target) async {
+              try { return await _td.request('getChat', {'chat_id': target}); } catch (_) { return null; }
+            }));
+            groups.addAll(found.whereType<Map>());
+          }
+        } else {
+          final result = await _td.request('getChats', {'chat_list': {'@type': 'chatListMain'}, 'limit': 100});
+          final ids = result['chat_ids'];
+          if (ids is List) {
+            final found = await Future.wait(ids.whereType<int>().where((target) => target < 0).map((target) async {
+              try { return await _td.request('getChat', {'chat_id': target}); } catch (_) { return null; }
+            }));
+            groups.addAll(found.whereType<Map>().where((row) => row['type'] is Map && row['type']['is_channel'] == true));
           }
         }
         if (!_valid || _chatId != id) return;
-        final groupId = await showDialog<int>(context: context, builder: (dialog) => SimpleDialog(
-          title: const Text('Link a discussion group'), children: [
-            for (final row in groups)
-              SimpleDialogOption(onPressed: () => Navigator.pop(dialog, row['id']), child: Text('${row['title']}')),
-            SimpleDialogOption(onPressed: () => Navigator.pop(dialog, 0), child: const Text('Unlink group')),
-          ]));
-        if (groupId == null || !_valid || _chatId != id) return;
-        await _td.request('setChatDiscussionGroup', {'chat_id': id, 'discussion_chat_id': groupId});
+        final target = await Navigator.of(context).push<int>(MaterialPageRoute(builder: (page) => Scaffold(
+          appBar: AppBar(title: Text(channel ? 'Link discussion group' : 'Link channel')),
+          body: SafeArea(child: ListView(children: [
+            for (final row in groups) ListTile(leading: _chatAvatar(row),
+              title: Text('${row['title']}'), onTap: () => Navigator.pop(page, row['id'])),
+            if (channel) ListTile(leading: const Icon(Icons.link_off), title: const Text('Unlink group'),
+              onTap: () => Navigator.pop(page, 0)),
+            if (groups.isEmpty) const ListTile(title: Text('No available chats')),
+          ])),
+        )));
+        if (target == null || !_valid || _chatId != id) return;
+        await _td.request('setChatDiscussionGroup', {
+          'chat_id': channel ? id : target, 'discussion_chat_id': channel ? target : id,
+        });
       }else if(action=='add'){
         final name=await _communityText('Add member','Telegram username',max:32);
         if(!_valid||_chatId!=id||name==null||name.isEmpty)return;
@@ -209,6 +263,64 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
     }catch(_){_communityNotice('Telegram rejected this action. Check permissions, limits or connection.');}
     finally{if(_valid)setState(()=>_manageBusy=false);}
   }
+  Future<void> _addTelegramContacts(int id) async {
+    final result = await _td.request('getContacts');
+    final ids = result['user_ids'];
+    final people = <Map<String, dynamic>>[];
+    if (ids is List) {
+      final list = ids.whereType<int>().toList();
+      for (var index = 0; index < list.length; index += 16) {
+        if (!_valid || _chatId != id) return;
+        final users = await Future.wait(list.skip(index).take(16).map((user) async {
+          try { return await _td.request('getUser', {'user_id': user}); }
+          catch (_) { return null; }
+        }));
+        people.addAll(users.whereType<Map<String, dynamic>>().where((user) =>
+          user['type'] is Map && user['type']['@type'] == 'userTypeRegular'));
+      }
+    }
+    if (!_valid || _chatId != id) return;
+    final selected = <int>{};
+    var query = '';
+    final confirmed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) =>
+      StatefulBuilder(builder: (page, change) => Scaffold(
+        appBar: AppBar(title: const Text('Add Telegram contacts'), actions: [
+          TextButton(onPressed: selected.isEmpty ? null : () => Navigator.pop(page, true),
+            child: Text('Add ${selected.length}')),
+        ]),
+        body: SafeArea(child: Column(children: [
+          Padding(padding: const EdgeInsets.all(16), child: TextField(
+            decoration: const InputDecoration(labelText: 'Find a contact', prefixIcon: Icon(Icons.search)),
+            onChanged: (value) => change(() => query = value.trim().toLowerCase()))),
+          if (people.isEmpty) const ListTile(title: Text('No synced Telegram contacts')),
+          Expanded(child: ListView(children: [
+            for (final user in people)
+              if (user['id'] is int && '${user['first_name']} ${user['last_name']}'.toLowerCase().contains(query))
+                CheckboxListTile(value: selected.contains(user['id']),
+                  title: Text([user['first_name'], user['last_name']].whereType<String>().join(' ').trim()),
+                  onChanged: (value) => change(() {
+                    final userId = user['id'] as int;
+                    if (value == true) { selected.add(userId); } else { selected.remove(userId); }
+                  })),
+          ])),
+        ])),
+      ))));
+    if (confirmed != true || !_valid || _chatId != id) return;
+    var failed = 0;
+    final chosen = selected.toList();
+    for (var index = 0; index < chosen.length; index += 25) {
+      if (!_valid || _chatId != id) return;
+      final batch = chosen.skip(index).take(25).toList();
+      try {
+        final reply = await _td.request('addChatMembers', {'chat_id': id, 'user_ids': batch});
+        final rejected = reply['failed_to_add_members'];
+        if (rejected is List) failed += rejected.length;
+      } catch (_) { failed += batch.length; }
+    }
+    _communityNotice(failed == 0 ? 'Contacts added.' :
+      '$failed contacts could not be added. You can share an invite link with them.');
+  }
+
   Future<void> _inviteLinks(int id) async {
     final me = await _td.request('getMe', {});
     final counts = await _td.request('getChatInviteLinkCounts', {'chat_id': id}).catchError((Object _) => <String, dynamic>{});
@@ -336,8 +448,38 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
         ],
         if(_communityRight(status,'can_promote_members'))ListTile(leading:const Icon(Icons.admin_panel_settings_outlined),title:const Text('Promote with limited rights'),onTap:()=>Navigator.pop(ctx,'promote')),
         if(_communityRight(status,'can_promote_members'))ListTile(leading:const Icon(Icons.person_outline),title:const Text('Remove administrator rights'),onTap:()=>Navigator.pop(ctx,'demote')),
+        if (status?['@type'] == 'chatMemberStatusCreator' && filter == 'admins')
+          ListTile(leading: const Icon(Icons.admin_panel_settings), title: const Text('Transfer ownership'),
+            onTap: () => Navigator.pop(ctx, 'transfer')),
       ])));
       if(!_valid||_chatId!=id||action==null)return;
+      if (action == 'transfer') {
+        final result = await _td.request('canTransferOwnership');
+        final type = result['@type'];
+        if (!_valid || _chatId != id) return;
+        if (!const {'canTransferOwnershipResultOk', 'canTransferOwnershipResultPasswordNeeded'}.contains(type)) {
+          _communityNotice('Telegram requires more time before this account can transfer ownership.');
+          return;
+        }
+        if (!await _communityConfirm('Transfer ownership', 'Make ${chosen['name']} the owner of $_chatTitle?') ||
+            !_valid || _chatId != id) return;
+        var pass = '';
+        final allowed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+          title: const Text('Telegram two-step verification'),
+          content: TextField(obscureText: true, enableSuggestions: false, autocorrect: false,
+            decoration: const InputDecoration(hintText: 'Telegram password'), onChanged: (value) => pass = value),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Transfer')),
+          ]));
+        if (allowed != true || !_valid || _chatId != id || pass.isEmpty) return;
+        await _td.request('transferChatOwnership', {'chat_id': id, 'user_id': chosen['id'], 'password': pass});
+        if (_valid && _chatId == id) {
+          _ownedChannels.remove(id);
+          _communityNotice('Ownership transferred.');
+        }
+        return;
+      }
       if(!await _communityConfirm('Confirm member change',action+' '+chosen['name'].toString()+' in '+_chatTitle+'?'))return;
       if(!_valid||_chatId!=id)return;
       final next=action=='ban'?{'@type':'chatMemberStatusBanned','banned_until_date':0}:action=='remove'?{'@type':'chatMemberStatusLeft'}:action=='demote'?{'@type':'chatMemberStatusMember'}:{

@@ -71,6 +71,64 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     ),
   );
 
+  Future<void> _deleteSelectedPosts() async {
+    final chat = _chatId;
+    final selected = _selectedPosts.toList();
+    if (!_valid || chat == null || selected.isEmpty || _manageBusy) return;
+    if (!await _communityConfirm(
+          'Delete selected posts',
+          'Delete ${selected.length} selected posts for everyone where Telegram allows it?',
+        ) ||
+        !_valid ||
+        _chatId != chat)
+      return;
+    setState(() => _manageBusy = true);
+    var deleted = 0;
+    try {
+      for (var offset = 0; offset < selected.length; offset += 50) {
+        if (!_valid || _chatId != chat) return;
+        final allowed = await Future.wait(
+          selected.skip(offset).take(50).map((id) async {
+            try {
+              final properties = await _td.request('getMessageProperties', {
+                'chat_id': chat,
+                'message_id': id,
+              });
+              return properties['can_be_deleted_for_all_users'] == true
+                  ? id
+                  : null;
+            } catch (_) {
+              return null;
+            }
+          }),
+        );
+        final ids = allowed.whereType<int>().toList();
+        if (!_valid || _chatId != chat) return;
+        if (ids.isNotEmpty) {
+          await _td.request('deleteMessages', {
+            'chat_id': chat,
+            'message_ids': ids,
+            'revoke': true,
+          });
+          deleted += ids.length;
+          if (_valid && _chatId == chat)
+            setState(() {
+              _selectedPosts.removeAll(ids);
+              _messages.removeWhere((post) => ids.contains(post['id']));
+            });
+        }
+      }
+    } catch (_) {
+      _communityNotice(
+        'Telegram stopped the deletion. Deleted $deleted of ${selected.length}.',
+      );
+      return;
+    } finally {
+      if (_valid) setState(() => _manageBusy = false);
+    }
+    _communityNotice('Deleted $deleted of ${selected.length} selected posts.');
+  }
+
   Future<void> _chatProfile() async {
     final id = _chatId;
     if (!_valid || id == null) return;
@@ -193,6 +251,27 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
   Future<void> _chatAction(String action) async {
     final id = _chatId;
     if (!_valid || id == null) return;
+    if (action == 'follow') return _joinSelectedChat();
+    if (action == 'leave') {
+      if (!await _communityConfirm(
+            _isChannelChat ? 'Unfollow channel' : 'Leave group',
+            'Leave $_chatTitle on Telegram?',
+          ) ||
+          !_valid ||
+          _chatId != id)
+        return;
+      try {
+        await _td.request('leaveChat', {'chat_id': id});
+        if (_valid && _chatId == id) {
+          _ownedChannels.remove(id);
+          _chats.removeWhere((row) => row['id'] == id);
+          await _loadChats();
+        }
+      } catch (_) {
+        _communityNotice('Telegram could not leave this chat.');
+      }
+      return;
+    }
     if (action == 'profile') return _chatProfile();
     if (action == 'search') return _searchInChat();
     if (action == 'manage') return _manageCommunity();
@@ -525,7 +604,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                             children: [
                               if (_isVideo(post))
                                 FilterChip(
-                                  label: const Text('Add MayaJaal link'),
+                                  label: const Text('Poster & MayaJaal link'),
                                   selected: withMayaLink,
                                   onSelected:
                                       (value) =>
@@ -598,14 +677,21 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     );
     if (send != true || !_valid || _chatId != id) return;
     Map<String, dynamic>? linkedCaption;
+    String? sharePoster;
     if (withMayaLink) {
       try {
         final link = await _createPostShare(id, messageId, post);
         if (!_valid || _chatId != id) return;
+        final poster = _messageImage(post);
+        if (poster != null) sharePoster = await _cachedImage(poster);
+        if (!_valid || _chatId != id) return;
         final content = post['content'];
         final original = content is Map ? content['caption'] : null;
         final caption =
-            original is Map ? original['text']?.toString() ?? '' : '';
+            original is Map &&
+                    (original['text']?.toString().isNotEmpty ?? false)
+                ? original['text'].toString()
+                : (_videoMedia(post)?['file_name']?.toString() ?? '');
         final suffix = '${caption.isEmpty ? '' : '\n\n'}Watch on MayaJaal';
         linkedCaption = {
           '@type': 'formattedText',
@@ -646,24 +732,22 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
       if (!_valid || _chatId != id) break;
       try {
         if (linkedCaption != null) {
-          final content = post['content'];
+          final photo = sharePoster;
           final result = await _td.request('sendMessage', {
             'chat_id': target,
             'options': options,
-            'input_message_content': {
-              '@type': 'inputMessageForwarded',
-              'from_chat_id': id,
-              'message_id': messageId,
-              'copy_options': {
-                '@type': 'messageCopyOptions',
-                'send_copy': true,
-                'replace_caption': true,
-                'new_caption': linkedCaption,
-                'new_show_caption_above_media':
-                    content is Map &&
-                    content['show_caption_above_media'] == true,
-              },
-            },
+            'input_message_content':
+                photo != null &&
+                        (linkedCaption['text'] as String).length <= 1024
+                    ? {
+                      '@type': 'inputMessagePhoto',
+                      'photo': {
+                        '@type': 'inputPhoto',
+                        'photo': {'@type': 'inputFileLocal', 'path': photo},
+                      },
+                      'caption': linkedCaption,
+                    }
+                    : {'@type': 'inputMessageText', 'text': linkedCaption},
           });
           if (result['@type'] != 'message') continue;
         } else {
