@@ -1,6 +1,12 @@
 package com.mayajaal.online
 import io.flutter.embedding.android.FlutterActivity
 import android.content.Intent
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.provider.ContactsContract
+import com.google.android.gms.auth.api.identity.GetPhoneNumberHintIntentRequest
+import com.google.android.gms.auth.api.identity.Identity
 import android.view.WindowManager
 import java.util.ArrayDeque
 import android.content.ContentValues
@@ -18,10 +24,12 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val pending = ArrayDeque<String>()
+    private var phoneHintResult: MethodChannel.Result? = null
     private var shareChannel: MethodChannel? = null
     private var mayaAdsBridge: MayaAdsBridge? = null
     private var mayaCinema: MayaCinemaResolver? = null
     companion object {
+        private const val PHONE_HINT_REQUEST = 4021
         private val downloadIo = Executors.newSingleThreadExecutor()
     }
 
@@ -76,6 +84,22 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/telegram_device")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "phoneHint" -> requestPhoneHint(result)
+                    "contacts", "prepareCover" -> downloadIo.execute {
+                        try {
+                            val value = if (call.method == "contacts") readTelegramContacts()
+                                else prepareTelegramCover(requireNotNull(call.arguments as? String))
+                            runOnUiThread { result.success(value) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.error("TELEGRAM_DEVICE", "Device request failed", null) }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         shareChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/share")
         shareChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -93,6 +117,73 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun requestPhoneHint(result: MethodChannel.Result) {
+        if (phoneHintResult != null) {
+            result.success(null)
+            return
+        }
+        phoneHintResult = result
+        Identity.getSignInClient(this)
+            .getPhoneNumberHintIntent(GetPhoneNumberHintIntentRequest.builder().build())
+            .addOnSuccessListener { pendingIntent ->
+                try {
+                    startIntentSenderForResult(pendingIntent.intentSender, PHONE_HINT_REQUEST, null, 0, 0, 0)
+                } catch (_: Exception) { completePhoneHint(null) }
+            }
+            .addOnFailureListener { completePhoneHint(null) }
+    }
+
+    private fun completePhoneHint(number: String?) {
+        val result = phoneHintResult
+        phoneHintResult = null
+        result?.success(number)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PHONE_HINT_REQUEST) return
+        val number = if (resultCode == Activity.RESULT_OK && data != null) {
+            runCatching { Identity.getSignInClient(this).getPhoneNumberFromIntent(data) }.getOrNull()
+        } else null
+        completePhoneHint(number)
+    }
+
+    private fun readTelegramContacts(): List<Map<String, String>> {
+        val phone = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+        val columns = arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+        val contacts = linkedMapOf<String, String>()
+        contentResolver.query(phone, columns, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val number = (cursor.getString(1) ?: cursor.getString(0) ?: continue).trim()
+                if (number.isNotEmpty()) contacts.putIfAbsent(number, cursor.getString(2).orEmpty())
+            }
+        }
+        return contacts.map { (number, name) -> mapOf("number" to number, "name" to name) }
+    }
+
+    private fun prepareTelegramCover(path: String): String {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, options)
+        require(options.outWidth > 0 && options.outHeight > 0)
+        val longestSide = maxOf(options.outWidth, options.outHeight)
+        options.inSampleSize = 1
+        while (longestSide / options.inSampleSize > 1600) options.inSampleSize *= 2
+        options.inJustDecodeBounds = false
+        val bitmap = requireNotNull(BitmapFactory.decodeFile(path, options))
+        try {
+            val temp = File.createTempFile("maya-telegram-cover-", ".jpg", cacheDir)
+            try {
+                temp.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it)) }
+                return temp.absolutePath
+            } catch (error: Exception) {
+                temp.delete()
+                throw error
+            }
+        } finally { bitmap.recycle() }
+    }
+
     override fun onResume() {
         super.onResume()
         mayaAdsBridge?.resume()
@@ -100,6 +191,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        completePhoneHint(null)
         mayaCinema?.destroy()
         mayaCinema = null
         mayaAdsBridge?.destroy()

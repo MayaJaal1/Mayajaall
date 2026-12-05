@@ -526,6 +526,23 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     }
   }
 
+  Future<Uri> _telegramPostLink(int chat, int message) async {
+    final info = await _td.request('getMessageLink', {
+      'chat_id': chat,
+      'message_id': message,
+      'media_timestamp': 0,
+      'for_album': false,
+      'in_message_thread': false,
+    });
+    final link = Uri.tryParse(info['link']?.toString() ?? '');
+    if (link == null || link.scheme != 'https' || link.host != 't.me' || link.port != 443 || link.userInfo.isNotEmpty ||
+        link.hasQuery || link.hasFragment ||
+        !RegExp(r'^/(?:c/[1-9][0-9]{0,15}|[A-Za-z][A-Za-z0-9_]{3,31})/[1-9][0-9]{0,15}$').hasMatch(link.path)) {
+      throw const FormatException('Telegram did not provide a link for this post.');
+    }
+    return link;
+  }
+
   Future<String> _createPostShare(
     int chat,
     int message,
@@ -546,21 +563,11 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
       }
     }
     if (source == null) {
-      final info = await _td.request('getMessageLink', {
-        'chat_id': chat,
-        'message_id': message,
-        'for_album': false,
-        'in_message_thread': false,
-      });
-      final telegramLink = Uri.tryParse(info['link']?.toString() ?? '');
-      if (info['is_public'] != true || telegramLink == null ||
-          telegramLink.scheme != 'https' || telegramLink.host != 't.me' ||
-          telegramLink.port != 443 || telegramLink.userInfo.isNotEmpty ||
-          !RegExp(r'^/[A-Za-z][A-Za-z0-9_]{3,31}/[1-9][0-9]{0,15}$')
-              .hasMatch(telegramLink.path)) {
-        throw const FormatException('This post has no public Telegram link.');
+      final telegramLink = await _telegramPostLink(chat, message);
+      if (telegramLink.path.startsWith('/c/')) {
+        throw const FormatException('This post is members-only. Use Copy post link or forward it where Telegram allows.');
       }
-      source = Uri.https('t.me', telegramLink.path);
+      source = telegramLink;
     }
     final user = FirebaseAuth.instance.currentUser;
     final token = await user?.getIdToken();
@@ -625,33 +632,44 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     );
     final path = picked?.files.single.path;
     if (!_valid || _chatId != chat || path == null) return;
-    final updated = await _td.request('editMessageMedia', {
-      'chat_id': chat,
-      'message_id': message,
-      if (post['reply_markup'] is Map) 'reply_markup': post['reply_markup'],
-      'input_message_content': {
-        '@type': 'inputMessageVideo',
-        'video': {
-          '@type': 'inputVideo',
-          'video': {'@type': 'inputFileId', 'id': file!['id']},
-          'cover': {'@type': 'inputFileLocal', 'path': path},
-          'start_timestamp': content['start_timestamp'] ?? 0,
-          'duration': video['duration'] ?? 0,
-          'width': video['width'] ?? 0,
-          'height': video['height'] ?? 0,
-          'supports_streaming': video['supports_streaming'] == true,
+    final cover = await const MethodChannel('mayajaal/telegram_device')
+        .invokeMethod<String>('prepareCover', path);
+    if (cover == null) throw const FormatException('Choose a readable photo.');
+    try {
+      if (!_valid || _chatId != chat) return;
+      final updated = await _td.request('editMessageMedia', {
+        'chat_id': chat,
+        'message_id': message,
+        if (post['reply_markup'] is Map) 'reply_markup': post['reply_markup'],
+        'input_message_content': {
+          '@type': 'inputMessageVideo',
+          'video': {
+            '@type': 'inputVideo',
+            'video': {'@type': 'inputFileId', 'id': file!['id']},
+            'cover': {'@type': 'inputFileLocal', 'path': cover},
+            'start_timestamp': content['start_timestamp'] ?? 0,
+            'duration': video['duration'] ?? 0,
+            'width': video['width'] ?? 0,
+            'height': video['height'] ?? 0,
+            'supports_streaming': video['supports_streaming'] == true,
+          },
+          'caption': content['caption'],
+          'show_caption_above_media': content['show_caption_above_media'] == true,
+          'has_spoiler': content['has_spoiler'] == true,
         },
-        'caption': content['caption'],
-        'show_caption_above_media': content['show_caption_above_media'] == true,
-        'has_spoiler': content['has_spoiler'] == true,
-      },
-    }, const Duration(seconds: 45));
-    if (!_valid || _chatId != chat) return;
-    final index = _messages.indexWhere((row) => row['id'] == message);
-    if (index >= 0 && updated['@type'] == 'message' && updated['id'] == message) {
-      setState(() => _messages[index] = updated);
+      }, const Duration(seconds: 45));
+      if (!_valid || _chatId != chat) return;
+      final index = _messages.indexWhere((row) => row['id'] == message);
+      if (updated['@type'] != 'message' || updated['id'] != message) {
+        throw const FormatException('Telegram did not confirm the thumbnail change.');
+      }
+      if (index >= 0) {
+        setState(() => _messages[index] = updated);
+      }
+      _communityNotice('Video thumbnail updated.');
+    } finally {
+      unawaited(File(cover).delete().then<void>((_) {}, onError: (Object _) {}));
     }
-    _communityNotice('Video thumbnail updated.');
   }
 
   Future<void> _forwardPost(

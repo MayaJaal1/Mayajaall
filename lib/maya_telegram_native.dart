@@ -19,6 +19,7 @@ import 'maya_ads.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'maya_telegram_ui_helpers.dart';
 part 'maya_telegram_communities.dart';
 part 'maya_telegram_actions.dart';
@@ -62,6 +63,7 @@ class _TdSession {
   bool _disposed = false;
   String auth = '';
   String deliveryHint = '';
+  Map? registrationTerms;
   Future<void> start() async {
     _inbox.listen((dynamic raw) {
       if (raw is SendPort) {
@@ -92,7 +94,11 @@ class _TdSession {
 
   void _auth(String value, [Map? details]) {
     auth = value;
-    if(details!=null)deliveryHint=MayaTelegramUi.otpHint(details);
+    if (details != null) {
+      deliveryHint = MayaTelegramUi.otpHint(details);
+      final terms = details['terms_of_service'];
+      registrationTerms = terms is Map ? terms : null;
+    }
     if (!authUpdates.isClosed) authUpdates.add(value);
     if (value == 'authorizationStateClosed' && !closed.isCompleted) closed.complete();
   }
@@ -235,11 +241,13 @@ class MayaTelegramNativeScreen extends StatefulWidget {
   final String messageUrl, title, uid;
   final bool videosOnly, groupsOnly, premiereAds;
   final String? catalogReferral;
+  final Future<String?> Function()? premierePoster;
+  final String premiereQuality;
   final Future<void> Function(BuildContext)? shareVideo;
   final VoidCallback? onExit;
   final ValueChanged<bool>? onChatVisibilityChanged;
   const MayaTelegramNativeScreen({super.key, this.messageUrl='',
-    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.shareVideo,this.onExit,this.onChatVisibilityChanged});
+    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.premierePoster,this.premiereQuality = '',this.shareVideo,this.onExit,this.onChatVisibilityChanged});
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
@@ -607,7 +615,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         });
       }else if(state=='authorizationStateWaitPhoneNumber'){
         unawaited(_loadCountries());
+        _prefillTelegramPhone();
         if(_valid)setState(()=>_status='Choose your country and enter your mobile number.');
+      }else if(state=='authorizationStateWaitRegistration'){
+        _lastName.clear();
+        if (_valid) setState(() {
+          _acceptedTelegramTerms = false;
+          _status = 'Finish setting up your Telegram account.';
+        });
       }else if(state=='authorizationStateReady'){
         if(_browse) { await _loadChats(); } else {
           setState(()=>_status='Telegram connected. Checking your video…');
@@ -647,6 +662,66 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }));
     if(_valid&&picked!=null)setState(()=>_country=picked);
   }
+  final _lastName = TextEditingController();
+  bool _acceptedTelegramTerms = false;
+
+  void _prefillTelegramPhone() {
+    final verified = FirebaseAuth.instance.currentUser?.phoneNumber;
+    if (verified != null && verified.startsWith('+') && _input.text.isEmpty) {
+      _input.text = verified;
+    }
+  }
+
+  Future<void> _chooseTelegramPhone() async {
+    if (!_valid || _busy) return;
+    setState(() => _busy = true);
+    try {
+      final number = await const MethodChannel('mayajaal/telegram_device')
+          .invokeMethod<String>('phoneHint');
+      if (!_valid || _state != 'authorizationStateWaitPhoneNumber' || number == null) return;
+      final normalized = MayaTelegramUi.phone(number, _country.dial);
+      if (normalized != null) _input.text = normalized;
+    } catch (_) {
+      if (_valid) _communityNotice('Enter your phone number to continue.');
+    } finally {
+      if (_valid) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _syncTelegramContacts() async {
+    if (!_valid || _manageBusy) return;
+    if (!await _communityConfirm('Sync contacts?',
+        'Send your saved names and phone numbers to Telegram to find contacts.') ||
+        !_valid || _state != 'authorizationStateReady') return;
+    setState(() => _manageBusy = true);
+    try {
+      final permission = await Permission.contacts.request();
+      if (!_valid) return;
+      if (!permission.isGranted) {
+        _communityNotice('Allow contact access to sync with Telegram.');
+        return;
+      }
+      final rows = await const MethodChannel('mayajaal/telegram_device')
+          .invokeListMethod<Map>('contacts') ?? [];
+      final contacts = rows.map((row) => {
+        '@type': 'importedContact',
+        'phone_number': row['number'],
+        'first_name': row['name'],
+        'last_name': '',
+      }).toList();
+      for (var i = 0; i < contacts.length && _valid; i += 500) {
+        await _td.request('importContacts', {
+          'contacts': contacts.sublist(i, min(i + 500, contacts.length)),
+        });
+      }
+      if (_valid) _communityNotice(contacts.isEmpty ? 'No phone contacts found.' : 'Contacts synced with Telegram.');
+    } catch (_) {
+      if (_valid) _communityNotice('Contact sync could not finish. Try again.');
+    } finally {
+      if (_valid) setState(() => _manageBusy = false);
+    }
+  }
+
   Future<void> _submit() async {
     if(!_valid||_busy)return;
     final value=_input.text.trim();
@@ -658,6 +733,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final number=MayaTelegramUi.phone(value,_country.dial);
         if(number==null){setState(()=>_status='Enter a valid international mobile number.');return;}
         type='setAuthenticationPhoneNumber'; fields={'phone_number':number,'settings':null};break;
+      case 'authorizationStateWaitRegistration':
+        if (!_acceptedTelegramTerms) return;
+        type = 'registerUser';
+        fields = {'first_name': value, 'last_name': _lastName.text.trim(), 'disable_notification': false};
+        break;
       case 'authorizationStateWaitCode':
         type='checkAuthenticationCode'; fields={'code':value};break;
       case 'authorizationStateWaitPassword':
@@ -668,7 +748,6 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         type='checkAuthenticationEmailCode'; fields={'code':{'@type':'emailAddressAuthenticationCode','code':value}};break;
       default:return;
     }
-    _input.clear();
     setState(()=>_busy=true);
     try{await _td.request(type,fields);}
     catch(e){if(_valid)setState(()=>_status='Telegram did not accept the input. '+(e is StateError?e.message.toString():'Check your connection.')+' Try again.');}
@@ -1307,6 +1386,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final key='$chat/$id/'+type['data'].toString();
     if(_callbackBusy.contains(key))return;
     setState(()=>_callbackBusy.add(key));
+    final initialContent = jsonEncode(message['content']);
+    final initialMarkup = jsonEncode(message['reply_markup']);
     try{
       final answer=await _td.request('getCallbackQueryAnswer',{'chat_id':chat,'message_id':id,
         'payload':{'@type':'callbackQueryPayloadData','data':type['data']}},const Duration(seconds:30));
@@ -1330,7 +1411,16 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           if(index>=0)setState(()=>_messages[index]=fresh);
         }
       }catch(_){}
-    }catch(_){if(_valid)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Bot button did not respond. Try again.')));}
+    } catch (_) {
+      if (!_valid || _chatId != chat) return;
+      final index = _messages.indexWhere((row) => row['id'] == id);
+      if (index >= 0) {
+        final current = _messages[index];
+        if (jsonEncode(current['content']) != initialContent ||
+            jsonEncode(current['reply_markup']) != initialMarkup) return;
+      }
+      _communityNotice('The bot did not confirm this action. Check the chat for a reply.');
+    }
     finally{if(_valid)setState(()=>_callbackBusy.remove(key));}
   }
   Widget _botKeyboard(Map<String,dynamic> message){
@@ -1474,6 +1564,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Change thumbnail'),
             onTap: () => Navigator.pop(sheet, 'cover')),
         if (text.isNotEmpty && saveable) ListTile(leading: const Icon(Icons.copy), title: const Text('Copy text'), onTap: () => Navigator.pop(sheet, 'copy')),
+        if (properties['can_get_link'] == true)
+          ListTile(leading: const Icon(Icons.link), title: const Text('Copy post link'),
+            onTap: () => Navigator.pop(sheet, 'post-link')),
         if (_isVideo(message) && saveable) ListTile(leading: const Icon(Icons.download), title: const Text('Download video'), onTap: () => Navigator.pop(sheet, 'download')),
         ListTile(leading: const Icon(Icons.add_reaction_outlined), title: const Text('React'), onTap: () => Navigator.pop(sheet, 'react')),
         if (properties['can_get_statistics'] == true) ListTile(leading: const Icon(Icons.bar_chart), title: const Text('Post statistics'), onTap: () => Navigator.pop(sheet, 'stats')),
@@ -1486,6 +1579,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       switch (action) {
         case 'reply': setState(() => _replyTo = message);
         case 'copy': await Clipboard.setData(ClipboardData(text: text));
+        case 'post-link':
+          final link = await _telegramPostLink(chat, id);
+          if (!_valid || _chatId != chat) return;
+          await Clipboard.setData(ClipboardData(text: link.toString()));
+          if (_valid && _chatId == chat) _communityNotice(link.path.startsWith('/c/')
+              ? 'Post link copied. Only members can open it.' : 'Post link copied.');
         case 'download': await _downloadVideo(message);
         case 'forward': await _forwardPost(chat, id, message);
         case 'cover': await _replaceVideoCover(chat, id, message);
@@ -1541,7 +1640,13 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             'reaction_type': {'@type': 'reactionTypeEmoji', 'emoji': choice},
             if (!alreadyChosen) ...{'is_big': false, 'update_recent_reactions': true}});
       }
-    } catch (_) { _communityNotice('Telegram could not complete this post action.'); }
+    } on FormatException catch (error) {
+      if (_valid && _chatId == chat) _communityNotice(error.message);
+    } catch (_) {
+      if (_valid && _chatId == chat) _communityNotice(action == 'cover'
+        ? 'Telegram could not replace this video cover. Try a different photo.'
+        : 'Telegram could not complete this post action.');
+    }
   }
   Future<void> _searchInChat() async{
     final id=_chatId;
@@ -1808,6 +1913,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final direct = _browse && !widget.videosOnly && seconds > 0 && seconds < 60;
       final image = direct ? null : _messageImage(typed);
       final posterFuture = image == null ? Future<String?>.value(null) : _cachedImage(image);
+      final onlinePoster = direct ? null : widget.premierePoster?.call();
       final file=_videoFile(typed);
       if(file is! Map||file['id'] is! int||file['size'] is! int||(file['size'] as int)<=0)throw StateError('No media file');
       final declaredMime=media['mime_type']?.toString()??'';
@@ -1839,12 +1945,19 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           onTelegramShare: widget.shareVideo,
           telegramPoster: FutureBuilder<String?>(
             future: posterFuture,
-            builder: (_, snapshot) => snapshot.data == null ? fallback :
-              Image.file(File(snapshot.data!), fit: BoxFit.contain,
-                errorBuilder: (_, __, ___) => fallback),
+            builder: (_, snapshot) {
+              final backup = onlinePoster == null ? fallback : FutureBuilder<String?>(
+                future: onlinePoster,
+                builder: (_, poster) => poster.data == null ? fallback : Image.network(
+                  poster.data!, fit: BoxFit.contain, errorBuilder: (_, __, ___) => fallback),
+              );
+              final path = snapshot.data;
+              return path == null ? backup : Image.file(File(path), fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) => backup);
+            },
           ),
           localTelegramDetails: _videoSize(typed),
-          localTelegramQuality: media['height'] is int && (media['height'] as int) > 0 ? '${media['height']}p' : '',
+          localTelegramQuality: widget.premiereQuality.isNotEmpty ? widget.premiereQuality : media['height'] is int && (media['height'] as int) > 0 ? '${media['height']}p' : '',
           localTelegramDuration: seconds > 0 ? '${seconds ~/ 3600}h ${(seconds % 3600) ~/ 60}m' : '',
           player: player,
         );
@@ -1864,7 +1977,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _searchDebounce?.cancel();_searchGeneration++;_imageCache.clear();
     _saveReadTimer?.cancel();
     _chatScroll.dispose();
-    _input.dispose();_search.dispose();_compose.dispose();
+    _input.dispose();_lastName.dispose();_search.dispose();_compose.dispose();
     unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());unawaited(_messageSub?.cancel());
     unawaited(()async{
       try{await _range?.close();}
@@ -1890,7 +2003,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final phone=_state=='authorizationStateWaitPhoneNumber';
     final password=_state=='authorizationStateWaitPassword';
     final email=_state=='authorizationStateWaitEmailAddress';
-    final input=phone||password||email||const ['authorizationStateWaitCode','authorizationStateWaitEmailCode'].contains(_state);
+    final registration = _state == 'authorizationStateWaitRegistration';
+    final terms = _td.registrationTerms;
+    final termsText = terms?['text'];
+    final input=registration||phone||password||email||const ['authorizationStateWaitCode','authorizationStateWaitEmailCode'].contains(_state);
     final intercept=_browse&&(widget.onExit!=null||_chatId!=null||_opening);
     return PopScope<Object?>(canPop:!intercept,onPopInvokedWithResult:(didPop,_){if(!didPop&&intercept)unawaited(_goBack());},
       child:Scaffold(
@@ -1928,15 +2044,23 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           ]),
         if(_browse&&_opening)IconButton(tooltip:'Close video',icon:const Icon(Icons.close),onPressed:()=>unawaited(_closeVideo())),
         if (_browse && !widget.groupsOnly && _chatId == null && _state == 'authorizationStateReady')
-          IconButton(tooltip: 'New group', icon: const Icon(Icons.group_add_outlined),
-            onPressed: _browseBusy || _manageBusy ? null : () => unawaited(_createCommunity(false))),
+          PopupMenuButton<String>(
+            tooltip: 'Telegram options',
+            enabled: !_browseBusy && !_manageBusy,
+            onSelected: (action) => unawaited(action == 'sync'
+                ? _syncTelegramContacts() : _createCommunity(false)),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'group', child: Text('New group')),
+              PopupMenuItem(value: 'sync', child: Text('Sync contacts')),
+            ],
+          ),
         if(_browse&&_chatId==null&&!_opening&&_state=='authorizationStateReady')IconButton(tooltip:'Refresh',icon:const Icon(Icons.refresh),onPressed:_browseBusy?null:()=>unawaited(_chatId==null?_loadChats():_loadMessages({'id':_chatId,'title':_chatTitle}))),
       ]),
       body:SafeArea(child:_browse&&!_opening&&_state=='authorizationStateReady'?_browser():Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:440),child:Column(
         mainAxisSize:MainAxisSize.min,children:[
           Container(width:88,height:88,padding:const EdgeInsets.all(5),decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(24),border:Border.all(color:AppThemes.kGreen.withValues(alpha:.55))),child:ClipRRect(borderRadius:BorderRadius.circular(19),child:Image.asset('assets/icon/logo.png',fit:BoxFit.cover))),
           const SizedBox(height:20),const Text('MayaJaal',style:TextStyle(fontFamily:'Roboto',fontSize:34,fontWeight:FontWeight.w800,letterSpacing:-1.2)),
-          const SizedBox(height:6),Text(_opening?'Preparing your video':_state=='authorizationStateReady'?'Telegram connected':'Connect Telegram',style:const TextStyle(fontSize:20,fontWeight:FontWeight.w600,color:AppThemes.kGreen)),
+          const SizedBox(height:6),Text(_opening?'Preparing your video':_state=='authorizationStateReady'?'Telegram connected':registration?'Create your Telegram account':'Connect Telegram',style:const TextStyle(fontSize:20,fontWeight:FontWeight.w600,color:AppThemes.kGreen)),
           const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
           if(!_ownsSession&&!_waitingSession&&!_opening) TextButton(onPressed:()=>unawaited(_start()),child:const Text('Retry connection')),
           if(!_browse&&!_opening&&_state=='authorizationStateReady') TextButton(onPressed:()=>unawaited(_openVideo()),child:const Text('Retry video')),
@@ -1945,10 +2069,38 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             const SizedBox(height:16),
             if(phone)Padding(padding:const EdgeInsets.only(bottom:12),child:OutlinedButton(onPressed:_busy?null:_pickCountry,child:Row(children:[Text(_country.flag,style:const TextStyle(fontSize:26)),const SizedBox(width:10),Expanded(child:Text(_country.name)),Text(_country.dial),const Icon(Icons.arrow_drop_down)]))),
              TextField(controller:_input,obscureText:password,
+              maxLength: registration ? 64 : null,
               autocorrect:false,enableSuggestions:false,autofillHints:phone?const [AutofillHints.telephoneNumber]:_state=='authorizationStateWaitCode'?const [AutofillHints.oneTimeCode]:null,
-              keyboardType:phone?TextInputType.phone:email?TextInputType.emailAddress:password?TextInputType.text:TextInputType.number,
-              decoration:InputDecoration(prefixText:phone?_country.dial+' ':null,labelText:phone?'Mobile number':password?'Telegram two-step password':email?'Telegram email address':'Telegram verification code')),
-            const SizedBox(height:16),SizedBox(width:double.infinity,child:FilledButton(onPressed:_busy?null:_submit,child:Text(_busy?'Connecting…':phone?'Request verification code':'Verify and continue'))),
+              keyboardType:phone?TextInputType.phone:email?TextInputType.emailAddress:registration?TextInputType.name:password?TextInputType.text:TextInputType.number,
+              decoration:InputDecoration(prefixText:phone?_country.dial+' ':null,labelText:phone?'Mobile number':password?'Telegram two-step password':email?'Telegram email address':registration?'First name':'Telegram verification code')),
+            if (phone) TextButton.icon(
+              onPressed: _busy ? null : _chooseTelegramPhone,
+              icon: const Icon(Icons.sim_card_outlined),
+              label: const Text('Use a phone number from this device'),
+            ),
+            if (registration) ...[
+              const SizedBox(height: 12),
+              TextField(controller: _lastName, keyboardType: TextInputType.name,
+                maxLength: 64, decoration: const InputDecoration(labelText: 'Last name (optional)')),
+              if (termsText is Map && termsText['text'] is String)
+                SizedBox(height: 140, child: Scrollbar(child: SingleChildScrollView(
+                  child: Text(termsText['text'] as String, style: const TextStyle(height: 1.45)),
+                ))),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _acceptedTelegramTerms,
+                onChanged: _busy ? null : (value) => setState(() => _acceptedTelegramTerms = value == true),
+                title: const Text('I accept the Telegram Terms of Service'),
+                subtitle: terms?['min_user_age'] is int && (terms!['min_user_age'] as int) > 0
+                    ? Text('I confirm I am at least ${terms['min_user_age']} years old.') : null,
+              ),
+            ],
+            const SizedBox(height: 16),
+            SizedBox(width: double.infinity, child: FilledButton(
+              onPressed: _busy || (registration && !_acceptedTelegramTerms) ? null : _submit,
+              child: Text(_busy ? 'Connecting…' : phone ? 'Request verification code' :
+                registration ? 'Create account' : 'Verify and continue'),
+            )),
             if(_state=='authorizationStateWaitCode'||_state=='authorizationStateWaitEmailCode')Padding(padding:const EdgeInsets.only(top:12),child:Text(_td.deliveryHint.isEmpty?'Check the delivery method shown by Telegram, then enter the code here.':_td.deliveryHint,textAlign:TextAlign.center)),
           ],
           const SizedBox(height:12),

@@ -758,18 +758,33 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
   final messenger = ScaffoldMessenger.of(context);
   try {
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null) throw Exception('Login required');
-    final token = await user.getIdToken();
-    if (token == null || token.isEmpty) throw Exception('Login required');
-    final response = await http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
-      headers: {'Authorization':'Bearer $token','Content-Type':'application/json',
-        'X-Maya-Catalog-Rewards':'1'},
-      body: jsonEncode({'source':source.toString()})).timeout(const Duration(seconds: 15));
-    final data = jsonDecode(response.body);
-    if (response.statusCode != 200 || data is! Map || data['success'] != true) {
-      if (response.statusCode == 403) throw Exception('This title is not approved for referral sharing.');
-      throw Exception('Referral service is not available.');
+    if (user == null) throw const FormatException('Sign in to MayaJaal to create a referral link.');
+    Future<http.Response> createLink({bool refresh = false}) async {
+      final token = await user.getIdToken(refresh);
+      if (token == null || token.isEmpty || FirebaseAuth.instance.currentUser?.uid != user.uid) {
+        throw const FormatException('Sign in to MayaJaal to create a referral link.');
+      }
+      return http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
+        headers: {'Authorization':'Bearer $token','Content-Type':'application/json',
+          'X-Maya-Catalog-Rewards':'1'},
+        body: jsonEncode({'source':source.toString()})).timeout(const Duration(seconds: 15));
     }
+    var response = await createLink();
+    if (response.statusCode == 401) response = await createLink(refresh: true);
+    switch (response.statusCode) {
+      case 401:
+        throw const FormatException('MayaJaal could not verify your login. Sign in again and retry.');
+      case 400:
+        throw const FormatException('The referral service does not recognize this source.');
+      case 403:
+      case 404:
+        throw const FormatException('Referral sharing is unavailable for this title.');
+      case 429:
+        throw const FormatException('Too many links created. Try again in a minute.');
+    }
+    if (response.statusCode != 200) throw const HttpException('Referral service unavailable.');
+    final data = jsonDecode(response.body);
+    if (data is! Map || data['success'] != true) throw const HttpException('Referral service unavailable.');
     final link = Uri.tryParse(data['url'].toString());
     final eligible = data['earningsEnabled'] == true;
     if (link == null || link.host != 'www.mayajaal.online' ||
@@ -786,9 +801,9 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
     }
   } catch (error) {
     if (context.mounted) messenger.showSnackBar(SnackBar(content: Text(
-      error.toString().replaceFirst('Exception: ', '').startsWith('This title')
-        ? 'MayaJaal sharing is unavailable for this title. No link was shared.'
-        : 'Could not create a MayaJaal referral link. Check your login and try again.')));
+      error is FormatException
+        ? error.message
+        : 'The referral service could not create a link. Try again shortly.')));
   }
 }
 
@@ -1133,7 +1148,9 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
     final link=Uri.tryParse(row['messageUrl']?.toString()??'');
     final allowed=link!=null&&link.scheme=='https'&&link.host=='t.me'&&!link.hasPort&&link.userInfo.isEmpty&&!link.hasQuery&&!link.hasFragment&&RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$').hasMatch(link.path);
     await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(uid:uid,
-      messageUrl:allowed?link.toString():'',title:row['title']?.toString()??'Telegram',videosOnly:true)));
+      messageUrl:allowed?link.toString():'',title:row['title']?.toString()??'Telegram',videosOnly:true,
+      premierePoster: () => _premiereMatchingPoster(row),
+      premiereQuality: row['quality']?.toString() ?? '')));
     return;
   }
   if(row['playbackAvailable']!=true)return;
@@ -1153,6 +1170,8 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
       if(!valid(message,RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$')))throw StateError('Invalid Telegram source');
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(uid:uid,messageUrl:message.toString(),
         title:row['title']?.toString()??'Telegram',videosOnly:true,premiereAds:true,
+        premierePoster: () => _premiereMatchingPoster(row),
+        premiereQuality: row['quality']?.toString() ?? '',
         shareVideo:(context) => _mayaCatalogShareSheet(context,
           Uri.https('www.mayajaal.online', '/premiere/${row['id']}'), row['title']?.toString() ?? 'MayaJaal Premiere'))));
       return;
@@ -1639,10 +1658,16 @@ String _premiereArtworkKey(String title) =>
 
 ({String title, String year}) _premiereArtworkQuery(Map<String, dynamic> row) {
   final raw = (row['seriesTitle'] ?? row['title'] ?? '').toString().trim();
-  final release = RegExp(r'(?:^|[^0-9])((?:19|20)\d{2})(?=[^0-9]|$)').firstMatch(raw);
+  final technicalSuffix = RegExp(r'(?<![A-Za-z0-9])(?:2160p|1080p|720p|480p|360p|4k|S\d{1,2}[ ._-]*E\d{1,3})(?![A-Za-z0-9])',
+      caseSensitive: false).firstMatch(raw);
+  final titleAndYear = technicalSuffix == null ? raw : raw.substring(0, technicalSuffix.start);
+  final years = RegExp(r'(?<![0-9])((?:19|20)\d{2})(?![0-9])').allMatches(titleAndYear);
+  final release = years.isEmpty ? null : years.last;
   final releaseYear = row['year']?.toString() ?? '';
-  final year = RegExp(r'^(?:19|20)\d{2}$').hasMatch(releaseYear) ? releaseYear : release?.group(1) ?? '';
-  final name = (release == null ? raw : raw.substring(0, release.start))
+  final hasExplicitYear = RegExp(r'^(?:19|20)\d{2}$').hasMatch(releaseYear);
+  final year = hasExplicitYear ? releaseYear : release?.group(1) ?? '';
+  final hasReleaseSuffix = release != null && (!hasExplicitYear || release.group(1) == releaseYear);
+  final name = (hasReleaseSuffix ? titleAndYear.substring(0, release.start) : titleAndYear)
       .replaceFirst(RegExp(r'\bS\d{1,2}\s*E\d{1,3}\b.*$', caseSensitive: false), '')
       .replaceAll(RegExp(r'[._]+'), ' ').replaceFirst(RegExp(r'[(\[ -]+$'), '').trim();
   return (title: name, year: year);
@@ -1665,7 +1690,7 @@ Map<String,dynamic> _premiereDisplayRow(Map row) {
 Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   final query = _premiereArtworkQuery(row);
   final normalized = _premiereArtworkKey(query.title);
-  if (row['draft'] == true || normalized.length < 3 || query.year.isEmpty) return null;
+  if (normalized.length < 3 || query.year.isEmpty) return null;
   final key = '${row['category']}|$normalized|${query.year}';
   final now = DateTime.now();
   final cached = _premierePosterLookups[key];
@@ -1683,6 +1708,10 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
         final title = _premiereArtworkQuery({'title': item.title, 'year': item.year});
         if (title.year == query.year && _premiereArtworkKey(title.title) == normalized &&
             poster != null && poster.scheme == 'https' && poster.host.isNotEmpty && poster.userInfo.isEmpty) {
+          if (poster.host == 'image.tmdb.org' &&
+              RegExp(r'^/t/p/(?:w\d+|original)/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp)$').hasMatch(poster.path)) {
+            return poster.replace(path: poster.path.replaceFirst(RegExp(r'/t/p/[^/]+/'), '/t/p/w780/')).toString();
+          }
           return poster.toString();
         }
       }
@@ -1739,17 +1768,16 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
             return const Center(child:SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:1.5)));
           }
           final data=snapshot.data;
-          if(data==null) {
-            return const Center(child:Icon(Icons.movie_outlined));
-          }
+          final online = poster.data;
+          final fallback = online == null ? const Center(child: Icon(Icons.movie_outlined)) :
+            Image.network(online, fit: widget.fit,
+              errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.movie_outlined)));
+          if (data == null) return fallback;
           return Image.memory(data,fit:widget.fit,gaplessPlayback:false,
-            errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined)));
+            errorBuilder: (_, __, ___) => fallback);
         },
         );
-        if (poster.data == null || FirebaseAuth.instance.currentUser?.uid != widget.uid) return thumbnail;
-        return Image.network(poster.data!, fit: BoxFit.cover,
-          loadingBuilder: (_, child, loading) => loading == null ? child : thumbnail,
-          errorBuilder: (_, __, ___) => thumbnail);
+        return thumbnail;
       }),
     ),
   );
