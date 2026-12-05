@@ -226,6 +226,9 @@ class MayaTelegramNativeScreen extends StatefulWidget {
 
 class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   static bool _sessionBusy=false;
+  static _TdSession? _idleSession;
+  static String? _idleUid;
+  static StreamSubscription<User?>? _idleAuth;
   static const _apiId=int.fromEnvironment('MAYA_TELEGRAM_API_ID');
   static const _apiHash=String.fromEnvironment('MAYA_TELEGRAM_API_HASH');
   static const _storage=FlutterSecureStorage();
@@ -396,9 +399,21 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _sessionBusy=true;
     _ownsSession=true;
     try {
+      final cached=_idleSession;
+      final sameUser=_idleUid==widget.uid;
+      _idleSession=null;_idleUid=null;
+      await _idleAuth?.cancel();_idleAuth=null;
+      if(cached!=null){
+        if(sameUser&&cached.auth=='authorizationStateReady'){
+          _td=cached;
+        }else{await cached.close();}
+      }
+      if(!_valid)throw StateError('Telegram screen closed');
       _authSub=_td.authUpdates.stream.listen((state)=>unawaited(_auth(state)));
       _messageSub=_td.messageUpdates.stream.listen(_onMessageUpdate);
-      await _td.start();
+      if(identical(_td,cached)&&_td.auth=='authorizationStateReady'){
+        await _auth(_td.auth);
+      }else{await _td.start();}
     } catch (_) {
       await _authSub?.cancel();await _messageSub?.cancel();
       try{await _td.close();}finally{
@@ -761,10 +776,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final poster=await posterFuture.timeout(const Duration(seconds:3),onTimeout:()=>null);
       if(!_valid||!identical(_range,range))return;
       final title=_videoTitle.trim().isNotEmpty?_videoTitle.trim():widget.title;
-      final details=[_videoSize(typed),if(seconds>0)'${seconds~/3600}h ${(seconds%3600)~/60}m'].join(' · ');
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>StreamPreviewScreen.telegram(
-        localTelegramPoster:poster??'',localTelegramDetails:details,
-        player:NativeVideoPlayerScreen(videoUrl:url.toString(),title:title,uploader:'Telegram',
+        localTelegramPoster:poster??'',localTelegramDetails:_videoSize(typed),
+        localTelegramQuality:media['height'] is int&&(media['height'] as int)>0?'${media['height']}p':'',
+        localTelegramDuration:seconds>0?'${seconds~/3600}h ${(seconds%3600)~/60}m':'',
+        player:NativeVideoPlayerScreen(videoUrl:url.toString(),title:title,uploader:_chatTitle.isNotEmpty?_chatTitle:'Telegram',
           sourcePageUrl:'',videoId:'',privateTelegram:true,sourceDuration:Duration(seconds:seconds)),
       )));
       if(!_valid)return;
@@ -783,7 +799,21 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());unawaited(_messageSub?.cancel());
     unawaited(()async{
       try{await _range?.close();}
-      finally{if(_ownsSession){try{await _td.close();}finally{_sessionBusy=false;}}}
+      finally{if(_ownsSession){
+        try{
+          if(_td.auth=='authorizationStateReady'&&FirebaseAuth.instance.currentUser?.uid==widget.uid){
+            _idleSession=_td;_idleUid=widget.uid;
+            await _idleAuth?.cancel();
+            _idleAuth=FirebaseAuth.instance.authStateChanges().listen((user){
+              if(user?.uid==_idleUid)return;
+              final old=_idleSession;
+              if(old==null)return;
+              _idleSession=null;_idleUid=null;_sessionBusy=true;
+              unawaited(old.close().whenComplete(()=>_sessionBusy=false));
+            });
+          }else{await _td.close();}
+        }finally{_sessionBusy=false;}
+      }}
     }());
     super.dispose();
   }

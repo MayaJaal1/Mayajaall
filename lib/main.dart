@@ -7915,12 +7915,12 @@ class StreamPreviewScreen extends StatefulWidget {
   // Local Telegram streams are scoped to the current native session and never
   // enter the link resolver, persistent history, or sharing workflow.
   final NativeVideoPlayerScreen? localTelegramPlayer;
-  final String localTelegramPoster, localTelegramDetails;
+  final String localTelegramPoster, localTelegramDetails, localTelegramQuality, localTelegramDuration;
   const StreamPreviewScreen({super.key, required this.targetUrl,
     this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio})
-    :localTelegramPlayer=null,localTelegramPoster='',localTelegramDetails='';
+    :localTelegramPlayer=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen player,
-    this.localTelegramPoster='',this.localTelegramDetails=''})
+    this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
     :localTelegramPlayer=player,targetUrl='',initialTitle='',initialThumbnail='',preferredAudio=null;
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
@@ -7944,6 +7944,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   final MayaPreviewClock _previewClock = MayaPreviewClock();
 
   String _videoSize = '';
+  String _previewQuality='',_previewDuration='',_previewLanguage='';
   String _videoAge = '';
 
   String _thumbnailUrl = '';
@@ -8007,6 +8008,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       _videoTitle=local.title;
       _uploaderName=local.uploader;
       _videoSize=widget.localTelegramDetails;
+      _previewQuality=widget.localTelegramQuality;
+      _previewDuration=widget.localTelegramDuration;
       _startCountdown();
       return;
     }
@@ -8127,7 +8130,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       setState(() {
         if (widget.initialTitle.isEmpty) _videoTitle = detail.title.title;
         if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster;
-        _videoSize = [detail.quality, detail.runtime].where((v) => v.isNotEmpty).join(' · ');
+        _previewQuality=detail.quality;
+        _previewDuration=detail.runtime;
+        final languages=detail.title.languages.map((code)=>MayaContentLanguage.names[code]??code).join(' / ');
+        _previewLanguage=detail.language.isNotEmpty?detail.language:languages;
       });
     } catch (_) {
       // The next page offers source retry; metadata failure never invents a stream.
@@ -8218,6 +8224,13 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               _streamUrl = newUrl;
               if (resolvedTitle.isNotEmpty) _videoTitle = resolvedTitle;
               _uploaderName = data['uploader']?.toString() ?? _uploaderName;
+              _previewQuality=data['quality']?.toString()??'';
+              _previewDuration=data['durationText']?.toString()??'';
+              final duration=data['duration'];
+              if(_previewDuration.isEmpty&&duration is num&&duration>0) _previewDuration='${duration.toInt()~/60}m ${duration.toInt()%60}s';
+              final language=data['language']??data['audioLanguage'];
+              if(language is String)_previewLanguage=language;
+              if(data['sizeBytes'] is int&&(data['sizeBytes'] as int)>0)_videoSize=VideoMetaResolver.formatSize(data['sizeBytes'] as int);
               final apiThumb = _storedVideoThumbnail(data);
               if (apiThumb.isNotEmpty) {
                 _thumbnailUrl = apiThumb;
@@ -8455,7 +8468,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       body:SafeArea(child:SingleChildScrollView(
         padding:const EdgeInsets.fromLTRB(12,8,12,20),
         child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-          ClipRRect(borderRadius:BorderRadius.circular(14),child:AspectRatio(aspectRatio:16/9,
+          Container(padding:const EdgeInsets.all(3),decoration:BoxDecoration(
+            borderRadius:BorderRadius.circular(17),border:Border.all(color:canPlay?AppThemes.kRed:AppThemes.kBorder),
+            boxShadow:[if(canPlay)BoxShadow(color:AppThemes.kRed.withOpacity(.18),blurRadius:14)]),
+            child:ClipRRect(borderRadius:BorderRadius.circular(14),child:AspectRatio(aspectRatio:16/9,
             child:Stack(fit:StackFit.expand,children:[
               const ColoredBox(color:Colors.black),
               if(widget.localTelegramPlayer!=null)
@@ -8472,17 +8488,39 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               if(_isResolving&&_isReadyToPlay&&_resolveError.isEmpty)const Center(child:CircularProgressIndicator()),
               if(_resolveError.isNotEmpty)Center(child:Container(color:Colors.black87,padding:const EdgeInsets.all(12),
                 child:Text(_resolveError,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white)))),
-            ]))),
+            ])))),
           const SizedBox(height:10),
-          Text(_videoTitle,maxLines:3,overflow:TextOverflow.ellipsis,
-            style:const TextStyle(fontSize:20,fontWeight:FontWeight.w800,color:Colors.white)),
-          const SizedBox(height:6),
-          Row(children:[
-            Flexible(child:Text(_uploaderName,overflow:TextOverflow.ellipsis,style:const TextStyle(color:AppThemes.kGreen,fontWeight:FontWeight.w600))),
-            if(_isOwnerVerified)const Padding(padding:EdgeInsets.only(left:4),child:Icon(Icons.verified,size:16,color:AppThemes.kGreen)),
-            if(_videoSize.isNotEmpty)...[const SizedBox(width:10),Flexible(child:Text(_videoSize,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70)))],
-          ]),
-          if(_videoAge.isNotEmpty)Padding(padding:const EdgeInsets.only(top:6),child:Text(_videoAge,style:const TextStyle(color:Colors.white54,fontSize:12))),
+          Container(
+            padding:const EdgeInsets.all(16),
+            decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(18),
+              border:Border.all(color:AppThemes.kBorder)),
+            child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              const Row(children:[Icon(Icons.movie_filter_outlined,color:AppThemes.kGreen,size:19),SizedBox(width:9),
+                Text('Video details',style:TextStyle(fontFamily:'Roboto',fontSize:17,fontWeight:FontWeight.w700))]),
+              const SizedBox(height:14),
+              const Text('File name',style:TextStyle(fontFamily:'Roboto',fontSize:12,color:Colors.white60)),
+              const SizedBox(height:5),
+              Text(_videoTitle,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontFamily:'Roboto',fontSize:18,fontWeight:FontWeight.w800,height:1.35,color:Colors.white)),
+              const SizedBox(height:14),const Divider(height:1,color:Colors.white12),const SizedBox(height:14),
+              Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                Expanded(child:_previewDetailFact(Icons.person_outline,'Uploaded by',_uploaderName,verified:_isOwnerVerified)),
+                const SizedBox(width:12),
+                Expanded(child:_previewDetailFact(Icons.sd_storage_outlined,'File size',_videoSize)),
+              ]),
+              const SizedBox(height:16),
+              Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                Expanded(child:_previewDetailFact(Icons.hd_outlined,'Quality',_previewQuality)),
+                const SizedBox(width:12),
+                Expanded(child:_previewDetailFact(Icons.timer_outlined,'Duration',_previewDuration)),
+              ]),
+              const SizedBox(height:16),
+              _previewDetailFact(Icons.language,'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
+              if(_videoAge.isNotEmpty)...[const SizedBox(height:14),_previewDetailFact(Icons.calendar_today_outlined,'Uploaded',_videoAge)],
+            ])),
+          if(widget.localTelegramPlayer==null)...[
+            const SizedBox(height:12),
+            OutlinedButton.icon(onPressed:_shareStreamDirect,icon:const Icon(Icons.share_outlined),label:const Text('SHARE VIDEO')),
+          ],
           const SizedBox(height:12),
           const MayaAdSlot(key:ValueKey('waiting_above_play')),
           const SizedBox(height:8),

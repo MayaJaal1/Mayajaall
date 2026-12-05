@@ -69,19 +69,36 @@ class MayaCinemaLanguageFilter extends StatelessWidget {
   );
 }
 
+String _mayaAudioCode(String language,String label){
+  final code=MayaContentLanguage.code(language);
+  if(code.isNotEmpty)return code;
+  final labelCode=MayaContentLanguage.code(label);
+  if(labelCode.isNotEmpty)return labelCode;
+  // Some containers omit the language tag and put the full language in the label.
+  final longAliases=MayaContentLanguage.aliases.entries.where((entry)=>entry.value.any((name)=>
+    name.length>=3&&RegExp('(^|[^a-z])'+RegExp.escape(name)+'([^a-z]|\\$)',caseSensitive:false).hasMatch(label))).map((e)=>e.key).toList();
+  return longAliases.length==1?longAliases.first:'';
+}
 Future<void> mayaRestorePlaybackLanguages(BetterPlayerController controller,{String? preferred}) async {
   try {
     final prefs = await SharedPreferences.getInstance();
-    final selected = preferred??prefs.getString('maya_preferred_audio')??'';
+    final selected = MayaContentLanguage.code((preferred?.trim().isNotEmpty==true?preferred:prefs.getString('maya_preferred_audio'))??'');
     var nativeSelected = false;
     if (selected.isNotEmpty) {
-      for (final track in await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId)) {
-        if (MayaContentLanguage.code(track.language) == selected) { nativeSelected = await MayaNativeMediaTracks.select(controller.videoPlayerController?.textureId, track); if (nativeSelected) break; }
+      for(var attempt=0;attempt<3&&!nativeSelected;attempt++){
+        final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId);
+        for(final track in tracks){
+          if(_mayaAudioCode(track.language,track.label)==selected){
+            try{nativeSelected=await MayaNativeMediaTracks.select(controller.videoPlayerController?.textureId,track);}catch(_){}
+            if(nativeSelected)break;
+          }
+        }
+        if(!nativeSelected&&attempt<2)await Future<void>.delayed(const Duration(milliseconds:180));
       }
     }
     if (selected.isNotEmpty && !nativeSelected) {
       for (final track in controller.betterPlayerAsmsAudioTracks ?? <BetterPlayerAsmsAudioTrack>[]) {
-        if (MayaContentLanguage.code(track.language ?? '') == selected) { controller.setAudioTrack(track); break; }
+        if (_mayaAudioCode(track.language??'',track.label??'') == selected) { controller.setAudioTrack(track); break; }
       }
     }
     final subtitles = prefs.getString('maya_preferred_subtitles');
@@ -126,7 +143,7 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
         const Divider(), ListTile(title: Text(cinemaText('audio'), style: const TextStyle(fontWeight: FontWeight.w700))),
         if (audio.isEmpty && nativeAudio.isEmpty) ListTile(title: Text(cinemaText('original')), subtitle: Text(cinemaText('no_audio'))),
         for (final track in nativeAudio) RadioListTile<String>(value: track.key, groupValue: nativeSelected,
-          title: Text(MayaContentLanguage.names[MayaContentLanguage.code(track.language)] ?? track.label),
+          title: Text(MayaContentLanguage.names[_mayaAudioCode(track.language,track.label)] ?? track.label),
           subtitle: Text(track.label), onChanged: (value) async {
             if (value == null) return;
             try {
@@ -134,8 +151,8 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
               if (!changed) { _mayaTrackFailure(sheet); return; }
               if (!sheet.mounted) return;
               final prefs = await SharedPreferences.getInstance();
-              await prefs.setString('maya_preferred_audio', MayaContentLanguage.code(track.language));
-              onAudioChanged?.call(MayaContentLanguage.code(track.language));
+              await prefs.setString('maya_preferred_audio', _mayaAudioCode(track.language,track.label));
+              onAudioChanged?.call(_mayaAudioCode(track.language,track.label));
               if (sheet.mounted) update(() => nativeSelected = track.key);
             } catch (_) { _mayaTrackFailure(sheet); }
           }),
@@ -147,8 +164,8 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
             try {
               controller.setAudioTrack(value);
               final prefs = await SharedPreferences.getInstance();
-              await prefs.setString('maya_preferred_audio', MayaContentLanguage.code(value.language ?? ''));
-              onAudioChanged?.call(MayaContentLanguage.code(value.language??''));
+              await prefs.setString('maya_preferred_audio', _mayaAudioCode(value.language??'',value.label??''));
+              onAudioChanged?.call(_mayaAudioCode(value.language??'',value.label??''));
               if (sheet.mounted) update(() {});
             } catch (_) { _mayaTrackFailure(sheet); }
           }),
