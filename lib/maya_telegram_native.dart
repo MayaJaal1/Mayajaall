@@ -1803,10 +1803,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final filename=media['file_name']?.toString().trim()??'';
       final caption=_messageText(typed).split('\n').first.trim();
       _videoTitle=filename.isNotEmpty?filename:caption.isNotEmpty?caption:widget.title;
-      final image=_messageImage(typed);
+      final duration = media['duration'];
+      final seconds = duration is int && duration > 0 ? duration : 0;
+      final direct = _browse && !widget.videosOnly && seconds > 0 && seconds < 60;
+      final image = direct ? null : _messageImage(typed);
       final posterFuture = image == null ? Future<String?>.value(null) : _cachedImage(image);
-      final posterFallback = _inlineThumbnail(typed,
-          const Center(child: Icon(Icons.movie_outlined, size: 48, color: Colors.white38)));
       final file=_videoFile(typed);
       if(file is! Map||file['id'] is! int||file['size'] is! int||(file['size'] as int)<=0)throw StateError('No media file');
       final declaredMime=media['mime_type']?.toString()??'';
@@ -1820,24 +1821,34 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         const Duration(seconds: 5)).then<void>((_) {}, onError: (Object _) {}));
       final url=await range.start();
       if(!_valid)return;
-      final duration=media['duration'];
-      final seconds=duration is int&&duration>0?duration:0;
-      if(!_valid||!identical(_range,range))return;
-      final title=_videoTitle.trim().isNotEmpty?_videoTitle.trim():widget.title;
-      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>StreamPreviewScreen.telegram(
-        onTelegramShare: widget.shareVideo,
-        telegramPoster: FutureBuilder<String?>(
-          future: posterFuture,
-          builder: (_, snapshot) => snapshot.data == null ? posterFallback :
-            Image.file(File(snapshot.data!), fit: BoxFit.contain,
-              errorBuilder: (_, __, ___) => posterFallback),
-        ),
-        localTelegramDetails:_videoSize(typed),
-        localTelegramQuality:media['height'] is int&&(media['height'] as int)>0?'${media['height']}p':'',
-        localTelegramDuration:seconds>0?'${seconds~/3600}h ${(seconds%3600)~/60}m':'',
-        player:NativeVideoPlayerScreen(videoUrl:url.toString(),title:title,uploader:_chatTitle.isNotEmpty?_chatTitle:'Telegram',
-          sourcePageUrl:'',videoId:'',privateTelegram:true,catalogReferral:widget.catalogReferral,onTelegramShare:widget.shareVideo,telegramAdsAllowed:_communityAds||widget.premiereAds,sourceDuration:Duration(seconds:seconds)),
-      )));
+      if (!_valid || !identical(_range, range)) return;
+      final title = _videoTitle.trim().isNotEmpty ? _videoTitle.trim() : widget.title;
+      final player = NativeVideoPlayerScreen(
+        videoUrl: url.toString(), title: title,
+        uploader: _chatTitle.isNotEmpty ? _chatTitle : 'Telegram',
+        sourcePageUrl: '', videoId: '', privateTelegram: true,
+        catalogReferral: widget.catalogReferral, onTelegramShare: widget.shareVideo,
+        telegramAdsAllowed: _communityAds || widget.premiereAds,
+        sourceDuration: Duration(seconds: seconds),
+      );
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) {
+        if (direct) return player;
+        final fallback = _inlineThumbnail(typed,
+          const Center(child: Icon(Icons.movie_outlined, size: 48, color: Colors.white38)));
+        return StreamPreviewScreen.telegram(
+          onTelegramShare: widget.shareVideo,
+          telegramPoster: FutureBuilder<String?>(
+            future: posterFuture,
+            builder: (_, snapshot) => snapshot.data == null ? fallback :
+              Image.file(File(snapshot.data!), fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) => fallback),
+          ),
+          localTelegramDetails: _videoSize(typed),
+          localTelegramQuality: media['height'] is int && (media['height'] as int) > 0 ? '${media['height']}p' : '',
+          localTelegramDuration: seconds > 0 ? '${seconds ~/ 3600}h ${(seconds % 3600) ~/ 60}m' : '',
+          player: player,
+        );
+      }));
       if(!_valid)return;
       await _closeVideo();
       if(!_browse&&mounted)Navigator.of(context).pop();
