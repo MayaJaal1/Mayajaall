@@ -198,19 +198,92 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     ),
   );
 
+  Set<int> _cachedPostFiles(Iterable<Map<String, dynamic>> posts) {
+    final files = <int>{};
+    for (final post in posts) {
+      final content = post['content'];
+      if (content is! Map) continue;
+      final document = content['document'];
+      final audio = content['audio'];
+      final voice = content['voice_note'];
+      for (final file in [
+        _videoFile(post), _messageImage(post),
+        if (document is Map) document['document'],
+        if (audio is Map) audio['audio'],
+        if (voice is Map) voice['voice'],
+      ]) {
+        if (file is! Map) continue;
+        final id = file['id'], local = file['local'];
+        if (id is int && local is Map && local['can_be_deleted'] == true) files.add(id);
+      }
+    }
+    return files;
+  }
+
+  Future<void> _clearPostFiles(Set<int> files) async {
+    var cleared = 0;
+    for (final file in files) {
+      if (!_valid) return;
+      if (_td._playingFiles.containsKey(file)) continue;
+      try {
+        await _td.request('deleteFile', {'file_id': file}, const Duration(seconds: 5));
+        cleared++;
+      } catch (_) {}
+    }
+    if (_valid) _communityNotice(cleared == files.length
+        ? 'Cached attachments cleared.' : 'Cleared $cleared of ${files.length} cached attachments.');
+  }
+
+  Future<({bool filesOnly, bool clearCache})?> _confirmPostDeletion(
+    int count, {required bool forAll, required bool canClearCache, bool canDelete = true}
+  ) {
+    var clearCache = false;
+    final title = count == 1 ? 'Delete post' : 'Delete $count selected posts';
+    final message = forAll
+        ? 'Delete ${count == 1 ? 'this post' : 'these posts'} for everyone where Telegram allows it?'
+        : 'Delete this post from your chat?';
+    return showDialog<({bool filesOnly, bool clearCache})>(context: context, builder: (dialog) =>
+      StatefulBuilder(builder: (dialog, update) => AlertDialog(
+        title: Text(title),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (canDelete) Text(message),
+          if (canClearCache && canDelete) CheckboxListTile(
+            contentPadding: EdgeInsets.zero, value: clearCache,
+            title: const Text('Also clear cached attachments'),
+            onChanged: (value) => update(() => clearCache = value == true),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
+          if (canClearCache) TextButton(
+            onPressed: () => Navigator.pop(dialog, (filesOnly: true, clearCache: true)),
+            child: const Text('Clear cache only'),
+          ),
+          if (canDelete) FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(dialog).colorScheme.error,
+              foregroundColor: Theme.of(dialog).colorScheme.onError),
+            onPressed: () => Navigator.pop(dialog, (filesOnly: false, clearCache: clearCache)),
+            child: const Text('Delete'),
+          ),
+        ],
+      )));
+  }
+
   Future<void> _deleteSelectedPosts() async {
     final chat = _chatId;
     final selected = _selectedPosts.toList();
     if (!_valid || chat == null || selected.isEmpty || _manageBusy) return;
-    if (!await _communityConfirm(
-          'Delete selected posts',
-          'Delete ${selected.length} selected posts for everyone where Telegram allows it?',
-        ) ||
-        !_valid ||
-        _chatId != chat)
+    final posts = _messages.where((post) => selected.contains(post['id'])).toList();
+    final cached = _cachedPostFiles(posts);
+    final choice = await _confirmPostDeletion(selected.length, forAll: true, canClearCache: cached.isNotEmpty);
+    if (choice == null || !_valid || _chatId != chat) return;
+    if (choice.filesOnly) {
+      await _clearPostFiles(cached);
       return;
+    }
     setState(() => _manageBusy = true);
     var deleted = 0;
+    final removed = <int>{};
     try {
       for (var offset = 0; offset < selected.length; offset += 50) {
         if (!_valid || _chatId != chat) return;
@@ -238,11 +311,16 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
             'revoke': true,
           });
           deleted += ids.length;
+          removed.addAll(ids);
           if (_valid && _chatId == chat)
             setState(() {
               _removeDeletedPosts(ids.toSet());
             });
         }
+      }
+      if (choice.clearCache && _valid && _chatId == chat) {
+        final cleared = _cachedPostFiles(posts.where((row) => removed.contains(row['id'])));
+        if (cleared.isNotEmpty) await _clearPostFiles(cleared);
       }
     } catch (_) {
       _communityNotice(
@@ -538,12 +616,8 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
       'for_album': false,
       'in_message_thread': false,
     });
-    final link = Uri.tryParse(info['link']?.toString() ?? '');
-    if (link == null || link.scheme != 'https' || link.host != 't.me' || link.port != 443 || link.userInfo.isNotEmpty ||
-        link.hasQuery || link.hasFragment ||
-        !RegExp(r'^/(?:c/[1-9][0-9]{0,15}|[A-Za-z][A-Za-z0-9_]{3,31})/[1-9][0-9]{0,15}$').hasMatch(link.path)) {
-      throw const FormatException('Telegram did not provide a link for this post.');
-    }
+    final link = MayaTelegramUi.postLink(Uri.tryParse(info['link']?.toString() ?? ''));
+    if (link == null) throw const FormatException('Telegram did not provide a link for this post.');
     return link;
   }
 
@@ -554,14 +628,10 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
   ) async {
     Uri? source;
     for (final link in _messageLinks(post)) {
-      if (link.scheme == 'https' &&
-          const {
-            'www.mayajaal.online',
-            'mayajaal.online',
-          }.contains(link.host) &&
-          RegExp(
-            r'^/(?:cinema-share/[a-f0-9]{36}|v/[a-f0-9]{8}|premiere/[A-Za-z0-9_-]{1,100})$',
-          ).hasMatch(link.path)) {
+      if (link.scheme == 'https' && link.port == 443 && !link.hasFragment &&
+          const {'www.mayajaal.online', 'mayajaal.online'}.contains(link.host) &&
+          RegExp(r'^/(?:cinema-share/[a-f0-9]{36}|v/[a-f0-9]{8}|premiere/[A-Za-z0-9_-]{1,100})$')
+            .hasMatch(link.path)) {
         source = link;
         break;
       }
@@ -569,81 +639,48 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     if (source == null) {
       final telegramLink = await _telegramPostLink(chat, message);
       if (telegramLink.path.startsWith('/c/')) {
-        throw const FormatException('This post is members-only. Use Copy post link or forward it where Telegram allows.');
+        final premiere = MayaTelegramUi.premierePostId(chat, message);
+        if (premiere == null) {
+          throw const FormatException('This post is members-only. You can copy its Telegram link.');
+        }
+        source = Uri.https('www.mayajaal.online', '/premiere/$premiere');
+      } else {
+        source = telegramLink;
       }
-      source = telegramLink;
     }
-    final user = FirebaseAuth.instance.currentUser;
-    Future<http.Response> requestLink({bool refresh = false}) async {
-      final token = await user?.getIdToken(refresh);
-      if (!_valid || _chatId != chat || FirebaseAuth.instance.currentUser?.uid != user?.uid) {
-        throw StateError('Chat changed');
-      }
-      if (token == null || token.isEmpty) {
-        throw const FormatException('Sign in to MayaJaal to create a share link.');
-      }
-      return http.post(
-        Uri.https('www.mayajaal.online', '/api/catalog-share'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-          'X-Maya-Catalog-Rewards': '1',
-        },
-        body: jsonEncode({'source': source.toString()}),
-      ).timeout(const Duration(seconds: 15));
-    }
-    var response = await requestLink();
-    if (response.statusCode == 401) response = await requestLink(refresh: true);
-    switch (response.statusCode) {
-      case 401:
-        throw const FormatException('Sign in to MayaJaal again to create a share link.');
-      case 400:
-      case 403:
-      case 404:
-        throw const FormatException('MayaJaal could not create a link for this source.');
-      case 429:
-        throw const FormatException('Too many share links created. Try again in a minute.');
-    }
-    if (response.statusCode != 200) throw StateError('Share unavailable');
-    final result = jsonDecode(response.body);
-    final link =
-        result is Map ? Uri.tryParse(result['url']?.toString() ?? '') : null;
-    if (result is! Map ||
-        result['success'] != true ||
-        link == null ||
-        link.scheme != 'https' ||
-        link.host != 'www.mayajaal.online' ||
-        link.userInfo.isNotEmpty ||
-        link.port != 443 ||
-        link.hasFragment ||
-        !RegExp(
-          r'^/(?:cinema-share/[a-f0-9]{36}|v/[a-f0-9]{8})$',
-        ).hasMatch(link.path)) {
-      throw StateError('Share unavailable');
-    }
-    return link.toString();
+    if (!_valid) throw StateError('Telegram session changed');
+    final referral = await mayaCreateCatalogReferral(source);
+    if (!_valid) throw StateError('Telegram session changed');
+    return referral.url.toString();
   }
 
   Future<void> _copyVideoPostLink(BuildContext page, int chat, int message,
       Map<String, dynamic> post) async {
+    final shareTitle = _videoMedia(post)?['file_name']?.toString() ?? 'MayaJaal video';
     final action = await showModalBottomSheet<String>(context: page, showDragHandle: true,
       builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
         ListTile(leading: const Icon(Icons.link_rounded), title: const Text('Copy MayaJaal link'),
           onTap: () => Navigator.pop(sheet, 'maya')),
+        ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal link'),
+          onTap: () => Navigator.pop(sheet, 'share')),
         ListTile(leading: const Icon(Icons.copy_rounded), title: const Text('Copy Telegram post link'),
           onTap: () => Navigator.pop(sheet, 'telegram')),
       ])));
-    if (action == null || !page.mounted || !_valid || _chatId != chat) return;
+    if (action == null || !page.mounted || !_valid) return;
     final messenger = ScaffoldMessenger.of(page);
     try {
-      final link = action == 'maya' ? await _createPostShare(chat, message, post) :
-        (await _telegramPostLink(chat, message)).toString();
-      if (!page.mounted || !_valid || _chatId != chat) return;
+      final link = action == 'telegram' ? (await _telegramPostLink(chat, message)).toString() :
+        await _createPostShare(chat, message, post);
+      if (!page.mounted || !_valid) return;
+      if (action == 'share') {
+        await Share.share('$shareTitle\n$link');
+        return;
+      }
       await Clipboard.setData(ClipboardData(text: link));
       if (page.mounted) messenger.showSnackBar(const SnackBar(content: Text('Link copied.')));
     } catch (error) {
       if (page.mounted) messenger.showSnackBar(SnackBar(content: Text(
-        error is FormatException ? error.message : 'Unable to create this link.')));
+        error is FormatException && error.source == null ? error.message : 'Unable to create this link.')));
     }
   }
 
@@ -709,54 +746,51 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     Map<String, dynamic> post, {
     List<int>? selectedIds,
   }) async {
+    if (!_valid || _chatId != id || _forwarding) return;
+    setState(() => _forwarding = true);
+    try {
+      await _forwardToChats(id, messageId, post, selectedIds: selectedIds);
+    } finally {
+      if (_valid) setState(() => _forwarding = false);
+    }
+  }
+
+  Future<void> _forwardToChats(
+    int id,
+    int messageId,
+    Map<String, dynamic> post, {
+    List<int>? selectedIds,
+  }) async {
     final messageIds = (selectedIds ?? [messageId]).toSet().toList()..sort();
     if (messageIds.isEmpty || messageIds.length > 100) return;
     final batch = messageIds.length > 1;
-    final ids = <int>{};
-    final chats = <Map<String, dynamic>>[];
-    try {
-      final me = await _td.request('getMe', const {}, const Duration(seconds: 4));
-      if (!_valid || _chatId != id) return;
-      final userId = me['id'];
-      if (userId is int) {
-        final saved = await _td.request('createPrivateChat', {'user_id': userId, 'force': false},
-          const Duration(seconds: 4));
-        final savedId = saved['id'];
-        if (savedId is int) {
-          ids.add(savedId);
-          chats.add({...saved, 'title': 'Saved Messages', 'maya_saved_messages': true});
-        }
-      }
-    } catch (_) {}
-    for (final name in ['chatListMain', 'chatListArchive']) {
-      try {
-        final result = await _td.request('getChats', {
-          'chat_list': {'@type': name},
-          'limit': 100,
-        });
-        final rows = result['chat_ids'];
-        if (rows is List) ids.addAll(rows.whereType<int>());
-      } catch (_) {}
-    }
-    ids.removeAll(chats.map((chat) => chat['id']).whereType<int>());
-    final local = {for (final chat in _chats) chat['id']: chat};
-    for (var offset = 0; offset < ids.length; offset += 16) {
-      if (!_valid || _chatId != id) return;
-      final batch = await Future.wait(
-        ids.skip(offset).take(16).map((target) async {
-          try {
-            return local[target] ??
-                await _td.request('getChat', {'chat_id': target});
-          } catch (_) {
-            return null;
-          }
-        }),
-      );
-      chats.addAll(batch.whereType<Map<String, dynamic>>());
-    }
+    Future<Map<String, dynamic>> lookup(String method, Map<String, dynamic> fields) =>
+        _td.request(method, fields, const Duration(seconds: 5))
+          .catchError((Object _) => <String, dynamic>{});
+    final saved = await _savedMessagesChat();
     if (!_valid || _chatId != id) return;
+    final chats = <int, Map<String, dynamic>>{
+      if (saved != null) saved['id'] as int: saved,
+      for (final chat in _chats)
+        if (chat['id'] is int && chat['id'] != saved?['id']) chat['id'] as int: chat,
+    };
+    if (chats.length <= 1) {
+      final lists = await Future.wait(['chatListMain', 'chatListArchive'].map((list) =>
+        lookup('getChats', {'chat_list': {'@type': list}, 'limit': 35})));
+      if (!_valid || _chatId != id) return;
+      final known = <int>{
+        for (final result in lists)
+          if (result['chat_ids'] is List) ...(result['chat_ids'] as List).whereType<int>(),
+      }..remove(saved?['id']);
+      final rows = await Future.wait(known.map((target) => lookup('getChat', {'chat_id': target})));
+      if (!_valid || _chatId != id) return;
+      for (final row in rows) {
+        if (row['id'] case final int target) chats.putIfAbsent(target, () => row);
+      }
+    }
     final selected = <int>{};
     var query = '', comment = '';
+    var searched = <int>{};
     var searchGeneration = 0;
     var silent = false, copy = false, open = false, withMayaLink = false;
     DateTime? schedule;
@@ -772,35 +806,56 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                     padding: EdgeInsets.only(
                       bottom: MediaQuery.viewInsetsOf(sheet).bottom,
                     ),
-                    child: SizedBox(
-                      height: MediaQuery.sizeOf(sheet).height * .64,
+                    child: FractionallySizedBox(
+                      heightFactor: .85,
                       child: Column(
                         children: [
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 18),
                             child: TextField(
                               decoration: const InputDecoration(
-                                labelText: 'Find a destination chat',
+                                hintText: 'Search chats or contacts',
                                 prefixIcon: Icon(Icons.search),
                               ),
                               onChanged: (value) async {
                                 final generation = ++searchGeneration;
-                                final term = value.trim();
-                                update(() => query = term.toLowerCase());
+                                final term = value.trim().replaceFirst(RegExp(r'^@'), '');
+                                update(() {
+                                  query = term.toLowerCase();
+                                  searched = {};
+                                });
                                 if (term.length < 2) return;
                                 await Future<void>.delayed(const Duration(milliseconds: 300));
                                 if (!sheet.mounted || generation != searchGeneration || !_valid || _chatId != id) return;
                                 try {
-                                  final found = await _td.request('searchChats',
-                                    {'query': term, 'limit': 30}, const Duration(seconds: 5));
-                                  final ids = found['chat_ids'];
-                                  if (ids is! List) return;
-                                  final known = chats.map((row) => row['id']).toSet();
-                                  final rows = await Future.wait(ids.whereType<int>().where((target) => !known.contains(target))
-                                    .map((target) => _td.request('getChat', {'chat_id': target}, const Duration(seconds: 5))
-                                      .catchError((Object _) => <String,dynamic>{})));
+                                  final results = await Future.wait([
+                                    lookup('searchChats', {'query': term, 'limit': 30}),
+                                    lookup('searchChatsOnServer', {'query': term, 'limit': 30}),
+                                    lookup('searchContacts', {'query': term, 'limit': 20}),
+                                  ]);
                                   if (!sheet.mounted || generation != searchGeneration || !_valid || _chatId != id) return;
-                                  update(() => chats.addAll(rows.where((row) => row['id'] is int)));
+                                  final chatIds = <int>{
+                                    for (final result in results.take(2))
+                                      if (result['chat_ids'] is List) ...(result['chat_ids'] as List).whereType<int>(),
+                                  };
+                                  final users = results.last['user_ids'];
+                                  final rows = await Future.wait([
+                                    for (final target in chatIds.take(40))
+                                      if (!chats.containsKey(target)) lookup('getChat', {'chat_id': target}),
+                                    if (users is List)
+                                      for (final user in users.whereType<int>())
+                                        lookup('createPrivateChat', {'user_id': user, 'force': true}),
+                                  ]);
+                                  if (!sheet.mounted || generation != searchGeneration || !_valid || _chatId != id) return;
+                                  update(() {
+                                    searched = chatIds;
+                                    for (final row in rows) {
+                                      final target = row['id'];
+                                      if (target is! int) continue;
+                                      searched.add(target);
+                                      chats.putIfAbsent(target, () => row);
+                                    }
+                                  });
                                 } catch (_) {}
                               },
                             ),
@@ -808,8 +863,8 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                           Expanded(
                             child: ListView(
                               children: [
-                                for (final chat in chats)
-                                  if ((chat['title']?.toString() ?? '')
+                                for (final chat in chats.values)
+                                  if (searched.contains(chat['id']) || (chat['title']?.toString() ?? '')
                                       .toLowerCase()
                                       .contains(query))
                                     CheckboxListTile(
@@ -838,6 +893,10 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 18),
                             child: TextField(
+                              minLines: 1,
+                              maxLines: 3,
+                              keyboardType: TextInputType.multiline,
+                              textInputAction: TextInputAction.newline,
                               decoration: const InputDecoration(
                                 labelText: 'Add a comment',
                               ),
@@ -1018,7 +1077,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
           deliveredPosts += rows.whereType<Map>().length;
         }
         forwarded++;
-        destination ??= chats.firstWhere((chat) => chat['id'] == target);
+        destination ??= chats[target];
         if (formatted != null) {
           try {
             await _td.request('sendMessage', {

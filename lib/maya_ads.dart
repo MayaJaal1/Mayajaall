@@ -365,6 +365,7 @@ class MayaAdSlot extends StatefulWidget {
 }
 class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
   bool foreground = true, failed = false;
+  bool _creativeLoaded = false;
   MethodChannel? _channel;
   int? _viewId;
   Timer? _timeout;
@@ -424,7 +425,13 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     if (widget.nativeAd != oldWidget.nativeAd || widget.mrec != oldWidget.mrec || widget.cover != oldWidget.cover) { failed = false; _retry?.cancel(); _attempt = 0; _forgetView(); }
     if (!widget.active) _retry?.cancel();
   }
-  void _forgetView() { _timeout?.cancel(); _channel?.setMethodCallHandler(null); _channel = null; _viewId = null; }
+  void _forgetView() {
+    _timeout?.cancel();
+    _channel?.setMethodCallHandler(null);
+    _channel = null;
+    _viewId = null;
+    _creativeLoaded = false;
+  }
   void _onView(int id) {
     if (!mounted) return;
     _channel?.setMethodCallHandler(null); _timeout?.cancel();
@@ -439,6 +446,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
       if (call.method == 'loaded') {
         _timeout?.cancel();
         _attempt = 0;
+        if (!_creativeLoaded) setState(() => _creativeLoaded = true);
         MayaAds.deliveryStatus.value = '${call.arguments ?? 'Ad network'}: ${widget.nativeAd ? 'Native ad loaded' : widget.mrec ? 'MREC loaded' : widget.cover ? 'Cover loaded' : 'Banner loaded'}';
         _record(MayaAds.deliveryStatus.value);
       }
@@ -475,7 +483,8 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
       }
       _widthNote = null;
       return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Text('Sponsored', style: TextStyle(fontSize: 10, color: Colors.white54)),
+        if (_creativeLoaded)
+          const Text('Sponsored', style: TextStyle(fontSize: 10, color: Colors.white54)),
         SizedBox(height: widget.nativeAd ? 320 : widget.mrec ? 250 : widget.cover ? 157 : 50, width: widget.nativeAd ? box.maxWidth : (widget.mrec || widget.cover) ? 300 : 320,
           child: AndroidView(key: ValueKey('$_generation:${widget.nativeAd}:${widget.mrec}:${widget.cover}'), viewType: 'mayajaal/inmobi_slot', creationParams: {'native': widget.nativeAd, 'mrec': widget.mrec, 'cover': widget.cover}, creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: _onView)),
       ]));

@@ -739,71 +739,92 @@ Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
       content: Text('Copy a MayaJaal catalog referral link first.')));
     return;
   }
-  await _mayaCatalogShareSheet(context, uri, 'MayaJaal Cinema', allowOriginal: false);
+  await _mayaCatalogShareSheet(context, uri, 'MayaJaal Cinema');
 }
 
-Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title, {bool allowOriginal = false}) async {
+Future<({Uri url, bool eligible})> mayaCreateCatalogReferral(Uri source) async {
+  final user = FirebaseAuth.instance.currentUser;
+  if (user == null) throw const FormatException('Sign in to MayaJaal to create a share link.');
+  Future<http.Response> request({bool refresh = false}) async {
+    final token = await user.getIdToken(refresh);
+    if (token == null || token.isEmpty || FirebaseAuth.instance.currentUser?.uid != user.uid) {
+      throw const FormatException('Sign in to MayaJaal to create a share link.');
+    }
+    return http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
+      headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json',
+        'X-Maya-Catalog-Rewards': '1'},
+      body: jsonEncode({'source': source.toString()})).timeout(const Duration(seconds: 15));
+  }
+  var response = await request();
+  if (response.statusCode == 401) response = await request(refresh: true);
+  if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
+    throw const FormatException('Your MayaJaal account changed. Open the share menu again.');
+  }
+  switch (response.statusCode) {
+    case 401:
+      throw const FormatException('MayaJaal could not verify your login. Sign in again and retry.');
+    case 400:
+      throw const FormatException('The share service does not recognize this source.');
+    case 403:
+    case 404:
+      throw const FormatException('A MayaJaal share link is unavailable for this post.');
+    case 429:
+      throw const FormatException('Too many links created. Try again in a minute.');
+  }
+  if (response.statusCode != 200) throw const HttpException('Referral service unavailable.');
+  final data = jsonDecode(response.body);
+  if (data is! Map || data['success'] != true) throw const HttpException('Referral service unavailable.');
+  final link = Uri.tryParse(data['url']?.toString() ?? '');
+  if (link == null || link.host != 'www.mayajaal.online' || !_mayaCatalogReferralLink(link)) {
+    throw const HttpException('Invalid referral link.');
+  }
+  final signed = _isMayaCatalogAlias(link) || _mayaCatalogReferralLink(link, hostedOnly: true);
+  return (url: link, eligible: signed && data['earningsEnabled'] == true);
+}
+
+Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title, {Uri? telegramPost}) async {
   final action = await showModalBottomSheet<String>(
     context: context,
+    showDragHandle: true,
     builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
-      const ListTile(title: Text('Share title'), subtitle: Text('Eligible links earn from verified playback.')),
-      ListTile(leading: const Icon(Icons.copy), title: const Text('Copy MayaJaal referral link'),
+      ListTile(title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis)),
+      ListTile(leading: const Icon(Icons.copy_rounded), title: const Text('Copy MayaJaal link'),
         onTap: () => Navigator.pop(sheet, 'copy')),
-      ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal referral link'),
+      ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal link'),
         onTap: () => Navigator.pop(sheet, 'share')),
+      if (telegramPost != null)
+        ListTile(leading: const Icon(Icons.link_rounded), title: const Text('Copy Telegram post link'),
+          subtitle: telegramPost.path.startsWith('/c/') ? const Text('Members only') : null,
+          onTap: () => Navigator.pop(sheet, 'telegram')),
     ])),
   );
   if (action == null || !context.mounted) return;
-  if (action != 'copy' && action != 'share') return;
   final messenger = ScaffoldMessenger.of(context);
   try {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) throw const FormatException('Sign in to MayaJaal to create a referral link.');
-    Future<http.Response> createLink({bool refresh = false}) async {
-      final token = await user.getIdToken(refresh);
-      if (token == null || token.isEmpty || FirebaseAuth.instance.currentUser?.uid != user.uid) {
-        throw const FormatException('Sign in to MayaJaal to create a referral link.');
-      }
-      return http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
-        headers: {'Authorization':'Bearer $token','Content-Type':'application/json',
-          'X-Maya-Catalog-Rewards':'1'},
-        body: jsonEncode({'source':source.toString()})).timeout(const Duration(seconds: 15));
+    if (action == 'telegram' && telegramPost != null) {
+      await Clipboard.setData(ClipboardData(text: telegramPost.toString()));
+      if (context.mounted) messenger.showSnackBar(const SnackBar(content: Text('Telegram post link copied.')));
+      return;
     }
-    var response = await createLink();
-    if (response.statusCode == 401) response = await createLink(refresh: true);
-    switch (response.statusCode) {
-      case 401:
-        throw const FormatException('MayaJaal could not verify your login. Sign in again and retry.');
-      case 400:
-        throw const FormatException('The referral service does not recognize this source.');
-      case 403:
-      case 404:
-        throw const FormatException('Referral sharing is unavailable for this title.');
-      case 429:
-        throw const FormatException('Too many links created. Try again in a minute.');
-    }
-    if (response.statusCode != 200) throw const HttpException('Referral service unavailable.');
-    final data = jsonDecode(response.body);
-    if (data is! Map || data['success'] != true) throw const HttpException('Referral service unavailable.');
-    final link = Uri.tryParse(data['url'].toString());
-    final eligible = data['earningsEnabled'] == true;
-    if (link == null || link.host != 'www.mayajaal.online' ||
-        !_mayaCatalogReferralLink(link) ||
-        (eligible != (_isMayaCatalogAlias(link) || _mayaCatalogReferralLink(link, hostedOnly: true)))) {
-      throw Exception('Invalid referral link');
-    }
-    if (!context.mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+    final referral = await mayaCreateCatalogReferral(source);
+    if (!context.mounted) return;
     if (action == 'copy') {
-      await Clipboard.setData(ClipboardData(text:link.toString()));
-      if (context.mounted) messenger.showSnackBar(SnackBar(content:Text(eligible ? 'Eligible referral copied. Verified views may earn; payouts require approval.' : 'Referral copied.')));
+      await Clipboard.setData(ClipboardData(text: referral.url.toString()));
+      if (context.mounted) messenger.showSnackBar(SnackBar(content: Text(referral.eligible
+        ? 'MayaJaal link copied. Verified views may earn.'
+        : 'MayaJaal link copied.')));
     } else {
-      await Share.share('$title\n$link');
+      await Share.share('$title\n${referral.url}');
     }
   } catch (error) {
-    if (context.mounted) messenger.showSnackBar(SnackBar(content: Text(
-      error is FormatException
-        ? error.message
-        : 'The referral service could not create a link. Try again shortly.')));
+    if (!context.mounted) return;
+    messenger.showSnackBar(SnackBar(
+      content: Text(error is FormatException && error.source == null ? error.message :
+        'MayaJaal could not create a share link right now.'),
+      action: telegramPost == null ? null : SnackBarAction(label: 'Copy Telegram link', onPressed: () {
+        unawaited(Clipboard.setData(ClipboardData(text: telegramPost.toString())));
+      }),
+    ));
   }
 }
 
@@ -1173,7 +1194,8 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
         premierePoster: () => _premiereMatchingPoster(row),
         premiereQuality: row['quality']?.toString() ?? '',
         shareVideo:(context) => _mayaCatalogShareSheet(context,
-          Uri.https('www.mayajaal.online', '/premiere/${row['id']}'), row['title']?.toString() ?? 'MayaJaal Premiere'))));
+          Uri.https('www.mayajaal.online', '/premiere/${row['id']}'), row['title']?.toString() ?? 'MayaJaal Premiere',
+          telegramPost: message))));
       return;
     }
     final url=data is Map&&data['success']==true&&data['playbackUrl'] is String?Uri.tryParse(data['playbackUrl'] as String):null;
@@ -1190,16 +1212,40 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
 
 final _premiereDeletions = ValueNotifier<int>(0);
 final _premiereDeletedIds = <String, Set<String>>{};
+final _premiereDeletionLoads = <String, Future<void>>{};
+
+Future<void> _loadPremiereDeletions(String uid) =>
+    _premiereDeletionLoads.putIfAbsent(uid, () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final saved = prefs.getStringList('maya.premiere.deleted.$uid') ?? const <String>[];
+        if (saved.isEmpty) return;
+        final recent = _premiereDeletedIds[uid] ?? <String>{};
+        _premiereDeletedIds[uid] = {...saved, ...recent};
+        _premiereDeletions.value++;
+      } catch (_) {}
+    });
 
 void mayaTelegramPostsDeleted(String uid, int chatId, Set<int> ids) {
-  if (!chatId.toString().startsWith('-100') || ids.isEmpty) return;
+  if (ids.isEmpty) return;
   final removed = _premiereDeletedIds.putIfAbsent(uid, () => <String>{});
   final before = removed.length;
   for (final id in ids) {
-    final serverId = id >> 20;
-    if (serverId > 0) removed.add('tg_n${chatId.abs()}_$serverId');
+    final premiere = MayaTelegramUi.premierePostId(chatId, id);
+    if (premiere != null) removed.add(premiere);
   }
-  if (removed.length != before) _premiereDeletions.value++;
+  if (removed.length != before) {
+    _premiereDeletions.value++;
+    unawaited(() async {
+      await _loadPremiereDeletions(uid);
+      final recent = _premiereDeletedIds[uid]!;
+      while (recent.length > 1024) { recent.remove(recent.first); }
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setStringList('maya.premiere.deleted.$uid', recent.toList());
+      } catch (_) {}
+    }());
+  }
 }
 
 bool _premiereWasDeleted(String? uid, Object? id) =>
@@ -1285,6 +1331,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       final user = FirebaseAuth.instance.currentUser;
       final token = await user?.getIdToken();
       if (token == null) throw StateError('Sign in required');
+      await _loadPremiereDeletions(user!.uid);
       Future<http.Response> request(bool owner)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{
         'category':_category,'q':_search.text.trim(),'page':'$page',
         if(owner)'view':'owner' else 'ready':'1',if(!owner)'sort':'release',
@@ -1583,6 +1630,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       final user=FirebaseAuth.instance.currentUser;
       final token=await user?.getIdToken();
       if(token==null||user?.uid!=uid)return;
+      await _loadPremiereDeletions(uid!);
       Future<http.Response> getPage(Map<String,String> query)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',query),
         headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
       // Use the public feed for every account, including the owner. An empty
@@ -1828,6 +1876,7 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
     final user=_auth?.currentUser;
     final token=await user?.getIdToken();
     if(token==null||user?.uid!=_uid)return [];
+    await _loadPremiereDeletions(user!.uid);
     final uri=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'q':widget.query,'category':'all','page':'1','ready':'1','sort':'release'});
     final response=await http.get(uri,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
     if(_auth?.currentUser?.uid!=_uid||response.statusCode!=200||response.bodyBytes.length>512*1024)return [];

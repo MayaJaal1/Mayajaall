@@ -278,76 +278,84 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
     }catch(_){_communityNotice('Telegram rejected this action. Check permissions, limits or connection.');}
     finally{if(_valid)setState(()=>_manageBusy=false);}
   }
-  bool _telegramContactMatches(Map<String,dynamic> user, String query) {
-    final usernames = user['usernames'];
-    final active = usernames is Map ? usernames['active_usernames'] : null;
-    final labels = [user['first_name'], user['last_name'], if (active is List) ...active];
-    return labels.whereType<String>().join(' ').toLowerCase().contains(query);
-  }
-
   Future<void> _addTelegramContacts(int id) async {
-    final result = await _td.request('getContacts').catchError((Object _) => <String, dynamic>{});
-    final ids = result['user_ids'];
-    final people = <Map<String, dynamic>>[];
-    if (ids is List) {
-      final list = ids.whereType<int>().toList();
-      for (var index = 0; index < list.length; index += 16) {
-        if (!_valid || _chatId != id) return;
-        final users = await Future.wait(list.skip(index).take(16).map((user) async {
-          try { return await _td.request('getUser', {'user_id': user}); }
-          catch (_) { return null; }
-        }));
-        people.addAll(users.whereType<Map<String, dynamic>>().where((user) =>
-          user['type'] is Map && user['type']['@type'] == 'userTypeRegular'));
+    Future<List<Map<String, dynamic>>> findPeople(String query) async {
+      final found = <int>{};
+      try {
+        final result = await _td.request('searchContacts', {'query': query, 'limit': 80},
+          const Duration(seconds: 5));
+        final ids = result['user_ids'];
+        if (ids is List) found.addAll(ids.whereType<int>());
+      } catch (_) {}
+      if (_valid && RegExp(r'^[A-Za-z][A-Za-z0-9_]{3,31}$').hasMatch(query)) {
+        try {
+          final chat = await _td.request('searchPublicChat', {'username': query},
+            const Duration(seconds: 5));
+          final type = chat['type'];
+          if (type is Map && type['@type'] == 'chatTypePrivate' && type['user_id'] is int) {
+            found.add(type['user_id'] as int);
+          }
+        } catch (_) {}
       }
+      if (!_valid || _chatId != id) return [];
+      final people = await Future.wait(found.map((userId) async {
+        try {
+          final user = await _td.request('getUser', {'user_id': userId}, const Duration(seconds: 4));
+          final type = user['type'];
+          if (user['id'] is int && type is Map && type['@type'] == 'userTypeRegular') return user;
+        } catch (_) {}
+        return null;
+      }));
+      return people.whereType<Map<String, dynamic>>().toList();
     }
+
     if (!_valid || _chatId != id) return;
     final selected = <int>{};
     var query = '';
-    Map<String,dynamic>? publicUser;
-    var searching = false;
     var generation = 0;
+    var syncing = false;
+    var people = findPeople(query);
     final confirmed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) =>
-      StatefulBuilder(builder: (page, change) => Scaffold(
+      StatefulBuilder(builder: (page, update) => Scaffold(
         appBar: AppBar(title: const Text('Add members'), actions: [
-          TextButton(onPressed: selected.isEmpty ? null : () => Navigator.pop(page, true),
+          TextButton(onPressed: selected.isEmpty || syncing ? null : () => Navigator.pop(page, true),
             child: Text(selected.isEmpty ? 'Add' : 'Add ${selected.length}')),
         ]),
         body: SafeArea(child: Column(children: [
-          Padding(padding: const EdgeInsets.all(16), child: TextField(
+          Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 4), child: TextField(
             decoration: const InputDecoration(hintText: 'Contact name or @username', prefixIcon: Icon(Icons.search_rounded)),
             onChanged: (value) async {
               final request = ++generation;
-              final name = value.trim().replaceFirst(RegExp(r'^@'), '');
-              final canResolve = RegExp(r'^[A-Za-z][A-Za-z0-9_]{3,31}$').hasMatch(name);
-              change(() { query = name.toLowerCase(); publicUser = null; searching = canResolve; });
-              if (!canResolve) return;
-              await Future<void>.delayed(const Duration(milliseconds: 350));
-              if (!page.mounted || request != generation) return;
-              Map<String, dynamic>? resolved;
-              try {
-                final chat = await _td.request('searchPublicChat', {'username': name}, const Duration(seconds: 6));
-                final type = chat['type'];
-                if (type is Map && type['@type'] == 'chatTypePrivate' && type['user_id'] is int) {
-                  final user = await _td.request('getUser', {'user_id': type['user_id']});
-                  if (user['type'] is Map && user['type']['@type'] == 'userTypeRegular') resolved = user;
-                }
-              } catch (_) {}
-              if (page.mounted && request == generation) {
-                change(() { publicUser = resolved; searching = false; });
+              query = value.trim().replaceFirst(RegExp(r'^@'), '');
+              await Future<void>.delayed(const Duration(milliseconds: 280));
+              if (page.mounted && _valid && _chatId == id && request == generation) {
+                update(() => people = findPeople(query));
               }
             })),
-          if (searching) const LinearProgressIndicator(minHeight: 2),
-          Expanded(child: Builder(builder: (context) {
-            final remote = publicUser;
-            final visible = [
-              if (remote != null) remote,
-              for (final user in people)
-                if (user['id'] != remote?['id'] && _telegramContactMatches(user, query)) user,
-            ];
+          Align(alignment: Alignment.centerLeft, child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: TextButton.icon(
+              onPressed: syncing ? null : () async {
+                update(() => syncing = true);
+                final synced = await _syncTelegramContacts();
+                if (page.mounted) {
+                  update(() {
+                    syncing = false;
+                    if (synced) people = findPeople(query);
+                  });
+                }
+              },
+              icon: const Icon(Icons.sync_rounded), label: const Text('Sync phone contacts'),
+            ),
+          )),
+          Expanded(child: FutureBuilder<List<Map<String, dynamic>>>(future: people, builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final visible = snapshot.data ?? [];
             if (visible.isEmpty) return Center(child: Text(query.isEmpty
-                ? 'No synced Telegram contacts. Search by @username.'
-                : searching ? 'Searching Telegram…' : 'No matching Telegram users.'));
+                ? 'Sync phone contacts or search by @username.'
+                : 'No matching Telegram contacts.'));
             return ListView.builder(itemCount: visible.length, itemBuilder: (context, index) {
               final user = visible[index];
               final userId = user['id'] as int;
@@ -356,7 +364,7 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
                 secondary: const CircleAvatar(child: Icon(Icons.person_outline_rounded)),
                 value: selected.contains(userId),
                 title: Text(name.isEmpty ? 'Telegram user' : name),
-                onChanged: (value) => change(() {
+                onChanged: (value) => update(() {
                   if (value == true) { selected.add(userId); } else { selected.remove(userId); }
                 }),
               );

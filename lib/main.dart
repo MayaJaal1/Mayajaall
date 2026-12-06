@@ -46,6 +46,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'maya_catalog_data.dart';
 import 'maya_premiere_thumbnail.dart';
 import 'maya_telegram_native.dart';
+import 'maya_telegram_ui_helpers.dart';
 import 'maya_catalog_player_script.dart';
 
 part 'maya_catalog.dart';
@@ -8349,7 +8350,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     if (telegramShare != null) { await telegramShare(context); return; }
     final uri = Uri.tryParse(widget.targetUrl);
     if (uri != null && (_isCinema || _mayaCatalogReferralLink(uri))) {
-      await _mayaCatalogShareSheet(context, uri, _videoTitle, allowOriginal: false);
+      await _mayaCatalogShareSheet(context, uri, _videoTitle);
       return;
     }
     if (uri != null && uri.scheme == 'https' && uri.userInfo.isEmpty &&
@@ -8647,7 +8648,7 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
     final raw = data['playbackUrl'];
     final uri = raw is String ? Uri.tryParse(raw) : null;
     if (uri == null) throw const HttpException('Referral unavailable.');
-    if (data['earningsEnabled'] == true) {
+    if (data['earningsEnabled'] == true && data['rewardMode'] != 'catalog-watch') {
       if (!_mayaCatalogReferralLink(uri, hostedOnly: true) ||
           uri.host != 'www.mayajaal.online' ||
           uri.queryParameters['ref'] != referral) throw const HttpException('Invalid referral.');
@@ -8701,9 +8702,7 @@ bool mayaTelegramCanOpenLink(Uri target) {
 Widget mayaTelegramLinkScreen(String target) => _mayaLinkScreen(target);
 
 bool _mayaPublicTelegramPost(Uri uri) =>
-  uri.scheme == 'https' && uri.host == 't.me' && uri.port == 443 &&
-  uri.userInfo.isEmpty && !uri.hasQuery && !uri.hasFragment &&
-  RegExp(r'^/[a-zA-Z][a-zA-Z0-9_]{3,31}/[1-9][0-9]{0,15}$').hasMatch(uri.path);
+    MayaTelegramUi.postLink(uri) != null && !uri.path.startsWith('/c/');
 
 bool _isMayaCatalogAlias(Uri uri) =>
     uri.scheme == 'https' && uri.port == 443 && uri.userInfo.isEmpty &&
@@ -8720,8 +8719,9 @@ Widget _mayaLinkScreen(String target) {
     return _MayaCatalogReferralEntry(alias: uri);
   }
   final telegramUid = FirebaseAuth.instance.currentUser?.uid;
-  if (uri != null && telegramUid != null && _mayaPublicTelegramPost(uri)) {
-    return MayaTelegramNativeScreen(uid: telegramUid, messageUrl: uri.toString(),
+  final post = MayaTelegramUi.postLink(uri);
+  if (post != null && telegramUid != null) {
+    return MayaTelegramNativeScreen(uid: telegramUid, messageUrl: post.toString(),
         title: 'Telegram video', videosOnly: true);
   }
   if (MayaCatalogSource.isWatchUri(uri)) {
@@ -14718,7 +14718,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (hostedReferral != null && _mayaCatalogReferralLink(hostedReferral, hostedOnly: true)) {
       // Re-convert with the signed-in creator rather than sharing another
       // creator's attribution or incrementing a generic share counter.
-      await _mayaCatalogShareSheet(context, hostedReferral, widget.title, allowOriginal: false);
+      await _mayaCatalogShareSheet(context, hostedReferral, widget.title);
       return;
     }
     if (_cinema) {

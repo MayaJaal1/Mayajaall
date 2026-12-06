@@ -25,6 +25,39 @@ class MayaTelegramCountry {
   }
 }
 class MayaTelegramUi{
+  static String? contactPhone(String raw, String dial) {
+    final clean = raw.trim();
+    if (!RegExp(r'^\+?[0-9\s()\-\.]+$').hasMatch(clean)) return null;
+    final digits = clean.replaceAll(RegExp(r'\D'), '');
+    if (clean.startsWith('+')) return phone('+$digits', dial);
+    if (digits.startsWith('00')) return phone('+${digits.substring(2)}', dial);
+    if (dial == '+91') {
+      if (RegExp(r'^91\d{10}$').hasMatch(digits)) return '+$digits';
+      if (RegExp(r'^0\d{10}$').hasMatch(digits)) return '+91${digits.substring(1)}';
+      if (!RegExp(r'^\d{10}$').hasMatch(digits)) return null;
+    }
+    return phone(digits, dial);
+  }
+
+  static String? premierePostId(int chatId, int messageId) {
+    final channel = chatId.toString();
+    if (!RegExp(r'^-100[1-9]\d{4,15}$').hasMatch(channel) || messageId <= 0 ||
+        messageId % (1 << 20) != 0) return null;
+    return 'tg_n${channel.substring(1)}_${messageId >> 20}';
+  }
+
+  static Uri? postLink(Uri? uri) {
+    if (uri == null || uri.scheme != 'https' || uri.port != 443 ||
+        !const {'t.me', 'telegram.me'}.contains(uri.host) ||
+        uri.userInfo.isNotEmpty || uri.hasFragment ||
+        uri.queryParametersAll.entries.any((entry) =>
+          entry.key != 'single' || entry.value.length != 1 ||
+          !const {'', '1', 'true'}.contains(entry.value.single))) return null;
+    if (!RegExp(r'^/(?:c/[1-9][0-9]{4,15}|[A-Za-z][A-Za-z0-9_]{3,31})/[1-9][0-9]{0,15}$')
+        .hasMatch(uri.path)) return null;
+    return Uri.https('t.me', uri.path);
+  }
+
   static bool isGroupChat(Map chat){final type=chat['type'];return type is Map&&const ['chatTypeSupergroup','chatTypeBasicGroup'].contains(type['@type']);}
   static List<List<Map<String,dynamic>>> buttonRows(Map markup){
     final rows=markup['rows'];if(rows is! List)return [];
