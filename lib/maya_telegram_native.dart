@@ -67,6 +67,8 @@ class _TdSession {
   bool _disposed = false;
   String auth = '';
   String deliveryHint = '';
+  DateTime? resendAfter;
+  bool resendAvailable = false;
   Map? registrationTerms;
   Future<void> start() async {
     _inbox.listen((dynamic raw) {
@@ -105,6 +107,11 @@ class _TdSession {
     if (value != 'authorizationStateReady') syncedContactNames.clear();
     if (details != null) {
       deliveryHint = MayaTelegramUi.otpHint(details);
+      final info = details['code_info'];
+      resendAvailable = value == 'authorizationStateWaitEmailCode' ||
+          (value == 'authorizationStateWaitCode' && info is Map && info['next_type'] is Map);
+      final seconds = info is Map && info['timeout'] is int ? info['timeout'] as int : 0;
+      resendAfter = resendAvailable ? DateTime.now().add(Duration(seconds: max(value == 'authorizationStateWaitEmailCode' ? 30 : 0, seconds))) : null;
       final terms = details['terms_of_service'];
       registrationTerms = terms is Map ? terms : null;
     }
@@ -678,8 +685,46 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }
   }
 
+  Timer? _resendTicker;
+
+  void _refreshResendTicker() {
+    _resendTicker?.cancel();
+    if (!_td.resendAvailable || !const ['authorizationStateWaitCode', 'authorizationStateWaitEmailCode'].contains(_td.auth)) return;
+    _resendTicker = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!_valid) { timer.cancel(); return; }
+      setState(() {});
+      if (_resendSeconds == 0) timer.cancel();
+    });
+  }
+
+  int get _resendSeconds {
+    final deadline = _td.resendAfter;
+    return deadline == null ? 0 : max(0, (deadline.difference(DateTime.now()).inMilliseconds / 1000).ceil());
+  }
+
+  Future<void> _resendCode() async {
+    if (!_valid || _busy || !_td.resendAvailable || _resendSeconds > 0 ||
+        !const ['authorizationStateWaitCode', 'authorizationStateWaitEmailCode'].contains(_state)) return;
+    final state = _state;
+    setState(() { _busy = true; _status = ''; });
+    try {
+      await _td.request('resendAuthenticationCode', {'reason': null});
+      if (!_valid || _state != state) return;
+      if (_resendSeconds == 0) _td.resendAfter = DateTime.now().add(const Duration(seconds: 30));
+      _refreshResendTicker();
+      setState(() { _input.clear(); _status = 'Verification code requested again. Check the delivery instructions.'; });
+    } catch (_) {
+      if (_valid && _state == state) {
+        _td.resendAfter = DateTime.now().add(const Duration(seconds: 30));
+        _refreshResendTicker();
+        setState(() => _status = 'A new code could not be requested. Check your connection or try again later.');
+      }
+    } finally { if (_valid) setState(() => _busy = false); }
+  }
+
   Future<void> _auth(String state) async {
     if(!_valid)return;
+    _refreshResendTicker();
     if(state==_state){if(_valid)setState((){});return;}
     _input.clear();
     setState(()=>_state=state);
@@ -952,9 +997,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         type='checkAuthenticationEmailCode'; fields={'code':{'@type':'emailAddressAuthenticationCode','code':value}};break;
       default:return;
     }
-    setState(()=>_busy=true);
+    final submittingState = _state;
+    setState(() { _busy = true; _status = ''; });
     try{await _td.request(type,fields);}
-    catch(e){if(_valid)setState(()=>_status='Telegram did not accept the input. '+(e is StateError?e.message.toString():'Check your connection.')+' Try again.');}
+    catch(e){if(_valid && _state == submittingState)setState(()=>_status=e is StateError?e.message.toString():'Check your connection and try again.');}
     finally{if(_valid)setState(()=>_busy=false);}
   }
 
@@ -2357,6 +2403,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _searchDebounce?.cancel();_searchGeneration++;_imageCache.clear();
     _saveReadTimer?.cancel();
     _chatScroll.dispose();
+    _resendTicker?.cancel();
     _input.dispose();_lastName.dispose();_search.dispose();_compose.dispose();
     unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());unawaited(_messageSub?.cancel());
     unawaited(_range?.close());
@@ -2468,7 +2515,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                 child: Row(children: [Text(_country.flag, style: const TextStyle(fontSize: 24)), const SizedBox(width: 12), Expanded(child: Text(_country.name)), Text(_country.dial, style: const TextStyle(color: Colors.white70)), const SizedBox(width: 8), const Icon(Icons.keyboard_arrow_down_rounded)]))),
               const SizedBox(height: 14),
             ],
-             TextField(controller:_input,obscureText:password,
+             TextField(controller:_input,enabled:!_busy,obscureText:password,
               maxLength: registration ? 64 : null,
               autocorrect:false,enableSuggestions:false,autofillHints:phone?const [AutofillHints.telephoneNumber]:_state=='authorizationStateWaitCode'?const [AutofillHints.oneTimeCode]:null,
               textCapitalization: registration ? TextCapitalization.words : TextCapitalization.none,
@@ -2481,7 +2528,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             ),
             if (registration) ...[
               const SizedBox(height: 12),
-              TextField(controller: _lastName, keyboardType: TextInputType.name, textCapitalization: TextCapitalization.words,
+              TextField(controller: _lastName, enabled: !_busy, keyboardType: TextInputType.name, textCapitalization: TextCapitalization.words,
                 maxLength: 64, decoration: const InputDecoration(labelText: 'Last name (optional)')),
               if (termsText is Map && termsText['text'] is String)
                 SizedBox(height: 140, child: Scrollbar(child: SingleChildScrollView(
@@ -2504,7 +2551,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                 registration ? 'Create account' : 'Verify and continue'),
             )),
             if (phone) const Padding(padding: EdgeInsets.only(top: 12), child: Text('New here? Use the same Continue button. If your number is not registered, account setup will open after verification.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
-            if(_state=='authorizationStateWaitCode'||_state=='authorizationStateWaitEmailCode')Padding(padding:const EdgeInsets.only(top:12),child:Text(_td.deliveryHint.isEmpty?'Check the delivery method shown by Telegram, then enter the code here.':_td.deliveryHint,textAlign:TextAlign.center)),
+            if (_state == 'authorizationStateWaitCode' || _state == 'authorizationStateWaitEmailCode') ...[
+              Padding(padding: const EdgeInsets.only(top: 12), child: Text(_td.deliveryHint.isEmpty ? 'Check the delivery method shown by Telegram, then enter the code here.' : _td.deliveryHint, textAlign: TextAlign.center)),
+              if (_td.resendAvailable)
+                TextButton.icon(onPressed: _busy || _resendSeconds > 0 ? null : _resendCode,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: Text(_resendSeconds > 0 ? 'Resend code in ${_resendSeconds}s' : 'Resend verification code'))
+              else const Padding(padding: EdgeInsets.only(top: 10), child: Text('Telegram has not offered another delivery method yet.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.white60))),
+            ],
           ],
           const SizedBox(height:12),
           const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.verified_user_outlined, size: 16, color: AppThemes.kGreen), SizedBox(width: 7), Flexible(child: Text('Authentication via Telegram', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white70)))]),
