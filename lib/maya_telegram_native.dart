@@ -1,0 +1,2520 @@
+// Development integration: TDLib authorizes and retrieves media on this device.
+// Never forward Telegram phone numbers, OTPs, passwords or session keys to MayaJaal.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
+import 'package:path_provider/path_provider.dart';
+import 'main.dart' show MayaBrandTitle, NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, MayaDownload, MayaDownloadsScreen, MayaPublicDownloads, mayaTelegramLinkScreen, mayaTelegramCanOpenLink, mayaTelegramPostsDeleted, mayaCreateCatalogReferral;
+import 'maya_ads.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'maya_telegram_ui_helpers.dart';
+part 'maya_telegram_communities.dart';
+part 'maya_telegram_actions.dart';
+
+void _tdWorker(SendPort parent) async {
+  try {
+    await TdPlugin.initialize();
+    final td = TdPlugin.instance;
+    td.tdExecute('{"@type":"setLogVerbosityLevel","new_verbosity_level":0}');
+    final id = td.tdCreateClientId();
+    final inbox = ReceivePort();
+    parent.send(inbox.sendPort);
+    Timer.periodic(const Duration(milliseconds: 25), (_) {
+      for (var i = 0; i < 32; i++) {
+        final raw = td.tdReceive(0.0);
+        if (raw == null || raw.isEmpty) break;
+        try{
+          final decoded=jsonDecode(raw);
+          if(decoded is Map&&decoded['@client_id'] is int&&decoded['@client_id']!=id)continue;
+        }catch(_){}
+        parent.send(raw);
+      }
+    });
+    inbox.listen((dynamic value) {
+      if (value is String) td.tdSend(id, value);
+    });
+  } catch (_) {
+    parent.send(false);
+  }
+}
+
+class _TdSession {
+  late final _inbox = ReceivePort();
+  final _commands = Completer<SendPort>();
+  final _pending = <int, Completer<Map<String, dynamic>>>{};
+  final _playingFiles = <int, int>{};
+  final syncedContactNames = <int, String>{};
+  final authUpdates = StreamController<String>.broadcast();
+  final messageUpdates = StreamController<Map<String,dynamic>>.broadcast();
+  final closed = Completer<void>();
+  Isolate? _worker;
+  Future<void>? _closing;
+  int _serial = 0;
+  bool _disposed = false;
+  String auth = '';
+  String deliveryHint = '';
+  Map? registrationTerms;
+  Future<void> start() async {
+    _inbox.listen((dynamic raw) {
+      if (raw is SendPort) {
+        if (!_commands.isCompleted) _commands.complete(raw);
+      } else if (raw == false) {
+        if (!_commands.isCompleted) {
+          _commands.completeError(StateError('Telegram native library unavailable'));
+        }
+      } else if (raw is String) {
+        try {
+          final result = jsonDecode(raw);
+          if (result is! Map<String, dynamic>) return;
+          final key = result['@extra'];
+          if (key is int) _pending.remove(key)?.complete(result);
+          if (const ['updateNewMessage','updateMessageSendSucceeded','updateMessageSendFailed','updateMessageContent','updateDeleteMessages','updateMessageInteractionInfo','updateMessageEdited','updateChatPhoto','updateChatTitle','updateChatLastMessage','updateChatReadInbox','updatePoll'].contains(result['@type']) && !messageUpdates.isClosed) messageUpdates.add(result);
+          if (result['@type'] == 'updateAuthorizationState') {
+            final state = result['authorization_state'];
+            if (state is Map) _auth(state['@type']?.toString() ?? '', state);
+          }
+        } catch (_) {}
+      }
+    });
+    _worker = await Isolate.spawn(_tdWorker, _inbox.sendPort);
+    if (_disposed) {
+      _worker?.kill(priority: Isolate.immediate);
+      throw StateError('Telegram session closed');
+    }
+    await _commands.future.timeout(const Duration(seconds: 15));
+    final state = await request('getAuthorizationState');
+    _auth(state['@type']?.toString() ?? '', state);
+  }
+
+  void _auth(String value, [Map? details]) {
+    auth = value;
+    if (value != 'authorizationStateReady') syncedContactNames.clear();
+    if (details != null) {
+      deliveryHint = MayaTelegramUi.otpHint(details);
+      final terms = details['terms_of_service'];
+      registrationTerms = terms is Map ? terms : null;
+    }
+    if (!authUpdates.isClosed) authUpdates.add(value);
+    if (value == 'authorizationStateClosed' && !closed.isCompleted) closed.complete();
+  }
+
+  Future<Map<String, dynamic>> request(String type, [
+    Map<String, dynamic> fields = const {},
+    Duration timeout = const Duration(seconds: 35),
+  ]) async {
+    if (_disposed) throw StateError('Telegram session closed');
+    final out = await _commands.future.timeout(const Duration(seconds:15));
+    final key = ++_serial;
+    final pending = Completer<Map<String, dynamic>>();
+    _pending[key] = pending;
+    out.send(jsonEncode({'@type': type, ...fields, '@extra': key}));
+    try {
+      final result = await pending.future.timeout(timeout);
+      if (result['@type'] == 'error') {
+        final code=result['code'];
+        throw StateError(code is int ? 'Telegram request failed (code $code)' : 'Telegram request failed');
+      }
+      return result;
+    } finally {
+      _pending.remove(key);
+    }
+  }
+
+  Future<void> close() => _closing ??= _close();
+
+  Future<void> _close() async {
+    if (_disposed) return;
+    if (_worker != null && _commands.isCompleted && !closed.isCompleted) {
+      try {
+        await request('close', const {}, const Duration(seconds: 5));
+      } catch (_) {}
+      try { await closed.future.timeout(const Duration(seconds: 20)); } catch (_) {}
+    }
+    _disposed = true;
+    for (final p in _pending.values) {
+      if (!p.isCompleted) p.completeError(StateError('Telegram session closed'));
+    }
+    _pending.clear();
+    _worker?.kill(priority: Isolate.immediate);
+    _inbox.close();
+    await authUpdates.close();
+    await messageUpdates.close();
+  }
+}
+
+class _TelegramRangeStream {
+  final _TdSession td;
+  final int fileId, size;
+  final String mime;
+  final String _nonce = List.generate(24, (_) => Random.secure().nextInt(256)
+      .toRadixString(16).padLeft(2, '0')).join();
+  HttpServer? _server;
+  Future<void> _readQueue = Future<void>.value();
+  bool _closed = false;
+  _TelegramRangeStream(this.td, this.fileId, this.size, this.mime) {
+    td._playingFiles.update(fileId, (count) => count + 1, ifAbsent: () => 1);
+  }
+
+  Future<Uri> start() async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    if (_closed) {
+      await server.close(force: true);
+      throw StateError('Video closed');
+    }
+    _server = server;
+    server.listen((request) => unawaited(_serve(request)));
+    return Uri.parse('http://127.0.0.1:'+server.port.toString()+'/'+_nonce);
+  }
+
+  Future<void> _serve(HttpRequest request) async {
+    final response = request.response;
+    try {
+      if (_closed || request.uri.path != '/'+_nonce ||
+          !const ['GET','HEAD'].contains(request.method)) {
+        response.statusCode = 404;
+        return;
+      }
+      response.headers.set('Accept-Ranges', 'bytes');
+      response.headers.set('Content-Type', mime);
+      response.headers.set('Cache-Control', 'no-store');
+      var first = 0, last = size-1;
+      final range = request.headers.value('range');
+      if (range != null) {
+        final match = RegExp(r'^bytes=(\d*)-(\d*)$').firstMatch(range);
+        if (match == null || (match[1]!.isEmpty && match[2]!.isEmpty)) {
+          response.statusCode=416;
+          response.headers.set('Content-Range','bytes */'+size.toString());
+          return;
+        }
+        if (match[1]!.isEmpty) {
+          first = max(0,size-(int.tryParse(match[2]!)??0));
+        } else {
+          first = int.tryParse(match[1]!)??size;
+          if (match[2]!.isNotEmpty) last=min(last,int.tryParse(match[2]!)??-1);
+        }
+        if (first>=size || first>last) {
+          response.statusCode=416;
+          response.headers.set('Content-Range','bytes */'+size.toString());
+          return;
+        }
+        response.statusCode=206;
+        response.headers.set('Content-Range','bytes '+first.toString()+'-'+last.toString()+'/'+size.toString());
+      }
+      response.contentLength=last-first+1;
+      if (request.method=='HEAD') return;
+      var offset=first;
+      while (!_closed && offset<=last) {
+        final count=min(1024*1024,last-offset+1);
+        final previous=_readQueue;
+        final gate=Completer<void>();
+        _readQueue=gate.future;
+        late Uint8List bytes;
+        try {
+          await previous;
+          if(_closed)return;
+          await td.request('downloadFile',{
+            'file_id':fileId,'priority':32,'offset':offset,'limit':count,'synchronous':true,
+          },const Duration(seconds:90));
+          if(_closed)return;
+          final data=await td.request('readFilePart',{'file_id':fileId,'offset':offset,'count':count});
+          final encoded=data['data'];
+          if(encoded is! String)throw StateError('Video range unavailable');
+          bytes=base64Decode(encoded);
+          if(bytes.isEmpty||bytes.length>count)throw StateError('Invalid video range');
+        }finally{gate.complete();}
+        if(_closed)return;
+        response.add(bytes);
+        await response.flush();
+        offset+=bytes.length;
+      }
+    } catch (_) {
+      // Avoid logging private paths, media URLs, or session identifiers.
+    } finally {
+      try { await response.close(); } catch (_) {}
+    }
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed=true;
+    await _server?.close(force:true);
+    final remaining = (td._playingFiles[fileId] ?? 1) - 1;
+    if (remaining > 0) {
+      td._playingFiles[fileId] = remaining;
+      return;
+    }
+    td._playingFiles.remove(fileId);
+    try { await td.request('cancelDownloadFile',{'file_id':fileId,'only_if_pending':false}); } catch (_) {}
+    if (!td._playingFiles.containsKey(fileId)) {
+      try { await td.request('deleteFile',{'file_id':fileId}); } catch (_) {}
+    }
+  }
+}
+
+class MayaTelegramNativeScreen extends StatefulWidget {
+  final String messageUrl, title, uid;
+  final bool videosOnly, groupsOnly, premiereAds;
+  final String? catalogReferral;
+  final Future<String?> Function()? premierePoster;
+  final String premiereQuality;
+  final Future<void> Function(BuildContext)? shareVideo;
+  final VoidCallback? onExit;
+  final ValueChanged<bool>? onChatVisibilityChanged;
+  const MayaTelegramNativeScreen({super.key, this.messageUrl='',
+    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.premierePoster,this.premiereQuality = '',this.shareVideo,this.onExit,this.onChatVisibilityChanged});
+  @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
+}
+
+class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
+  static _TdSession? _sharedSession;
+  static String? _sharedUid;
+  static int _sessionUsers = 0;
+  static Future<void>? _retiringSession;
+  static StreamSubscription<User?>? _sharedAuth;
+  static StreamSubscription<Map<String, dynamic>>? _sharedDeletions;
+  static const _apiId=int.fromEnvironment('MAYA_TELEGRAM_API_ID');
+  static const _apiHash=String.fromEnvironment('MAYA_TELEGRAM_API_HASH');
+  static const _storage=FlutterSecureStorage();
+  _TdSession _td=_TdSession();
+  final _input=TextEditingController();
+  final _compose=TextEditingController();
+  bool _sending=false,_picking=false;
+  int? _botUserId;
+  List<Map> _botCommands = const [];
+  Uri? _botMenuUrl;
+  String _botMenuTitle = 'Menu';
+  String _chatFilter = 'All';
+  final Set<int> _botChats = {};
+  final Set<int> _ownedBotChats = {};
+  final Set<int> _selectedPosts = {};
+  bool _forwarding = false;
+  int? _editingPost;
+  bool _editingCaption = false;
+  void _clearPostEditor() {
+    _editingPost = null;
+    _editingCaption = false;
+    _compose.clear();
+  }
+  void _toggleSelectedPost(int id) {
+    setState(() {
+      if (!_selectedPosts.remove(id) && _selectedPosts.length < 100) _selectedPosts.add(id);
+    });
+  }
+  final Map<int, bool> _ownedChannels = {};
+  bool? _loadedOwnedOnly;
+  final _callbackBusy=<String>{};
+  Map<String,dynamic>? _replyTo;
+  StreamSubscription<String>? _authSub;
+  StreamSubscription<Map<String,dynamic>>? _messageSub;
+  StreamSubscription<User?>? _userSub;
+  _TelegramRangeStream? _range;
+  String _state='',_status='Connecting to Telegram…';
+  final _search=TextEditingController();
+  List<Map<String,dynamic>> _chats=[],_messages=[];
+  int? _chatId;
+  bool _isChannelChat=false,_isGroupChat=false;
+  bool _canJoinChat=false;
+  bool _chatAdsEligible=false;
+  bool get _communityAds=>_isGroupChat&&_botUserId==null&&_chatAdsEligible&&!widget.videosOnly;
+  bool _manageBusy=false;
+  bool _canWriteChat=true;
+  String _chatTitle='',_videoTitle='';
+  Map<String, dynamic> _activeChat = {};
+  int _chatMemberCount = 0;
+  bool _browseBusy=false;
+  bool _hasOlderMessages=false;
+  bool _downloading=false;
+  final _imageCache=<int,Future<String?>>{};
+  List<Map<String,dynamic>> _searchResults=[];
+  Timer? _searchDebounce;
+  int _searchGeneration=0;
+  bool _searching=false;
+  List<MayaTelegramCountry> _countries=MayaTelegramCountry.defaults;
+  MayaTelegramCountry _country=MayaTelegramCountry.defaults.first;
+  static const _officialBots=['MayaJaalBulkConverterbot','Mayajaalfilebot'];
+
+  Future<String?> _loadImage(Map file) async {
+    if(!_valid||file['id'] is! int)return null;
+    final size=file['size'];
+    if(size is num&&size>2*1024*1024)return null;
+    try{
+      final cached=file['local'];
+      if(cached is Map&&cached['is_downloading_completed']==true&&cached['path'] is String){
+        final p=cached['path'] as String;
+        if(p.isNotEmpty&&await File(p).exists()&&await File(p).length()<=2*1024*1024)return p;
+      }
+      final result=await _td.request('downloadFile',{'file_id':file['id'],'priority':16,'offset':0,'limit':0,'synchronous':true},const Duration(seconds:15));
+      if(!_valid)return null;
+      final local=result['local'];
+      if(local is! Map||local['is_downloading_completed']!=true||local['path'] is! String)return null;
+      final path=local['path'] as String;
+      final image=File(path);
+      if(path.isEmpty||!await image.exists()||await image.length()>2*1024*1024)return null;
+      return path;
+    }catch(_){return null;}
+  }
+  Widget _image(Map? file,Widget fallback,{double width=56,double height=56}){
+    if(file==null||file['id'] is! int)return fallback;
+    final id=file['id'] as int;
+    if(_imageCache.length>=160&&!_imageCache.containsKey(id))_imageCache.remove(_imageCache.keys.first);
+    return FutureBuilder<String?>(future:_cachedImage(file),builder:(context,snapshot){
+      final path=snapshot.data;
+      if(path==null||!_valid)return fallback;
+      return ClipRRect(borderRadius:BorderRadius.circular(10),child:Image.file(File(path),width:width,height:height,fit:BoxFit.contain,cacheWidth:(width*MediaQuery.devicePixelRatioOf(context)).round().clamp(64,1200).toInt(),errorBuilder:(_,__,___)=>fallback));
+    });
+  }
+  Future<String?> _cachedImage(Map file){
+    final id=file['id'] as int;
+    return _imageCache.putIfAbsent(id,()async{
+      final p=await _loadImage(file);
+      if(p==null)_imageCache.remove(id);
+      return p;
+    });
+  }
+  Future<void> _viewImage(Map file)async{
+    final p=await _cachedImage(file);
+    if(!_valid)return;
+    if(p==null){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Image unavailable. Tap to retry.')));return;}
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>Scaffold(
+      backgroundColor:Colors.black,appBar:AppBar(title:const Text('Telegram photo')),
+      body:Center(child:InteractiveViewer(minScale:0.8,maxScale:4,child:Image.file(File(p),fit:BoxFit.contain,
+        errorBuilder:(_,__,___)=>const Icon(Icons.broken_image_outlined,color:Colors.white)))))));
+  }
+  Widget _inlineThumbnail(Map<String,dynamic> message, Widget fallback) {
+    final content = message['content'];
+    if (content is! Map) return fallback;
+    final media = content['video'] ?? content['document'] ?? content['photo'];
+    final mini = media is Map ? media['minithumbnail'] : null;
+    final data = mini is Map ? mini['data'] : null;
+    if (data is! String || data.length > 16384) return fallback;
+    try {
+      return Image.memory(base64Decode(data), width: double.infinity, height: 112,
+          fit: BoxFit.contain, errorBuilder: (_, __, ___) => fallback);
+    } on FormatException {
+      return fallback;
+    }
+  }
+
+  double _postMediaHeight(Map<String, dynamic> post, double width, double fallback) {
+    final content = post['content'];
+    final cover = content is Map ? content['cover'] ?? content['photo'] : null;
+    final sizes = cover is Map ? cover['sizes'] : null;
+    if (sizes is List) {
+      for (final size in sizes.reversed.whereType<Map>()) {
+        final w = size['width'], h = size['height'];
+        if (w is num && h is num && w > 0 && h > 0) {
+          return (width * h / w).clamp(110, 560).toDouble();
+        }
+      }
+    }
+    return fallback;
+  }
+
+  Map? _messageImage(Map<String,dynamic> message){
+    final content=message['content'];
+    if(content is! Map)return null;
+    if(content['@type']=='messagePhoto'){
+      final photo=content['photo'];
+      final sizes=photo is Map?photo['sizes']:null;
+      if(sizes is List){
+        Map? best;num bestSize=-1;Map? compact;num compactWidth=0;
+        for(final size in sizes){
+          if(size is Map&&size['photo'] is Map){
+            final f=size['photo'] as Map;final bytes=f['size'];
+            if(bytes is num&&bytes>=0&&bytes<=2*1024*1024){if(bytes>=bestSize){best=f;bestSize=bytes;} final w=size['width'];if(w is num&&w>=320&&w<=800&&w>compactWidth){compact=f;compactWidth=w;}}
+          }
+        }
+        if(compact!=null)return compact;
+        if(best!=null)return best;
+      }
+    }
+    final cover = content['cover'];
+    final coverSizes = cover is Map ? cover['sizes'] : null;
+    if (coverSizes is List) {
+      final suitable = coverSizes.whereType<Map>().where((size) => size['photo'] is Map &&
+        (size['photo']['size'] as num? ?? 0) <= 2 * 1024 * 1024).toList();
+      if (suitable.isNotEmpty) return suitable.last['photo'] as Map;
+    }
+    final media=content['@type']=='messageVideo'?content['video']:content['document'];
+    final thumb=media is Map?media['thumbnail']:null;
+    return thumb is Map&&thumb['file'] is Map?thumb['file'] as Map:null;
+  }
+  Map? _videoMedia(Map<String,dynamic> message){
+    final content=message['content'];
+    if(content is! Map)return null;
+    final media=content['@type']=='messageVideo'?content['video']:
+        content['@type']=='messageDocument'?content['document']:null;
+    if(media is! Map)return null;
+    if (content['@type'] == 'messageVideo') return media;
+    final mime=media['mime_type']?.toString().toLowerCase()??'';
+    final name=media['file_name']?.toString().toLowerCase()??'';
+    if(!mime.startsWith('video/')&&!((mime.isEmpty||mime=='application/octet-stream'||mime=='binary/octet-stream')&&RegExp(r'\.(mp4|mkv|webm|mov|m4v|avi|ts|mpeg|mpg|3gp)$').hasMatch(name)))return null;
+    return media;
+  }
+  Map? _videoFile(Map<String,dynamic> message){
+    final media=_videoMedia(message);
+    final file=media?['video']??media?['document'];
+    return file is Map?file:null;
+  }
+  String _videoSize(Map<String,dynamic> message){
+    final size=_videoFile(message)?['size'];
+    if(size is! num||size<=0)return 'Size unavailable';
+    return (size/1048576).toStringAsFixed(1)+' MiB';
+  }
+  Future<void> _downloadVideo(Map<String,dynamic> message) async {
+    if(!_valid||_opening||_downloading||message['can_be_saved']!=true)return;
+    final media=_videoMedia(message),file=_videoFile(message);
+    if(media==null||file==null||file['id'] is! int)return;
+    final name=media['file_name']?.toString()??'Telegram video';
+    final mime=media['mime_type']?.toString()??'';
+    final ext=RegExp(r'\.(mp4|mkv|webm|mov|m4v)$',caseSensitive:false).firstMatch(name)?.group(0)?.toLowerCase()??
+      (mime=='video/x-matroska'?'.mkv':mime=='video/webm'?'.webm':mime=='video/quicktime'?'.mov':mime=='video/mp4'?'.mp4':null);
+    if(ext==null){setState(()=>_status='Unsupported download format.');return;}
+    final clean=name.replaceAll(RegExp(r'[\x00-\x1f\x7f/\\:*?"<>|]'),'_').trim();
+    final title=String.fromCharCodes(clean.runes.take(100));
+    final base=title.isEmpty?'Telegram video':title;
+    final filename=base.toLowerCase().endsWith(ext)?base:base+ext;
+    final effectiveMime=ext=='.mkv'?'video/x-matroska':ext=='.webm'?'video/webm':ext=='.mov'?'video/quicktime':'video/mp4';
+    setState(()=>_downloading=true);
+    // A tap on Download is the user's action. Request an eligible ad before the
+    // transfer; a missing/declined ad never prevents the requested download.
+    try{
+      if(_communityAds||widget.premiereAds)await MayaAds.videoTransition(context,placement:'before Telegram download');
+      if(!_valid||ModalRoute.of(context)?.isCurrent!=true){if(_valid)setState(()=>_downloading=false);return;}
+      final job=MayaDownload(widget.uid,DateTime.now().microsecondsSinceEpoch.toString(),filename,'');
+      final fileId = file['id'] as int;
+      job.onCancel = () {
+        unawaited(_td.request('cancelDownloadFile', {
+          'file_id': fileId,
+          'only_if_pending': false,
+        }).then<void>((_) {}, onError: (Object _) {}));
+      };
+      MayaDownloads.jobs.value=[...MayaDownloads.jobs.value,job];
+      unawaited(_performTelegramDownload(file['id'] as int,filename,effectiveMime,job));
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen()));
+    }catch(_){if(_valid)setState(()=>_downloading=false);}
+  }
+  Future<void> _performTelegramDownload(int fileId,String filename,String mime,MayaDownload job)async{
+    File? partial;
+    Timer? poll;
+    bool polling=false;
+    try{
+      poll=Timer.periodic(const Duration(seconds:1),(_)async{
+        if(polling||!_valid)return;
+        polling=true;
+        try{
+          final current=await _td.request('getFile',{'file_id':fileId},const Duration(seconds:4));
+          final local=current['local'],size=current['size'];
+          if(local is Map&&size is num&&size>0&&local['downloaded_size'] is num)
+            job.update(((local['downloaded_size'] as num)/size).clamp(0.0,1.0).toDouble());
+        }catch(_){}finally{polling=false;}
+      });
+      final result=await _td.request('downloadFile',{'file_id':fileId,'priority':16,'offset':0,'limit':0,'synchronous':true},const Duration(minutes:60));
+      poll.cancel();poll=null;
+      if(!_valid || job.cancelled)throw StateError('Download interrupted');
+      final local=result['local'];
+      if(local is! Map||local['is_downloading_completed']!=true||local['path'] is! String)throw StateError('Incomplete file');
+      final source=File(local['path'] as String),length=await File(local['path'] as String).length();
+      if(length<=0||(result['size'] is int&&(result['size'] as int)>0&&length!=result['size']))throw StateError('Incomplete file');
+      final folder=await MayaDownloads.directory(widget.uid);
+      final target=folder.path+'/'+job.id+'_'+filename;
+      partial=File(target+'.part');
+      await source.copy(partial.path);
+      if(await partial.length()!=length || !_valid || job.cancelled)throw StateError('Download interrupted');
+      job.finishTransfer();
+      final completed=await partial.rename(target);partial=null;
+      job.update(1);
+      if(_valid&&Platform.isAndroid){
+        try{await MayaPublicDownloads.save(completed,filename,mime:mime,gallery:true);
+          if(_valid)setState(()=>_status='Saved to Gallery and MayaJaal Downloads.');
+        }catch(_){if(_valid)setState(()=>_status='Saved in MayaJaal. Use Save to phone in Completed to retry gallery export.');}
+      }
+      MayaDownloads.dismiss(job);
+    }catch(_){
+      if (job.cancelled) {
+        MayaDownloads.dismiss(job);
+        if (_valid) setState(() => _status = 'Download cancelled.');
+      } else {
+        job.update(null, failed: true);
+        if (_valid) setState(() => _status = 'Download did not complete. Check storage and retry.');
+      }
+    }finally{
+      poll?.cancel();
+      try{if(partial!=null&&await partial.exists())await partial.delete();}catch(_){}
+      if(_valid)setState(()=>_downloading=false);
+    }
+  }
+  bool get _browse=>widget.messageUrl.isEmpty;
+  bool _busy=false,_ownsSession=false,_opening=false,_stopped=false,_waitingSession=false;
+
+  bool get _valid=>mounted&&!_stopped&&FirebaseAuth.instance.currentUser?.uid==widget.uid;
+  @override void initState(){
+    super.initState();
+    _userSub=FirebaseAuth.instance.authStateChanges().listen((user){
+      if(user?.uid!=widget.uid){
+        _stopped=true;
+        unawaited(_range?.close());
+        if(mounted)setState(()=>_status='MayaJaal account changed. Close this screen.');
+      }
+    });
+    unawaited(_start());
+  }
+
+  Future<void> _start() async {
+    if (_apiId<=0 || _apiHash.isEmpty) {
+      if(mounted)setState(()=>_status='Telegram application credentials are not configured in this build.');
+      return;
+    }
+    if (!_valid || _ownsSession || _waitingSession) return;
+    setState(() => _waitingSession = true);
+    try {
+      final existing = _sharedSession;
+      if (existing != null && (_sharedUid != widget.uid || existing.closed.isCompleted)) {
+        await _retireSession(existing);
+      } else {
+        final retiring = _retiringSession;
+        if (retiring != null) await retiring;
+      }
+      if (!_valid) return;
+      final session = _sharedSession;
+      if (session != null &&
+          (_sharedUid != widget.uid || session.auth != 'authorizationStateReady')) {
+        setState(() => _status = 'Complete Telegram sign-in in MayaGram, then retry here.');
+        return;
+      }
+      if (session == null) {
+        _td = _TdSession();
+        _sharedSession = _td;
+        _sharedUid = widget.uid;
+        final uid = widget.uid;
+        final connected = _td;
+        _sharedAuth = FirebaseAuth.instance.authStateChanges().listen((user) {
+          if (user?.uid != uid && identical(_sharedSession, connected)) {
+            unawaited(_retireSession(connected));
+          }
+        });
+        _sharedDeletions = connected.messageUpdates.stream.listen((update) {
+          final chat = update['chat_id'];
+          final ids = update['message_ids'];
+          if (FirebaseAuth.instance.currentUser?.uid == uid &&
+              update['@type'] == 'updateDeleteMessages' && update['is_permanent'] == true &&
+              chat is int && ids is List) {
+            mayaTelegramPostsDeleted(uid, chat, ids.whereType<int>().toSet());
+          }
+        });
+      } else {
+        _td = session;
+      }
+      _sessionUsers++;
+      _ownsSession = true;
+      _authSub = _td.authUpdates.stream.listen((state) => unawaited(_auth(state)));
+      _messageSub = _td.messageUpdates.stream.listen(_onMessageUpdate);
+      if (session != null) {
+        await _auth(_td.auth);
+      } else {
+        await _td.start();
+      }
+    } catch (_) {
+      await _authSub?.cancel();
+      await _messageSub?.cancel();
+      _releaseSession();
+      if (_valid) {
+        setState(() {
+          _state = '';
+          _status = 'Telegram connection failed. Retry connection.';
+        });
+      }
+    } finally {
+      if (_valid) setState(() => _waitingSession = false);
+    }
+  }
+
+  static Future<void> _retireSession(_TdSession session) async {
+    if (!identical(_sharedSession, session)) return;
+    _sharedSession = null;
+    _sharedUid = null;
+    _sessionUsers = 0;
+    unawaited(_sharedAuth?.cancel());
+    unawaited(_sharedDeletions?.cancel());
+    _sharedAuth = null;
+    _sharedDeletions = null;
+    final pending = session.close();
+    _retiringSession = pending;
+    try {
+      await pending;
+    } finally {
+      if (identical(_retiringSession, pending)) _retiringSession = null;
+    }
+  }
+
+  void _releaseSession() {
+    if (!_ownsSession) return;
+    _ownsSession = false;
+    if (!identical(_sharedSession, _td)) return;
+    _sessionUsers--;
+    if (_sessionUsers == 0 &&
+        (_td.auth != 'authorizationStateReady' || FirebaseAuth.instance.currentUser?.uid != widget.uid)) {
+      unawaited(_retireSession(_td));
+    }
+  }
+
+  Future<void> _auth(String state) async {
+    if(!_valid)return;
+    if(state==_state){if(_valid)setState((){});return;}
+    _input.clear();
+    setState(()=>_state=state);
+    try {
+      if (state == 'authorizationStateClosed') {
+        final previous = _td;
+        _releaseSession();
+        await _retireSession(previous);
+        if (_valid) setState(() => _status = 'Telegram disconnected. Retry connection.');
+      } else if(state=='authorizationStateWaitTdlibParameters'){
+        final root=await getApplicationSupportDirectory();
+        final safeUid=base64Url.encode(utf8.encode(widget.uid));
+        final dir=Directory(root.path+'/telegram/'+safeUid);
+        await dir.create(recursive:true);
+        final keyName='maya_tdlib_key_'+safeUid;
+        var key=await _storage.read(key:keyName);
+        if(key==null){
+          key=base64Encode(List.generate(32,(_)=>Random.secure().nextInt(256)));
+          await _storage.write(key:keyName,value:key);
+        }
+        if(!_valid)return;
+        await _td.request('setTdlibParameters',{
+          'database_directory':dir.path+'/database',
+          'files_directory':dir.path+'/files',
+          'database_encryption_key':key,'api_id':_apiId,'api_hash':_apiHash,
+          'use_file_database':true,'use_chat_info_database':true,'use_message_database':true,
+          'use_secret_chats':false,'system_language_code':'en','device_model':'Android',
+          'system_version':'','application_version':'MayaJaal',
+        });
+      }else if(state=='authorizationStateWaitPhoneNumber'){
+        unawaited(_loadCountries());
+        _prefillTelegramPhone();
+        if(_valid)setState(()=>_status='Choose your country and enter your mobile number.');
+      }else if(state=='authorizationStateWaitRegistration'){
+        _lastName.clear();
+        if (_valid) setState(() {
+          _acceptedTelegramTerms = false;
+          _status = 'Finish setting up your Telegram account.';
+        });
+      }else if(state=='authorizationStateReady'){
+        if(_browse) { await _loadChats(); } else {
+          setState(()=>_status='Telegram connected. Checking your video…');
+          await _openVideo();
+        }
+      }else{
+        if(_valid)setState(()=>_status='Sign in directly to Telegram on this device.');
+      }
+    }catch(_){
+      if(_valid)setState(()=>_status='Telegram authorization failed. Close and retry.');
+    }
+  }
+
+  Future<void> _loadCountries()async{
+    try{
+      final result=await _td.request('getCountries',{},const Duration(seconds:12));
+      final countries=MayaTelegramCountry.parse(result);
+      if(_valid&&countries.isNotEmpty)setState(()=>_countries=countries);
+    }catch(_){}
+  }
+  Future<void> _pickCountry()async{
+    if(!_valid)return;
+    String query='';
+    final picked=await showModalBottomSheet<MayaTelegramCountry>(context:context,isScrollControlled:true,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
+      final list=_countries.where((c)=>c.matches(query)).toList();
+      return SafeArea(child:Padding(padding:EdgeInsets.only(bottom:MediaQuery.viewInsetsOf(ctx).bottom),
+        child:SizedBox(height:MediaQuery.sizeOf(ctx).height*.60,child:Column(children:[
+          const ListTile(title:Text('Select country'),subtitle:Text('Country name or dialing code')),
+          Padding(padding:const EdgeInsets.symmetric(horizontal:14),child:TextField(
+            decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Search country or +91'),
+            onChanged:(v)=>update(()=>query=v))),
+          Expanded(child:ListView.builder(itemCount:list.length,itemBuilder:(ctx,i){
+            final c=list[i];return ListTile(leading:Text(c.flag,style:const TextStyle(fontSize:27)),
+              title:Text(c.name),trailing:Text(c.dial),onTap:()=>Navigator.pop(ctx,c));
+          })),
+        ]))));
+    }));
+    if(_valid&&picked!=null)setState(()=>_country=picked);
+  }
+  final _lastName = TextEditingController();
+  bool _acceptedTelegramTerms = false;
+
+  void _prefillTelegramPhone() {
+    final verified = FirebaseAuth.instance.currentUser?.phoneNumber;
+    if (verified != null && verified.startsWith('+') && _input.text.isEmpty) {
+      _input.text = verified;
+    }
+  }
+
+  Future<void> _chooseTelegramPhone() async {
+    if (!_valid || _busy) return;
+    setState(() => _busy = true);
+    try {
+      final number = await const MethodChannel('mayajaal/telegram_device')
+          .invokeMethod<String>('phoneHint');
+      if (!_valid || _state != 'authorizationStateWaitPhoneNumber' || number == null) return;
+      final normalized = MayaTelegramUi.phone(number, _country.dial);
+      if (normalized != null) _input.text = normalized;
+    } catch (_) {
+      if (_valid) _communityNotice('Enter your phone number to continue.');
+    } finally {
+      if (_valid) setState(() => _busy = false);
+    }
+  }
+
+  bool _syncingContacts = false;
+
+  Future<List<int>> _telegramContactIds(String query, {required int limit}) async {
+    final session = _td;
+    final found = <int>{};
+    try {
+      final result = await session.request('searchContacts', {'query': query, 'limit': limit},
+        const Duration(seconds: 5));
+      final ids = result['user_ids'];
+      if (ids is List) found.addAll(ids.whereType<int>().where((id) => id > 0));
+    } catch (_) {}
+    if (!_valid || !identical(session, _td) || session.auth != 'authorizationStateReady') return [];
+    final term = query.toLowerCase();
+    for (final contact in session.syncedContactNames.entries) {
+      if (contact.value.toLowerCase().contains(term)) found.add(contact.key);
+    }
+    return found.take(limit).toList();
+  }
+
+  Future<bool> _syncTelegramContacts() async {
+    if (!_valid || _syncingContacts) return false;
+    if (!await _communityConfirm('Sync contacts?',
+        'Send your saved names and phone numbers to Telegram to find contacts.') ||
+        !_valid || _syncingContacts || _state != 'authorizationStateReady') return false;
+    setState(() => _syncingContacts = true);
+    final session = _td;
+    try {
+      final permission = await Permission.contacts.request();
+      if (!_valid) return false;
+      if (!permission.isGranted) {
+        _communityNotice('Allow contact access to sync with Telegram.');
+        return false;
+      }
+      final rows = await const MethodChannel('mayajaal/telegram_device')
+          .invokeListMethod<Map>('contacts') ?? [];
+      if (!_valid || !identical(session, _td) || session.auth != 'authorizationStateReady') return false;
+      final me = await session.request('getMe', const {}, const Duration(seconds: 4));
+      final ownNumber = '+${(me['phone_number'] ?? '').toString().replaceAll(RegExp(r'\D'), '')}';
+      final codes = _countries.where((country) => ownNumber.startsWith(country.dial)).toList()
+        ..sort((a, b) => b.dial.length.compareTo(a.dial.length));
+      final dial = codes.firstOrNull?.dial ?? _country.dial;
+      final contactsByNumber = <String, Map<String, dynamic>>{};
+      for (final row in rows) {
+        final number = MayaTelegramUi.contactPhone(row['number']?.toString() ?? '', dial);
+        if (number == null || number == ownNumber) continue;
+        final name = String.fromCharCodes((row['name']?.toString().trim() ?? '').runes.take(64));
+        contactsByNumber.putIfAbsent(number, () => {
+          '@type': 'importedContact',
+          'phone_number': number,
+          'first_name': name.isEmpty ? 'Phone contact' : name,
+          'last_name': '',
+        });
+      }
+      final contacts = contactsByNumber.values.toList();
+      final matched = <int, String>{};
+      for (var i = 0; i < contacts.length; i += 500) {
+        if (!_valid || !identical(session, _td) || session.auth != 'authorizationStateReady') return false;
+        final batch = contacts.sublist(i, min(i + 500, contacts.length));
+        final result = await session.request('importContacts', {'contacts': batch});
+        matched.addAll(MayaTelegramUi.importedContactNames(batch, result['user_ids']));
+      }
+      if (!_valid || !identical(session, _td) || session.auth != 'authorizationStateReady') return false;
+      session.syncedContactNames
+        ..clear()
+        ..addAll(matched);
+      _communityNotice(contacts.isEmpty ? 'No phone contacts with valid numbers.' :
+        matched.isEmpty ? 'Telegram found no matching contacts.' :
+        'Telegram found ${matched.length} matching contacts.');
+      return true;
+    } catch (_) {
+      if (_valid) _communityNotice('Contact sync could not finish. Try again.');
+      return false;
+    } finally {
+      if (_valid) setState(() => _syncingContacts = false);
+    }
+  }
+
+  Future<Map<String, dynamic>?> _savedMessagesChat() async {
+    try {
+      final me = await _td.request('getMe', const {}, const Duration(seconds: 4));
+      if (!_valid || me['id'] is! int) return null;
+      final chat = await _td.request('createPrivateChat', {'user_id': me['id'], 'force': true},
+        const Duration(seconds: 4));
+      if (!_valid || chat['id'] is! int) return null;
+      return {...chat, 'title': 'Saved Messages', 'maya_saved_messages': true};
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _submit() async {
+    if(!_valid||_busy)return;
+    final value=_input.text.trim();
+    if(value.isEmpty)return;
+    final String type;
+    final Map<String,dynamic> fields;
+    switch(_state){
+      case 'authorizationStateWaitPhoneNumber':
+        final number=MayaTelegramUi.phone(value,_country.dial);
+        if(number==null){setState(()=>_status='Enter a valid international mobile number.');return;}
+        type='setAuthenticationPhoneNumber'; fields={'phone_number':number,'settings':null};break;
+      case 'authorizationStateWaitRegistration':
+        if (!_acceptedTelegramTerms) return;
+        type = 'registerUser';
+        fields = {'first_name': value, 'last_name': _lastName.text.trim(), 'disable_notification': false};
+        break;
+      case 'authorizationStateWaitCode':
+        type='checkAuthenticationCode'; fields={'code':value};break;
+      case 'authorizationStateWaitPassword':
+        type='checkAuthenticationPassword'; fields={'password':_input.text};break;
+      case 'authorizationStateWaitEmailAddress':
+        type='setAuthenticationEmailAddress'; fields={'email_address':value};break;
+      case 'authorizationStateWaitEmailCode':
+        type='checkAuthenticationEmailCode'; fields={'code':{'@type':'emailAddressAuthenticationCode','code':value}};break;
+      default:return;
+    }
+    setState(()=>_busy=true);
+    try{await _td.request(type,fields);}
+    catch(e){if(_valid)setState(()=>_status='Telegram did not accept the input. '+(e is StateError?e.message.toString():'Check your connection.')+' Try again.');}
+    finally{if(_valid)setState(()=>_busy=false);}
+  }
+
+  final _chatScroll = ScrollController();
+  final _viewportKey = GlobalKey();
+  final _postKeys = <int, GlobalKey>{};
+  final _pendingPosts = <int, Map<String, dynamic>>{};
+  Timer? _saveReadTimer;
+  bool _resumedHistory = false;
+  int _unreadOnResume = 0;
+
+  String _positionKey(int chat) => 'maya.telegram.position.${widget.uid}.$chat';
+
+  void _rememberVisiblePost() {
+    final chat = _chatId;
+    if (!_valid || chat == null || !_chatScroll.hasClients || _browseBusy) return;
+    final viewport = _viewportKey.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || !viewport.hasSize) return;
+    final top = viewport.localToGlobal(Offset.zero).dy;
+    final focus = top + viewport.size.height * .55;
+    int? best;
+    var distance = double.infinity;
+    for (final entry in _postKeys.entries) {
+      final box = entry.value.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) continue;
+      final y = box.localToGlobal(Offset.zero).dy;
+      if (y >= top + viewport.size.height || y + box.size.height <= top) continue;
+      final delta = (y + box.size.height / 2 - focus).abs();
+      if (delta < distance) { best = entry.key; distance = delta; }
+    }
+    final visible = best;
+    final lastSeen = _chatScroll.offset <= 24 && !_resumedHistory ? 0 : visible;
+    if (lastSeen == null) return;
+    unawaited(SharedPreferences.getInstance().then((prefs) => prefs.setInt(_positionKey(chat), lastSeen)));
+    if (visible != null) {
+      unawaited(_td.request('viewMessages', {'chat_id': chat, 'message_ids': [visible],
+        'source': {'@type': 'messageSourceChatHistory'}, 'force_read': false}).then<void>((_) {}, onError: (Object _) {}));
+    }
+  }
+
+  void _rememberAfterScroll() {
+    _saveReadTimer?.cancel();
+    _saveReadTimer = Timer(const Duration(milliseconds: 350), _rememberVisiblePost);
+  }
+
+  Future<void> _jumpToLatest() async {
+    final chat = _chatId;
+    if (!_valid || chat == null || _browseBusy) return;
+    if (_resumedHistory) {
+      setState(() {
+        _messages = _pendingPosts.values.toList();
+        _pendingPosts.clear();
+        _resumedHistory = false;
+        _unreadOnResume = 0;
+      });
+      await _loadMessages({'id': chat, 'title': _chatTitle});
+    } else if (_pendingPosts.isNotEmpty) {
+      setState(() {
+        final ids = _pendingPosts.keys.toSet();
+        _messages = [..._pendingPosts.values, ..._messages.where((post) => !ids.contains(post['id']))]
+          ..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
+        _pendingPosts.clear();
+      });
+    }
+    if (_valid && _chatId == chat && _chatScroll.hasClients) {
+      _chatScroll.jumpTo(0);
+      _rememberAfterScroll();
+    }
+  }
+
+  void _onMessageUpdate(Map<String,dynamic> update){
+    if (!_valid) return;
+    final changed = update['chat_id'];
+    if (const {'updateChatLastMessage', 'updateChatReadInbox'}.contains(update['@type'])) {
+      final index = _chats.indexWhere((chat) => chat['id'] == changed);
+      if (index >= 0) setState(() => _chats[index] = {..._chats[index],
+        if (update.containsKey('last_message')) 'last_message': update['last_message'],
+        if (update.containsKey('unread_count')) 'unread_count': update['unread_count'],
+      });
+      return;
+    }
+    if (_chatId == null) return;
+    if (update['chat_id'] == _chatId) {
+      final event = update['@type'];
+      if (event == 'updateChatPhoto' || event == 'updateChatTitle') {
+        final field = event == 'updateChatPhoto' ? 'photo' : 'title';
+        setState(() {
+          _activeChat = {..._activeChat, field: update[field]};
+          if (field == 'title') _chatTitle = update[field]?.toString() ?? _chatTitle;
+        });
+        return;
+      }
+      if (event == 'updateMessageInteractionInfo' || event == 'updateMessageEdited') {
+        final field = event == 'updateMessageEdited' ? 'edit_date' : 'interaction_info';
+        final index = _messages.indexWhere((row) => row['id'] == update['message_id']);
+        if (index >= 0) setState(() => _messages[index] = {..._messages[index], field: update[field]});
+        return;
+      }
+    }
+    if(update['chat_id']==_chatId&&update['@type']=='updateMessageContent'&&update['new_content'] is Map){
+      final index=_messages.indexWhere((m)=>m['id']==update['message_id']);
+      if(index>=0)setState(()=>_messages[index]={..._messages[index],'content':update['new_content']});
+      return;
+    }
+    if(update['chat_id']==_chatId&&update['@type']=='updateDeleteMessages'&&update['is_permanent']==true&&update['message_ids'] is List){
+      final ids = (update['message_ids'] as List).whereType<int>().toSet();
+      setState(() => _removeDeletedPosts(ids));
+      if (_messages.isEmpty && !_browseBusy && !_manageBusy) unawaited(_loadMessages(_activeChat));
+      return;
+    }
+    if (update['@type'] == 'updatePoll' && update['poll'] is Map) {
+      final poll = update['poll'] as Map;
+      final index = _messages.indexWhere((row) {
+        final content = row['content'];
+        return content is Map && content['poll'] is Map && content['poll']['id'] == poll['id'];
+      });
+      if (index >= 0) setState(() {
+        _messages[index] = {..._messages[index], 'content': {..._messages[index]['content'] as Map, 'poll': poll}};
+      });
+      return;
+    }
+    final message=update['message'];
+    if(!_valid||_chatId==null||message is! Map<String,dynamic>||message['chat_id']!=_chatId||message['id'] is! int)return;
+    if (update['@type'] == 'updateNewMessage' && message['is_outgoing'] != true &&
+        (_resumedHistory || (_chatScroll.hasClients && _chatScroll.offset > 24))) {
+      setState(() => _pendingPosts[message['id'] as int] = message);
+      return;
+    }
+    setState((){
+      final old=update['old_message_id'];
+      _messages.removeWhere((m)=>m['id']==message['id']||(old is int&&m['id']==old));
+      _messages.insert(0,message);
+      if(update['@type']=='updateMessageSendFailed')_status='Telegram could not deliver a message.';
+    });
+  }
+  @override void didUpdateWidget(covariant MayaTelegramNativeScreen oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.groupsOnly!=widget.groupsOnly&&_browse&&_state=='authorizationStateReady'){
+      _search.clear();_searchResults=[];_searchGeneration++;_searchDebounce?.cancel();_searching=false;
+      if(!_sending&&!_picking&&!_manageBusy&&!_browseBusy)unawaited(_loadChats());
+    }
+  }
+  Future<void> _loadChats() async {
+    if(!_valid||_browseBusy||_sending)return;
+    final ownedOnly=widget.groupsOnly;
+    final previous=_chatId;
+    _rememberVisiblePost();
+    widget.onChatVisibilityChanged?.call(false);
+    _canJoinChat=false;_chatAdsEligible=false;
+    _clearPostEditor();
+    _selectedPosts.clear();
+    setState((){_replyTo=null;_browseBusy=true;_status='';_chatId=null;_messages=[];_isChannelChat=false;_isGroupChat=false;_canWriteChat=true;});
+    try{
+      if (previous != null) {
+        try { await _td.request('closeChat', {'chat_id': previous}, const Duration(seconds: 3)); } catch (_) {}
+        if (_chats.isNotEmpty && _loadedOwnedOnly == ownedOnly) return;
+      }
+
+      final chatIds=<int>{};
+      _ownedBotChats.clear();
+      final saved = ownedOnly ? null : await _savedMessagesChat();
+      if (!_valid || widget.groupsOnly != ownedOnly) return;
+      if (saved != null) {
+        setState(() => _chats = [saved, ..._chats.where((row) => row['id'] != saved['id'])]);
+      }
+      await Future.wait(['chatListMain','chatListArchive'].map((list) async {
+        try{
+          await _td.request('loadChats',{'chat_list':{'@type':list},'limit':100},const Duration(seconds:10));
+        }catch(_){}
+        if(!_valid)return;
+        try{
+          final result=await _td.request('getChats',{'chat_list':{'@type':list},'limit':100});
+          final ids=result['chat_ids'];
+          if(ids is List)chatIds.addAll(ids.whereType<int>());
+        }catch(_){}
+      }));
+      if (ownedOnly && _valid) {
+        try {
+          final owned = await _td.request('getOwnedBots', const {}, const Duration(seconds: 8));
+          final users = owned['user_ids'];
+          if (users is List) {
+            final ids = users.whereType<int>().toList();
+            for (var index = 0; index < ids.length && _valid; index += 12) {
+              await Future.wait(ids.skip(index).take(12).map((user) async {
+                try {
+                  final chat = await _td.request('createPrivateChat', {'user_id': user, 'force': false},
+                    const Duration(seconds: 5));
+                  final id = chat['id'];
+                  if (id is int) {
+                    _ownedBotChats.add(id);
+                    _botChats.add(id);
+                    chatIds.add(id);
+                  }
+                } catch (_) {}
+              }));
+            }
+          }
+        } catch (_) {}
+      }
+      if(!_valid || widget.groupsOnly != ownedOnly)return;
+      final chats=<Map<String,dynamic>>[if (saved != null) saved];
+      chatIds.remove(saved?['id']);
+      final allIds=chatIds.toList();
+      for(var i=0;i<allIds.length;i+=12){
+        if(!_valid)return;
+        final batch=await Future.wait(allIds.skip(i).take(12).map((id)async{
+          try {
+            final chat = await _td.request('getChat', {'chat_id': id}, const Duration(seconds: 8));
+            final type = chat['type'];
+            if (!ownedOnly || type is Map && type['@type'] == 'chatTypePrivate') {
+              if (type is Map && type['@type'] == 'chatTypePrivate' && type['user_id'] is int) {
+                try {
+                  final user = await _td.request('getUser', {'user_id': type['user_id']}, const Duration(seconds: 3));
+                  final bot = user['type'];
+                  if (bot is Map && bot['@type'] == 'userTypeBot') {
+                    _botChats.add(id);
+                    if (bot['can_be_edited'] == true) _ownedBotChats.add(id);
+                  }
+                } catch (_) {}
+              }
+              return !ownedOnly || _ownedBotChats.contains(id) ? chat : null;
+            }
+            if (!MayaTelegramUi.isGroupChat(chat) || type is! Map) return null;
+            final isSupergroup = type['@type'] == 'chatTypeSupergroup';
+            final group = await _td.request(isSupergroup ? 'getSupergroup' : 'getBasicGroup',
+                isSupergroup ? {'supergroup_id': type['supergroup_id']} : {'basic_group_id': type['basic_group_id']},
+                const Duration(seconds: 8));
+            final status = group['status'];
+            final owned = status is Map &&
+                status['@type'] == 'chatMemberStatusCreator' && status['is_member'] == true;
+            _ownedChannels[id] = owned;
+            return owned ? chat : null;
+          } catch (_) { return null; }
+        }));
+        chats.addAll(batch.whereType<Map<String,dynamic>>());
+        if(!_valid || widget.groupsOnly != ownedOnly)return;
+        setState(()=>_chats=[...chats]);
+      }
+      _loadedOwnedOnly = ownedOnly;
+      if (ownedOnly) {
+        setState(() => _chats = chats);
+        return;
+      }
+      final featured = await Future.wait(_officialBots.map((username) async {
+        try {
+          final chat = await _td.request('searchPublicChat', {'username': username},
+            const Duration(seconds: 5));
+          if (chat['id'] is int) return {...chat, 'maya_official_bot': username};
+        } catch (_) {}
+        return null;
+      }));
+      final official = featured.whereType<Map<String, dynamic>>();
+      final idsSeen=official.map((chat)=>chat['id']).toSet();
+      if (_valid && widget.groupsOnly == ownedOnly) {
+        setState(() => _chats = [
+          if (saved != null) saved,
+          ...official,
+          ...chats.where((chat) => chat['maya_saved_messages'] != true && !idsSeen.contains(chat['id'])),
+        ]);
+      }
+    }catch(_){if(_valid)setState(()=>_status='Unable to load chats. Use refresh to retry.');}
+    finally {
+      if (_valid) {
+        setState(() => _browseBusy = false);
+        if (widget.groupsOnly != ownedOnly) unawaited(_loadChats());
+      }
+    }
+  }
+  final _deletedPosts = <int>{};
+  int? _olderCursor;
+
+  void _removeDeletedPosts(Set<int> ids) {
+    _deletedPosts.addAll(ids);
+    if (ids.contains(_olderCursor)) _olderCursor = null;
+    if (_chatId case final int id) mayaTelegramPostsDeleted(widget.uid, id, ids);
+    _selectedPosts.removeAll(ids);
+    _postKeys.removeWhere((id, _) => ids.contains(id));
+    _pendingPosts.removeWhere((id, _) => ids.contains(id));
+    _messages.removeWhere((post) => ids.contains(post['id']));
+  }
+
+  Future<void> _forwardSelectedPosts() async {
+    final chat = _chatId;
+    final selection = _selectedPosts.toList();
+    if (!_valid || chat == null || selection.isEmpty) return;
+    final rows = _messages.where((row) => selection.contains(row['id'])).toList();
+    if (rows.isEmpty) return;
+    await _forwardPost(chat, rows.first['id'] as int, rows.first,
+      selectedIds: rows.map((row) => row['id'] as int).toList());
+  }
+
+  Future<void> _loadMessages(Map<String,dynamic> chat, {bool older=false}) async {
+    if(!_valid||_browseBusy||_sending||chat['id'] is! int)return;
+    final id=chat['id'] as int,previous=_chatId;
+    final switching=previous!=id;
+    if (switching) {
+      _rememberVisiblePost();
+      _pendingPosts.clear();
+      _deletedPosts.clear();
+      _olderCursor = null;
+      _postKeys.clear();
+      _resumedHistory = false;
+      _unreadOnResume = 0;
+    }
+    if(switching){_activeChat=chat;_chatMemberCount=0;_clearPostEditor();_selectedPosts.clear();_replyTo=null;_botUserId=null;_botCommands=const [];_botMenuUrl=null;_botMenuTitle='Menu';_canJoinChat=false;_chatAdsEligible=false;}
+    if(older&&(_chatId!=id||!_hasOlderMessages))return;
+    final cursor=older?(_olderCursor ?? (_messages.isEmpty ? 0 : _messages.last['id'])):0;
+    if(cursor is! int)return;
+    final keepReading = !switching && !older &&
+        (_resumedHistory || (_chatScroll.hasClients && _chatScroll.offset > 24));
+    widget.onChatVisibilityChanged?.call(true);
+    setState((){_browseBusy=true;_chatId=id;_chatTitle=chat['title']?.toString()??'Chat';
+      if(switching){_messages=[];_hasOlderMessages=false;_isChannelChat=false;_isGroupChat=false;_canWriteChat=false;}_status='';});
+    try{
+      if(switching){
+        if(previous!=null){try{await _td.request('closeChat',{'chat_id':previous});}catch(_){}}
+        try{await _td.request('openChat',{'chat_id':id});}catch(_){}
+        final actual=chat['type'] is Map?chat:await _td.request('getChat',{'chat_id':id});
+        if(!_valid||_chatId!=id)return;
+        setState(() => _activeChat = actual);
+        final type=actual['type'];
+        final chatTitle=(actual['title']??'').toString();
+        // Do not monetize Telegram chats flagged as restricted or obviously adult.
+        final restricted=actual['restriction_reason'];
+        _chatAdsEligible=actual['has_protected_content']!=true&&actual['is_sensitive_content']!=true&&
+          (restricted==null||restricted is String&&restricted.isEmpty||restricted is List&&restricted.isEmpty)&&
+          !RegExp(r'(?:adult|18\s*\+|\bnsfw\b|\bxxx\b|\bporn\b|\bmms\b)',caseSensitive:false).hasMatch(chatTitle);
+        if(_valid&&_chatId==id)setState((){_isGroupChat=MayaTelegramUi.isGroupChat(actual);_canWriteChat=type is Map&&type['is_channel']!=true&&(actual['permissions'] is! Map||actual['permissions']['can_send_basic_messages']==true);});
+        if(type is Map&&type['@type']=='chatTypePrivate'&&type['user_id'] is int){
+          try{final user=await _td.request('getUser',{'user_id':type['user_id']});
+            if (_valid && _chatId == id && user['type'] is Map && user['type']['@type'] == 'userTypeBot') {
+              final bot = type['user_id'] as int;
+              setState(() => _botUserId = bot);
+              unawaited(_loadBotCommands(id, bot));
+            }
+          }catch(_){}
+        }
+        if(type is Map&&MayaTelegramUi.isGroupChat(actual)){
+          final channel=type['is_channel']==true;
+          if(_valid)setState((){_isChannelChat=channel;_canWriteChat=false;});
+          try{
+            final info=type['@type']=='chatTypeSupergroup'
+              ?await _td.request('getSupergroup',{'supergroup_id':type['supergroup_id']})
+              :await _td.request('getBasicGroup',{'basic_group_id':type['basic_group_id']});
+            if (_valid && _chatId == id && info['member_count'] is int) {
+              setState(() => _chatMemberCount = info['member_count'] as int);
+            }
+            final status=info['status'];
+            if(_valid&&_chatId==id&&status is Map){
+              final role=status['@type'];
+              final member=role=='chatMemberStatusMember'||role=='chatMemberStatusAdministrator'||role=='chatMemberStatusCreator'||(role=='chatMemberStatusRestricted'&&status['is_member']==true);
+              final rights=status['rights'];
+              final permissions=actual['permissions'];
+              setState((){
+                _canJoinChat=role=='chatMemberStatusLeft';
+                _canWriteChat=member&&(channel
+                  ?role=='chatMemberStatusCreator'||(role=='chatMemberStatusAdministrator'&&rights is Map&&rights['can_post_messages']==true)
+                  :role=='chatMemberStatusCreator'||role=='chatMemberStatusAdministrator'||(role=='chatMemberStatusRestricted'
+                    ?status['permissions'] is Map&&status['permissions']['can_send_basic_messages']==true
+                    :permissions is Map&&permissions['can_send_basic_messages']==true));
+              });
+            }
+          }catch(_){}
+        }
+      }
+      final collected = <Map<String, dynamic>>[];
+      final seen=<int>{};
+      var from=cursor, emptyReads=0;
+      int? saved;
+      if (switching) {
+        saved = (await SharedPreferences.getInstance()).getInt(_positionKey(id));
+        if (!_valid || _chatId != id) return;
+        if (saved != null && saved > 0) {
+          try {
+            final message = await _td.request('getMessage', {'chat_id': id, 'message_id': saved},
+              const Duration(seconds: 4));
+            if (!_valid || _chatId != id) return;
+            if (message['id'] == saved) {
+              from = saved;
+              collected.add(message);
+              seen.add(saved);
+              _resumedHistory = true;
+              final unread = _activeChat['unread_count'];
+              _unreadOnResume = unread is int ? unread : 0;
+            }
+          } catch (_) {}
+        }
+      }
+      void merge(List<Map<String, dynamic>> rows) {
+        final byId = <int, Map<String, dynamic>>{
+          for (final item in _messages) if (item['id'] is int) item['id'] as int: item,
+        };
+        final newest = _messages.firstOrNull?['id'];
+        for (final item in rows) {
+          final messageId = item['id'] as int;
+          if (_deletedPosts.contains(messageId)) continue;
+          if (keepReading && newest is int && messageId > newest && !byId.containsKey(messageId)) {
+            _pendingPosts.putIfAbsent(messageId, () => item);
+          } else {
+            byId.putIfAbsent(messageId, () => item);
+          }
+        }
+        _messages = byId.values.toList()..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
+      }
+
+      for (var attempt = 0; attempt < 5 && collected.length < 35; attempt++) {
+        final data = await _td.request('getChatHistory', {
+          'chat_id': id, 'from_message_id': from, 'offset': 0, 'limit': 50, 'only_local': false,
+        }, const Duration(seconds: 8));
+        if(!_valid||_chatId!=id)return;
+        final messages=data['messages'];
+        if(messages is! List)throw StateError('Invalid chat history');
+        final next=messages.whereType<Map<String,dynamic>>().where((m){
+          final mid=m['id'];return mid is int&&mid>0&&(from==0||mid<from)&&seen.add(mid);
+        }).toList();
+        if (next.isEmpty) {
+          if (messages.isEmpty || ++emptyReads >= 2) break;
+          await Future<void>.delayed(const Duration(milliseconds:500));
+          continue;
+        }
+        emptyReads=0;
+        collected.addAll(next);
+        if (_valid && _chatId == id) setState(() => merge(next));
+        from=next.map((m)=>m['id'] as int).reduce((a,b)=>a<b?a:b);
+      }
+      if(!_valid||_chatId!=id)return;
+      setState((){
+        merge(collected);
+        if (from > 0 && (_olderCursor == null || from < _olderCursor!)) _olderCursor = from;
+        _hasOlderMessages=collected.isNotEmpty||(!older&&_messages.isNotEmpty&&_hasOlderMessages);
+        if(_messages.isEmpty)_status='No posts returned by Telegram. Pull down to refresh.';
+      });
+    }catch(_){if(_valid)setState(()=>_status='Messages unavailable. Check your Telegram access and refresh.');}
+    finally {
+      if (_valid) {
+        setState(() => _browseBusy = false);
+        if (switching) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_valid && _chatId == id && _chatScroll.hasClients) _chatScroll.jumpTo(0);
+          });
+        }
+      }
+    }
+  }
+  Future<void> _loadBotCommands(int chat, int bot) async {
+    try {
+      final info = await _td.request('getUserFullInfo', {'user_id': bot});
+      final botInfo = info['bot_info'];
+      final commands = botInfo is Map ? botInfo['commands'] : info['commands'];
+      final button = botInfo is Map ? botInfo['menu_button'] : null;
+      final url = button is Map ? Uri.tryParse(button['url']?.toString() ?? '') : null;
+      if (!_valid || _chatId != chat || _botUserId != bot) return;
+      setState(() {
+        _botCommands = commands is List ? commands.whereType<Map>().where((command) =>
+          RegExp(r'^[a-zA-Z0-9_]{1,32}$').hasMatch(command['command']?.toString() ?? '')).toList() : [];
+        _botMenuUrl = url != null && url.scheme == 'https' && url.host.isNotEmpty && url.userInfo.isEmpty ? url : null;
+        final label = button is Map ? button['text']?.toString() ?? '' : '';
+        _botMenuTitle = label.isEmpty || label.length > 15 ? 'Menu' : label;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _showBotCommands() async {
+    final chat = _chatId;
+    final selected = await showModalBottomSheet<String>(context: context, isScrollControlled: true,
+      backgroundColor: Colors.transparent, builder: (sheet) => DraggableScrollableSheet(
+        expand: false, initialChildSize: .29, minChildSize: .2, maxChildSize: .73,
+        builder: (panel, controller) => Material(
+          color: Theme.of(panel).colorScheme.surfaceContainerHigh,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          child: SafeArea(top: false, child: ListView.builder(
+            controller: controller, itemCount: _botCommands.length + 1,
+            itemBuilder: (_, index) {
+              if (index == 0) return Center(child: Container(width: 32, height: 4,
+                margin: const EdgeInsets.symmetric(vertical: 12),
+                decoration: BoxDecoration(color: Theme.of(panel).colorScheme.outline,
+                  borderRadius: BorderRadius.circular(4))));
+              final item = _botCommands[index - 1];
+              final command = '/${item['command']}';
+              final description = item['description']?.toString() ?? '';
+              return ListTile(dense: true,
+                title: Text(description.isEmpty ? command : description),
+                subtitle: description.isEmpty ? null : Text(command),
+                onTap: () => Navigator.pop(sheet, command));
+            }),
+          )),
+        ));
+    if (selected != null && _valid && _chatId == chat) _insertBotCommand(selected);
+  }
+
+  void _insertBotCommand(String command) {
+    _compose.value = TextEditingValue(text: command,
+        selection: TextSelection.collapsed(offset: command.length));
+  }
+
+  String _messageText(Map<String,dynamic> message){
+    final content=message['content'];
+    if(content is! Map)return '';
+    final text=content['text']??content['caption'];
+    return text is Map ? (text['text']?.toString()??'') : '';
+  }
+  bool _isVideo(Map<String,dynamic> message){
+    return _videoMedia(message)!=null;
+  }
+  int _videoOpenGeneration = 0;
+
+  Future<void> _closeVideo() async {
+    _videoOpenGeneration++;
+    final range = _range;
+    _range = null;
+    if (_valid) setState(() { _opening = false; _status = ''; });
+    await range?.close();
+  }
+  Future<Map<String,dynamic>> _formatted(String text)async{
+    try{
+      final result=await _td.request('getTextEntities',{'text':text},const Duration(seconds:4));
+      if(result['entities'] is List)return {'@type':'formattedText','text':text,'entities':result['entities']};
+    }catch(_){}
+    return {'@type':'formattedText','text':text,'entities':[]};
+  }
+
+  Future<void> _expandComposer() async {
+    final chat = _chatId;
+    if (!_valid || chat == null || _sending) return;
+    final original = _compose.text;
+    final editing = _editingPost;
+    var draft = original;
+    final text = await Navigator.of(context).push<String>(MaterialPageRoute(builder: (page) =>
+      Scaffold(
+        appBar: AppBar(title: Text(_editingCaption ? 'Edit caption' : 'Message draft'), actions: [
+          TextButton(onPressed: () => Navigator.pop(page, draft), child: const Text('Done')),
+        ]),
+        body: SafeArea(child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: TextFormField(
+            initialValue: original,
+            autofocus: true,
+            expands: true,
+            maxLines: null,
+            textAlignVertical: TextAlignVertical.top,
+            keyboardType: TextInputType.multiline,
+            textInputAction: TextInputAction.newline,
+            decoration: const InputDecoration(hintText: 'Write a message'),
+            onChanged: (value) => draft = value,
+          ),
+        )),
+      )));
+    if (text != null && _valid && _chatId == chat && _editingPost == editing) {
+      _compose.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    }
+  }
+
+  Future<void> _sendOptions() async {
+    final chat = _chatId;
+    if (!_valid || chat == null || _compose.text.trim().isEmpty) return;
+    final action = await showModalBottomSheet<String>(context: context, showDragHandle: true,
+      builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.notifications_off_outlined), title: const Text('Send without sound'),
+          onTap: () => Navigator.pop(sheet, 'silent')),
+        ListTile(leading: const Icon(Icons.schedule), title: const Text('Schedule message'),
+          onTap: () => Navigator.pop(sheet, 'schedule')),
+      ])));
+    if (!_valid || _chatId != chat || action == null) return;
+    DateTime? scheduled;
+    if (action == 'schedule') {
+      final now = DateTime.now();
+      final date = await showDatePicker(context: context, firstDate: now, lastDate: now.add(const Duration(days: 365)));
+      if (!_valid || _chatId != chat || date == null) return;
+      final time = await showTimePicker(context: context, initialTime: TimeOfDay.now());
+      if (!_valid || _chatId != chat || time == null) return;
+      scheduled = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+      if (!scheduled.isAfter(DateTime.now())) { _communityNotice('Choose a future time.'); return; }
+    }
+    await _sendText(options: {'@type': 'messageSendOptions', 'disable_notification': action == 'silent',
+      if (scheduled != null) 'scheduling_state': {'@type': 'messageSchedulingStateSendAtDate',
+        'send_date': scheduled.millisecondsSinceEpoch ~/ 1000}});
+  }
+
+  Future<void> _sendText({Map<String, dynamic>? options})async{
+    final text=_compose.text.trim(),id=_chatId;
+    if((text.isEmpty&&!_editingCaption)||_sending||!_valid)return;
+    final formatted=await _formatted(text);
+    if (!_valid || _chatId != id) return;
+    final editing = _editingPost;
+    if (editing != null) {
+      setState(() => _sending = true);
+      try {
+        final caption = _editingCaption;
+        final old = _messages.where((row) => row['id'] == editing).firstOrNull;
+        final body = old?['content'];
+        await _td.request(caption ? 'editMessageCaption' : 'editMessageText', {
+          'chat_id': id, 'message_id': editing,
+          if (old?['reply_markup'] is Map) 'reply_markup': old!['reply_markup'],
+          if (caption) ...{'caption': formatted,
+            'show_caption_above_media': body is Map && body['show_caption_above_media'] == true}
+          else 'input_message_content': {'@type': 'inputMessageText', 'text': formatted},
+        });
+        if (_valid && _chatId == id) setState(_clearPostEditor);
+      } catch (_) {
+        _communityNotice('Telegram could not save this edit.');
+      } finally {
+        if (_valid) setState(() => _sending = false);
+      }
+      return;
+    }
+    await _sendContent({'@type':'inputMessageText','text':formatted},clearText:text,options:options);
+  }
+  Future<void> _sendContent(Map<String,dynamic> content,{String? clearText,int? replyTo, Map<String, dynamic>? options})async{
+    final id=_chatId,replyId=replyTo??_replyTo?['id'];
+    if(!_valid||id==null||_sending||widget.videosOnly||!_canWriteChat)return;
+    setState(()=>_sending=true);
+    try{
+      final message=await _td.request('sendMessage',{'chat_id':id,
+        if(replyId is int)'reply_to':{'@type':'inputMessageReplyToMessage','message_id':replyId},
+        if (options != null) 'options': options,
+        'input_message_content':content},const Duration(seconds:45));
+      if(!_valid||_chatId!=id)return;
+      setState((){
+        if(clearText!=null&&_compose.text.trim()==clearText)_compose.clear();
+        _replyTo=null;
+        if(message['@type']=='message'&&message['scheduling_state']==null&&!_messages.any((m)=>m['id']==message['id']))_messages.insert(0,message);
+        _status='';
+      });
+    }catch(_){if(_valid&&_chatId==id)setState(()=>_status='Message not sent. Check chat permissions or connection.');}
+    finally{if(_valid)setState(()=>_sending=false);}
+  }
+  Future<void> _attach()async{
+    final id=_chatId;
+    if(!_valid||id==null||_sending||_picking||!_canWriteChat)return;
+    setState(()=>_picking=true);
+    try{
+      final mode=await showModalBottomSheet<String>(context:context,builder:(ctx)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        ListTile(leading:const Icon(Icons.photo_outlined),title:const Text('Photo'),onTap:()=>Navigator.pop(ctx,'photo')),
+        ListTile(leading:const Icon(Icons.videocam_outlined),title:const Text('Video'),onTap:()=>Navigator.pop(ctx,'video')),
+        ListTile(leading:const Icon(Icons.attach_file),title:const Text('Document · original file'),onTap:()=>Navigator.pop(ctx,'document')),
+        if (_isGroupChat) ListTile(leading: const Icon(Icons.poll_outlined), title: const Text('Poll'),
+          onTap: () => Navigator.pop(ctx, 'poll')),
+      ])));
+      if(!_valid||_chatId!=id||mode==null)return;
+      if (mode == 'poll') { await _createPoll(id); return; }
+      final picked=await FilePicker.platform.pickFiles(type:mode=='photo'?FileType.image:mode=='video'?FileType.video:FileType.any,allowMultiple:false,withData:false);
+      if(!_valid||_chatId!=id||picked==null||picked.files.isEmpty)return;
+      final file=picked.files.single,p=file.path;
+      if(p==null||!await File(p).exists())return;
+      if(!_valid||_chatId!=id)return;
+      final draft = _compose.text;
+      var caption = draft;
+      String? cover;
+      final allowed = await showModalBottomSheet<bool>(context: context, showDragHandle: true,
+        isScrollControlled: true, builder: (sheet) => StatefulBuilder(builder: (sheet, update) =>
+          SafeArea(child: SingleChildScrollView(child: Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.viewInsetsOf(sheet).bottom),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text(_isChannelChat ? 'Publish to $_chatTitle' : 'Send to $_chatTitle',
+                style: Theme.of(sheet).textTheme.titleLarge),
+              const SizedBox(height: 10),
+              if (mode == 'photo')
+                ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.file(File(p),
+                  height: 220, fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined)))
+              else ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(mode == 'video' ? Icons.movie_outlined : Icons.insert_drive_file_outlined),
+                title: Text(file.name),
+                subtitle: Text('${(file.size / (1024 * 1024)).toStringAsFixed(1)} MiB'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                initialValue: draft, minLines: 2, maxLines: 8,
+                keyboardType: TextInputType.multiline, textInputAction: TextInputAction.newline,
+                decoration: const InputDecoration(labelText: 'Caption', alignLabelWithHint: true),
+                onChanged: (value) => caption = value,
+              ),
+              if (mode == 'video') ...[
+                if (cover != null) Padding(padding: const EdgeInsets.only(top: 12), child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.file(File(cover!), height: 140, fit: BoxFit.contain),
+                )),
+                TextButton.icon(icon: const Icon(Icons.add_photo_alternate_outlined),
+                  label: Text(cover == null ? 'Choose thumbnail' : 'Change thumbnail'),
+                  onPressed: () async {
+                    final picked = await FilePicker.platform.pickFiles(type: FileType.image);
+                    final path = picked?.files.single.path;
+                    if (sheet.mounted && path != null) update(() => cover = path);
+                  }),
+              ],
+              const SizedBox(height: 12),
+              FilledButton.icon(onPressed: () => Navigator.pop(sheet, true),
+                icon: const Icon(Icons.send_rounded), label: const Text('Send')),
+            ]),
+          )))));
+      if(allowed!=true||!_valid||_chatId!=id)return;
+      final formatted=await _formatted(caption.trim());
+      if(!_valid||_chatId!=id)return;
+      final local = {'@type': 'inputFileLocal', 'path': p};
+      final media = switch (mode) {
+        'photo' => {'@type': 'inputPhoto', 'photo': local},
+        'video' => {'@type': 'inputVideo', 'video': local, 'supports_streaming': true,
+          if (cover != null) 'cover': {'@type': 'inputFileLocal', 'path': cover}},
+        _ => {'@type': 'inputDocument', 'document': local, 'disable_content_type_detection': true},
+      };
+      await _sendContent({'@type': mode=='photo'?'inputMessagePhoto':mode=='video'?'inputMessageVideo':'inputMessageDocument',
+        mode: media, 'caption': formatted}, clearText: draft.trim());
+    }catch(_){if(_valid)setState(()=>_status='Unable to select or send this attachment. Try again.');}
+    finally{if(_valid)setState(()=>_picking=false);}
+  }
+  Future<void> _startBot()async{
+    final id=_chatId,bot=_botUserId;
+    if(!_valid||id==null||bot==null||_sending)return;
+    setState(()=>_sending=true);
+    try{
+      final message=await _td.request('sendBotStartMessage',{'bot_user_id':bot,'chat_id':id,'parameter':''});
+      if(_valid&&_chatId==id&&message['@type']=='message')setState((){
+        if(!_messages.any((m)=>m['id']==message['id']))_messages.insert(0,message);
+      });
+    }catch(_){if(_valid)setState(()=>_status='Bot could not be started. Try sending /start.');}
+    finally{if(_valid)setState(()=>_sending=false);}
+  }
+  Future<void> _botButton(Map<String,dynamic> message,Map button)async{
+    if(!_valid||widget.videosOnly)return;
+    final chat=message['chat_id'],id=message['id'],type=button['type'];
+    if(chat is! int||chat!=_chatId||id is! int||type is! Map)return;
+    final kind=type['@type'],label=button['text']?.toString()??'';
+    if(kind=='inlineKeyboardButtonTypeUrl'){
+      final u=Uri.tryParse(type['url']?.toString()??'');
+      if(u!=null&&const ['https','http'].contains(u.scheme)&&u.host.isNotEmpty&&u.userInfo.isEmpty)await _openPostLink(u);
+      return;
+    }
+    if(kind=='keyboardButtonTypeText'){
+      if(label.isEmpty)return;
+      final formatted=await _formatted(label);
+      if(!_valid||_chatId!=chat)return;
+      await _sendContent({'@type':'inputMessageText','text':formatted},replyTo:id);
+      return;
+    }
+    if(kind!='inlineKeyboardButtonTypeCallback'||type['data'] is! String)return;
+    final key='$chat/$id/'+type['data'].toString();
+    if(_callbackBusy.contains(key))return;
+    final bot = _botUserId;
+    final newestBefore = _messages.firstOrNull?['id'];
+    setState(()=>_callbackBusy.add(key));
+    final initialContent = jsonEncode(message['content']);
+    final initialMarkup = jsonEncode(message['reply_markup']);
+    try{
+      final answer=await _td.request('getCallbackQueryAnswer',{'chat_id':chat,'message_id':id,
+        'payload':{'@type':'callbackQueryPayloadData','data':type['data']}},const Duration(seconds:30));
+      if(!_valid||_chatId!=chat)return;
+      final text=answer['text']?.toString()??'';
+      if(text.isNotEmpty){
+        if(answer['show_alert']==true){await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Bot response'),content:Text(text),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('OK'))]));}
+        else{ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(text)));}
+      }
+      if(!_valid||_chatId!=chat)return;
+      final url=Uri.tryParse(answer['url']?.toString()??'');
+      if(url!=null&&const ['http','https'].contains(url.scheme)&&url.host.isNotEmpty&&url.userInfo.isEmpty){
+        final open=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Open bot link?'),content:Text(url.toString()),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Open'))]));
+        if(open==true&&_valid)await _openPostLink(url);
+      }
+      if(!_valid||_chatId!=chat)return;
+      try{
+        final fresh=await _td.request('getMessage',{'chat_id':chat,'message_id':id},const Duration(seconds:8));
+        if(_valid&&_chatId==chat&&fresh['@type']=='message'){
+          final index=_messages.indexWhere((m)=>m['id']==id);
+          if(index>=0)setState(()=>_messages[index]=fresh);
+        }
+      }catch(_){}
+    } catch (_) {
+      if (!_valid || _chatId != chat) return;
+      if (bot != null && newestBefore is int && _messages.any((post) {
+        final sender = post['sender_id'];
+        final messageId = post['id'];
+        return sender is Map && sender['user_id'] == bot && messageId is int && messageId > newestBefore;
+      })) return;
+      final index = _messages.indexWhere((row) => row['id'] == id);
+      if (index >= 0) {
+        final current = _messages[index];
+        if (jsonEncode(current['content']) != initialContent ||
+            jsonEncode(current['reply_markup']) != initialMarkup) return;
+      }
+      _communityNotice('The bot did not confirm this action. Check the chat for a reply.');
+    }
+    finally{if(_valid)setState(()=>_callbackBusy.remove(key));}
+  }
+  Widget _botKeyboard(Map<String,dynamic> message){
+    final markup=message['reply_markup'];
+    if(markup is! Map||markup['rows'] is! List||widget.videosOnly)return const SizedBox.shrink();
+    final kind=markup['@type'];
+    if(kind!='replyMarkupInlineKeyboard'&&kind!='replyMarkupShowKeyboard')return const SizedBox.shrink();
+    if(kind=='replyMarkupShowKeyboard'&&!_canWriteChat)return const SizedBox.shrink();
+    final rows=MayaTelegramUi.buttonRows(markup);
+    if(rows.isEmpty)return const SizedBox.shrink();
+    return Padding(padding:const EdgeInsets.only(top:8),child:Column(children:[
+      for(final row in rows)Padding(padding:const EdgeInsets.only(bottom:4),child:Row(children:[
+        for(final button in row)Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:2),
+          child:_MayaBotAction(
+            onPressed:button['supported']==true?()=>unawaited(_botButton(message,button)):null,
+            label:button['text']?.toString()??'Bot action'))),
+      ])),
+    ]));
+  }
+  List<Uri> _messageLinks(Map<String,dynamic> message)=>MayaTelegramUi.links(message);
+  Future<void> _openPostLink(Uri link)async{
+    if(!_valid)return;
+    if(mayaTelegramCanOpenLink(link)){
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>mayaTelegramLinkScreen(link.toString())));
+      return;
+    }
+    if(link.host=='t.me'||link.host=='telegram.me'){
+      final parts=link.pathSegments;
+      if(parts.length>=2&&int.tryParse(parts.last)!=null){
+        try{
+          final info=await _td.request('getMessageLinkInfo',{'url':link.toString()},const Duration(seconds:15));
+          final message=info['message'];
+          if(!_valid)return;
+          if(message is! Map<String,dynamic>)throw StateError('Post unavailable');
+          if(_isVideo(message)&&message['can_be_saved']==true){await _openVideo(message);return;}
+          final chat=await _td.request('getChat',{'chat_id':message['chat_id']});
+          if(!_valid)return;
+          await _loadMessages(chat);
+          if(_valid&&_chatId==message['chat_id'])setState((){
+            _messages.removeWhere((m)=>m['id']==message['id']);_messages.insert(0,message);
+          });
+          return;
+        }catch(_){if(_valid)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Telegram post unavailable to your account.')));return;}
+      }
+      if(parts.length==1&&RegExp(r'^[A-Za-z][A-Za-z0-9_]{3,31}$').hasMatch(parts.first)){
+        try{
+          final chat=await _td.request('searchPublicChat',{'username':parts.first});
+          if(_valid)await _loadMessages(chat);
+          return;
+        }catch(_){}
+      }
+    }
+    if(!_valid)return;
+    try{if(await launchUrl(link,mode:LaunchMode.externalApplication))return;}catch(_){}
+    if(_valid)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Unable to open this link.')));
+  }
+  void _queueSearch(String raw){
+    _searchDebounce?.cancel();final generation=++_searchGeneration;
+    final term=raw.trim().replaceFirst(RegExp(r'^@'),'');
+    setState((){_searchResults=[];_searching=!widget.groupsOnly && term.length>=2;});
+    if(widget.groupsOnly)return;
+    if(term.length<2)return;
+    _searchDebounce=Timer(const Duration(milliseconds:400),()async{
+      final found=<int>{};
+      try{
+        Map<String,dynamic>? exact;
+        if (RegExp(r'^[A-Za-z][A-Za-z0-9_]{3,31}$').hasMatch(term)) {
+          try {
+            exact = await _td.request('searchPublicChat', {'username': term}, const Duration(seconds: 5));
+            if (exact['id'] is int) found.add(exact['id'] as int);
+          } catch (_) {}
+        }
+        final queries=await Future.wait(['searchChats','searchChatsOnServer','searchPublicChats'].map((method)async{
+          try{return await _td.request(method,{'query':term,if(method!='searchPublicChats')'limit':40},const Duration(seconds:8));}catch(_){return null;}
+        }));
+        if(!_valid||generation!=_searchGeneration)return;
+        for(final result in queries){if(result?['chat_ids'] is List)found.addAll((result!['chat_ids'] as List).whereType<int>());}
+        final results=await Future.wait(found.take(50).map((id)async{
+          if (exact?['id'] == id) return exact;
+          try{return await _td.request('getChat',{'chat_id':id},const Duration(seconds:8));}catch(_){return null;}
+        }));
+        final ids = await _telegramContactIds(term, limit: 20);
+        if (!_valid || generation != _searchGeneration) return;
+        final people = await Future.wait(ids.where((id) => !found.contains(id)).map((id) async {
+          try {
+            final user = await _td.request('getUser', {'user_id': id}, const Duration(seconds: 3));
+            return <String, dynamic>{'id': id, 'title':
+              [user['first_name'], user['last_name']].whereType<String>().join(' '),
+              'maya_contact_user': id};
+          } catch (_) { return null; }
+        }));
+        if(_valid&&generation==_searchGeneration)setState(()=>_searchResults=[
+          ...results.whereType<Map<String,dynamic>>(),
+          ...people.whereType<Map<String,dynamic>>(),
+        ]);
+      }finally{if(_valid&&generation==_searchGeneration)setState(()=>_searching=false);}
+    });
+  }
+  Future<void> _goBack()async{
+    if(!_valid)return;
+    if(_opening){await _closeVideo();return;}
+    if(_downloading){
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:const Text('Telegram download is still running.'),action:SnackBarAction(label:'Downloads',onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen())))));
+      return;
+    }
+    if (_selectedPosts.isNotEmpty) { setState(_selectedPosts.clear); return; }
+    if(_chatId!=null){if(!_browseBusy&&!_sending&&!_picking&&!_manageBusy)await _loadChats();return;}
+    if(_search.text.isNotEmpty){_search.clear();_queueSearch('');return;}
+    if(widget.onExit!=null){widget.onExit!();return;}
+    if(Navigator.of(context).canPop())Navigator.of(context).pop();
+  }
+  Future<void> _messageOptions(Map<String,dynamic> message) async {
+    final chat = _chatId, id = message['id'];
+    if (widget.videosOnly || !_valid || chat == null || id is! int) return;
+    Map properties = message;
+    try {
+      properties = await _td.request('getMessageProperties', {'chat_id': chat, 'message_id': id},
+        const Duration(seconds: 3));
+    } catch (_) {}
+    if (!_valid || _chatId != chat) return;
+    final body = message['content'];
+    final text = _messageText(message);
+    final isText = body is Map && body['@type'] == 'messageText';
+    final hasCaption = body is Map && body['caption'] is Map;
+    final saveable = properties['can_be_saved'] == true || message['can_be_saved'] == true;
+    final canDelete = properties['can_be_deleted_for_all_users'] == true ||
+        properties['can_be_deleted_only_for_self'] == true;
+    final cachedFiles = _cachedPostFiles([message]);
+    final action = await showModalBottomSheet<String>(context: context, showDragHandle: true,
+      builder: (sheet) => SafeArea(child: ListView(shrinkWrap: true, children: [
+        ListTile(leading: const Icon(Icons.check_circle_outline), title: const Text('Select posts'),
+          onTap: () => Navigator.pop(sheet, 'select')),
+        if (properties['can_be_pinned'] == true)
+          ListTile(leading: const Icon(Icons.push_pin_outlined), title: Text(message['is_pinned'] == true ? 'Unpin post' : 'Pin post'),
+            onTap: () => Navigator.pop(sheet, 'pin')),
+        if (_canWriteChat) ListTile(leading: const Icon(Icons.reply), title: const Text('Reply'), onTap: () => Navigator.pop(sheet, 'reply')),
+        if (properties['can_be_forwarded'] == true) ListTile(leading: const Icon(Icons.forward), title: const Text('Forward'), onTap: () => Navigator.pop(sheet, 'forward')),
+        if (properties['can_be_edited'] == true && (isText || hasCaption)) ListTile(leading: const Icon(Icons.edit_outlined),
+          title: Text(isText ? 'Edit message' : 'Edit caption'), onTap: () => Navigator.pop(sheet, 'edit')),
+        if (properties['can_edit_media'] == true && body is Map && body['@type'] == 'messageVideo')
+          ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Change thumbnail'),
+            onTap: () => Navigator.pop(sheet, 'cover')),
+        if (text.isNotEmpty && saveable) ListTile(leading: const Icon(Icons.copy), title: const Text('Copy text'), onTap: () => Navigator.pop(sheet, 'copy')),
+        if (properties['can_get_link'] == true)
+          ListTile(leading: const Icon(Icons.link), title: const Text('Copy post link'),
+            onTap: () => Navigator.pop(sheet, 'post-link')),
+        if (_isVideo(message) && saveable) ListTile(leading: const Icon(Icons.download), title: const Text('Download video'), onTap: () => Navigator.pop(sheet, 'download')),
+        ListTile(leading: const Icon(Icons.add_reaction_outlined), title: const Text('React'), onTap: () => Navigator.pop(sheet, 'react')),
+        if (properties['can_get_statistics'] == true) ListTile(leading: const Icon(Icons.bar_chart), title: const Text('Post statistics'), onTap: () => Navigator.pop(sheet, 'stats')),
+        if (canDelete || cachedFiles.isNotEmpty)
+          ListTile(leading: const Icon(Icons.delete_outline), title: Text(canDelete ? 'Delete message' : 'Clear cached attachment'),
+            onTap: () => Navigator.pop(sheet, 'delete')),
+      ])));
+    if (!_valid || _chatId != chat || action == null) return;
+    try {
+      final keys = {'chat_id': chat, 'message_id': id};
+      switch (action) {
+        case 'reply': setState(() => _replyTo = message);
+        case 'copy': await Clipboard.setData(ClipboardData(text: text));
+        case 'post-link':
+          final link = await _telegramPostLink(chat, id);
+          if (!_valid || _chatId != chat) return;
+          await Clipboard.setData(ClipboardData(text: link.toString()));
+          if (_valid && _chatId == chat) _communityNotice(link.path.startsWith('/c/')
+              ? 'Post link copied. Only members can open it.' : 'Post link copied.');
+        case 'download': await _downloadVideo(message);
+        case 'forward': await _forwardPost(chat, id, message);
+        case 'cover': await _replaceVideoCover(chat, id, message);
+        case 'stats': await _telegramStats(chat, message: id);
+        case 'delete':
+          final forAll = properties['can_be_deleted_for_all_users'] == true;
+          final deletion = await _confirmPostDeletion(1, forAll: forAll,
+            canClearCache: cachedFiles.isNotEmpty, canDelete: canDelete);
+          if (deletion == null || !_valid || _chatId != chat) return;
+          if (!deletion.filesOnly) {
+            await _td.request('deleteMessages', {'chat_id': chat, 'message_ids': [id], 'revoke': forAll});
+            if (_valid && _chatId == chat) {
+              setState(() => _removeDeletedPosts({id}));
+              if (_messages.isEmpty) unawaited(_loadMessages(_activeChat));
+            }
+          }
+          if (deletion.clearCache && _valid && _chatId == chat) await _clearPostFiles(cachedFiles);
+        case 'pin':
+          final pinned = message['is_pinned'] == true;
+          await _td.request(pinned ? 'unpinChatMessage' : 'pinChatMessage', {...keys,
+            if (!pinned) ...{'disable_notification': true, 'only_for_self': false}});
+          if (_valid && _chatId == chat) {
+            final index = _messages.indexWhere((row) => row['id'] == id);
+            if (index >= 0) setState(() => _messages[index] = {..._messages[index], 'is_pinned': !pinned});
+          }
+        case 'select': _toggleSelectedPost(id);
+        case 'edit':
+          setState(() {
+            _editingPost = id;
+            _editingCaption = !isText;
+            _compose.value = TextEditingValue(text: text,
+              selection: TextSelection.collapsed(offset: text.length));
+          });
+        case 'react':
+          final available = await _td.request('getMessageAvailableReactions', {...keys, 'row_size': 8});
+          if (!_valid || _chatId != chat) return;
+          final emojis = <String>{};
+          for (final key in ['top_reactions', 'recent_reactions', 'popular_reactions']) {
+            final list = available[key];
+            if (list is List) {
+              for (final item in list.whereType<Map>()) {
+                final type = item['type'];
+                if (item['needs_premium'] != true && type is Map && type['emoji'] is String) emojis.add(type['emoji'] as String);
+              }
+            }
+          }
+          if (emojis.isEmpty) { _communityNotice('No emoji reactions are available for this post.'); return; }
+          final choice = await showModalBottomSheet<String>(context: context, showDragHandle: true,
+            builder: (sheet) => SafeArea(child: SingleChildScrollView(child: Wrap(children: [
+              for (final emoji in emojis) TextButton(onPressed: () => Navigator.pop(sheet, emoji),
+                child: Text(emoji, style: const TextStyle(fontSize: 24))),
+            ]))));
+          if (choice == null || !_valid || _chatId != chat) return;
+          final info = message['interaction_info'];
+          final reactions = info is Map ? info['reactions'] : null;
+          final rows = reactions is Map ? reactions['reactions'] : null;
+          final alreadyChosen = rows is List && rows.whereType<Map>().any((row) =>
+            row['is_chosen'] == true && row['type'] is Map && row['type']['emoji'] == choice);
+          await _td.request(alreadyChosen ? 'removeMessageReaction' : 'addMessageReaction', {...keys,
+            'reaction_type': {'@type': 'reactionTypeEmoji', 'emoji': choice},
+            if (!alreadyChosen) ...{'is_big': false, 'update_recent_reactions': true}});
+      }
+    } on FormatException catch (error) {
+      if (_valid && _chatId == chat) _communityNotice(error.message);
+    } catch (_) {
+      if (_valid && _chatId == chat) _communityNotice(action == 'cover'
+        ? 'Telegram could not replace this video cover. Try a different photo.'
+        : 'Telegram could not complete this post action.');
+    }
+  }
+  Future<void> _searchInChat() async{
+    final id=_chatId;
+    if(!_valid||id==null||_browseBusy)return;
+    String query='';
+    final term=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Search messages'),
+      content:TextField(autofocus:true,onChanged:(value)=>query=value,
+        onSubmitted:(value)=>Navigator.pop(ctx,value.trim()),
+        decoration:const InputDecoration(hintText:'Search this chat')),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,query.trim()),child:const Text('Search'))]));
+    if(!_valid||_chatId!=id||term==null||term.isEmpty)return;
+    setState(()=>_browseBusy=true);
+    List<Map<String,dynamic>> matches=[];
+    try{
+      final result=await _td.request('searchChatMessages',{'chat_id':id,'query':term,
+        'from_message_id':0,'offset':0,'limit':50,'filter':{'@type':'searchMessagesFilterEmpty'}});
+      final messages=result['messages'];
+      if(messages is List)matches=messages.whereType<Map<String,dynamic>>().toList();
+    }catch(_){
+      matches=_messages.where((m)=>('${_messageText(m)} ${_videoMedia(m)?['file_name']??''}').toLowerCase().contains(term.toLowerCase())).toList();
+      if(_valid)setState(()=>_status='Showing matches from loaded messages. Telegram server search unavailable.');
+    }finally{if(_valid)setState(()=>_browseBusy=false);}
+    if(!_valid||_chatId!=id)return;
+    final selected=await showModalBottomSheet<Map<String,dynamic>>(context:context,isScrollControlled:true,
+      builder:(ctx)=>SafeArea(child:SizedBox(height:MediaQuery.sizeOf(ctx).height*.68,
+        child:Column(children:[
+          ListTile(title:Text('Search · '+term),subtitle:Text(matches.length.toString()+' results')),
+          Expanded(child:ListView.builder(itemCount:matches.length,itemBuilder:(ctx,index){
+            final message=matches[index];
+            final label=_messageText(message);
+            return ListTile(
+              leading:Icon(_isVideo(message)?Icons.play_circle_outline:Icons.chat_bubble_outline),
+              title:Text(label.isNotEmpty?label:(_videoMedia(message)?['file_name']?.toString()??'Telegram post'),maxLines:3,overflow:TextOverflow.ellipsis),
+              onTap:()=>Navigator.pop(ctx,message));
+          })),
+        ]))));
+    if(!_valid||selected==null||_chatId!=id)return;
+    if(_isVideo(selected)&&selected['can_be_saved']==true){
+      await _openVideo(selected);
+    }else{
+      await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Message'),
+        content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[Text(_messageText(selected).isNotEmpty?_messageText(selected):'Telegram post'),for(final link in _messageLinks(selected))TextButton(onPressed:(){Navigator.pop(ctx);unawaited(_openPostLink(link));},child:Text(link.toString()))])),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
+    }
+  }
+  Future<void> _joinSelectedChat() async {
+    final id=_chatId;
+    if(!_valid||id==null||!_canJoinChat||_manageBusy)return;
+    setState(()=>_manageBusy=true);
+    try{
+      await _td.request('joinChat',{'chat_id':id});
+      if(!_valid||_chatId!=id)return;
+      final chat=await _td.request('getChat',{'chat_id':id});
+      if(!_valid||_chatId!=id)return;
+      setState((){_chatId=null;_canJoinChat=false;});
+      await _loadMessages(chat);
+    }catch(_){if(_valid)setState(()=>_status='Telegram could not join this chat, or approval is required.');}
+    finally{if(_valid)setState(()=>_manageBusy=false);}
+  }
+  String _lastPostPreview(Map<String, dynamic> chat) {
+    final post = chat['last_message'];
+    if (post is! Map<String, dynamic>) return 'No recent messages';
+    final text = _messageText(post).replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (text.isNotEmpty) return text;
+    final content = post['content'];
+    if (content is! Map) return 'Message';
+    return switch (content['@type']) {
+      'messageDocument' => content['document'] is Map ? content['document']['file_name']?.toString() ?? 'Document' : 'Document',
+      'messageVideo' => 'Video',
+      'messagePhoto' => 'Photo',
+      'messagePoll' => 'Poll',
+      _ => 'Message',
+    };
+  }
+
+  Widget _browser(){
+    final query=_search.text.trim().toLowerCase();
+    final seen=<int>{};
+    final chats=[..._chats.where((chat)=>(chat['title']?.toString()??'').toLowerCase().contains(query)),if(query.isNotEmpty)..._searchResults].where((chat)=>chat['id'] is int&&(!widget.groupsOnly||_ownedChannels[chat['id']]==true||_ownedBotChats.contains(chat['id']))&&seen.add(chat['id'] as int)).where((chat) {
+      if (_chatFilter == 'All') return true;
+      final type = chat['type'];
+      return switch (_chatFilter) {
+        'Channels' => type is Map && type['is_channel'] == true,
+        'Groups' => MayaTelegramUi.isGroupChat(chat) && type is Map && type['is_channel'] != true,
+        'Bots' => chat['maya_official_bot'] != null || _botChats.contains(chat['id']),
+        _ => true,
+      };
+    }).toList();
+    final displayed=widget.videosOnly?_messages.where(_isVideo).toList():_messages;
+    return Column(children:[
+      if (_browseBusy || _searching || _manageBusy || _opening || _syncingContacts)
+        const LinearProgressIndicator(minHeight: 2),
+      if (_chatId == null && widget.groupsOnly)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+          child: SizedBox(width: double.infinity, child: FilledButton.icon(
+            onPressed: _browseBusy || _manageBusy ? null : () => unawaited(_createCommunity(true)),
+            icon: const Icon(Icons.campaign_outlined),
+            label: const Text('New channel'),
+          )),
+        ),
+      if (_chatId == null)
+        SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(children: [
+            for (final filter in ['All', 'Channels', 'Groups', 'Bots'])
+              Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(
+                label: Text(filter), selected: _chatFilter == filter,
+                onSelected: (_) => setState(() => _chatFilter = filter))),
+          ])),
+      if(_chatId==null)
+        Padding(padding:const EdgeInsets.all(12),child:TextField(controller:_search,
+          onChanged:_queueSearch,decoration:InputDecoration(prefixIcon:const Icon(Icons.search),hintText:widget.groupsOnly?'Search my channels, groups or bots':'Search chats, channels or @username'))),
+      if(_status.isNotEmpty)Padding(padding:const EdgeInsets.all(12),child:Text(_status)),
+      if(_chatId==null&&chats.isEmpty&&!_browseBusy&&!_searching)Padding(padding:const EdgeInsets.all(18),child:Text(widget.groupsOnly?'No matching channels, groups or bot chats.':'No chats found.',textAlign:TextAlign.center)),
+      Expanded(child:_chatId==null?ListView.builder(itemCount:chats.length,itemBuilder:(context,index){
+        final chat=chats[index];
+        return Card(margin:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:ListTile(
+          leading:_image(chat['photo'] is Map&&chat['photo']['small'] is Map?chat['photo']['small'] as Map:null,
+            CircleAvatar(radius:24,backgroundColor:AppThemes.kGreen.withValues(alpha:.13),child:Text((chat['title']?.toString()??'Chat').trim().isEmpty?'?':(chat['title']?.toString()??'Chat').trim().characters.first.toUpperCase(),style:const TextStyle(color:AppThemes.kGreen,fontWeight:FontWeight.w700)))),
+
+          title:Text(chat['title']?.toString()??'Chat',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w600,fontSize:16)),
+          subtitle: Text(_lastPostPreview(chat), maxLines: 1, overflow: TextOverflow.ellipsis),
+          trailing: (chat['unread_count'] as num? ?? 0) > 0
+            ? Badge(label: Text('${chat['unread_count']}')) : const Icon(Icons.chevron_right),
+          onLongPress: _browseBusy ? null : () => unawaited(_chatListOptions(chat)),
+          onTap: _browseBusy ? null : () async {
+            final user = chat['maya_contact_user'];
+            if (user is! int) { await _loadMessages(chat); return; }
+            try {
+              final direct = await _td.request('createPrivateChat', {'user_id': user, 'force': false});
+              if (_valid) await _loadMessages(direct);
+            } catch (_) { _communityNotice('Telegram could not open this contact.'); }
+          }));
+      }):Stack(key: _viewportKey, children: [
+        NotificationListener<ScrollEndNotification>(onNotification: (event) {
+          if (event.depth != 0) return false;
+          _rememberAfterScroll();
+          final position = event.metrics;
+          if (_hasOlderMessages && !_browseBusy && position.pixels > 64 && position.extentAfter < 180) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (_valid && _chatId != null) unawaited(_loadMessages(_activeChat, older: true));
+            });
+          }
+          return false;
+        }, child: RefreshIndicator(onRefresh: () => _loadMessages(_activeChat), child: ListView.builder(
+        controller: _chatScroll, key: ValueKey(_chatId), reverse:true,physics:const AlwaysScrollableScrollPhysics(),itemCount:displayed.length+(_hasOlderMessages?1:0),itemBuilder:(context,index){
+        if (index == displayed.length) return TextButton(
+          onPressed: _browseBusy ? null : () => unawaited(_loadMessages(_activeChat, older: true)),
+          child: Text(_browseBusy ? 'Loading older posts…' : 'Load older posts'));
+        final message=displayed[index];final video=_isVideo(message);
+        final text=_messageText(message);
+        final image=_messageImage(message);
+        final outgoing=message['is_outgoing']==true&&!_isChannelChat;
+        final date=message['date'];
+        final stamp=date is int&&date>0?DateTime.fromMillisecondsSinceEpoch(date*1000).toLocal():null;
+        final mediaLabel=video?(_videoMedia(message)?['file_name']?.toString()??'Video'):
+          message['content'] is Map?(message['content']['@type']=='messagePhoto'?'Photo':message['content']['@type']=='messageSticker'?'Sticker':'Telegram post'):'Telegram post';
+        final playable=video&&message['can_be_saved']==true;
+        final body = message['content'];
+        final document = !video && body is Map && body['@type'] == 'messageDocument' ? body['document'] : null;
+        final screenWidth = MediaQuery.sizeOf(context).width;
+        final bubbleWidth = _isChannelChat ? screenWidth * .95 :
+            min(screenWidth * (image != null || video ? .82 : .90), 520.0);
+        final mediaWidth = _isChannelChat ? screenWidth * .88 : bubbleWidth;
+        final post=Align(alignment:_isChannelChat?Alignment.center:outgoing?Alignment.centerRight:Alignment.centerLeft,
+          child:Container(constraints:BoxConstraints(maxWidth:bubbleWidth),
+            margin:const EdgeInsets.symmetric(horizontal:10,vertical:5),
+            child:Material(color:outgoing?Color.alphaBlend(AppThemes.kGreen.withValues(alpha:.07),AppThemes.kCardBg):AppThemes.kCardBg,
+              borderRadius:BorderRadius.circular(14),clipBehavior:Clip.antiAlias,
+              child:InkWell(onLongPress:widget.videosOnly?null:()=>unawaited(_messageOptions(message)),
+                onTap:_selectedPosts.isNotEmpty && message['id'] is int
+                  ? () => _toggleSelectedPost(message['id'] as int) : playable&&!_downloading?()=>unawaited(_openVideo(message)):!video&&image!=null?()=>unawaited(_viewImage(image)):null,
+                child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+                  if(_selectedPosts.contains(message['id'])) const Padding(padding: EdgeInsets.all(8),
+                    child: Icon(Icons.check_circle, color: AppThemes.kGreen)),
+                  if(_isChannelChat)Padding(padding:const EdgeInsets.fromLTRB(12,10,12,6),child:Text(_chatTitle,
+                    maxLines:1,overflow:TextOverflow.ellipsis,style:Theme.of(context).textTheme.labelLarge)),
+                  if (image != null || video)
+                    Center(child: Stack(alignment: Alignment.center, children: [
+                      _image(image, _inlineThumbnail(message, const SizedBox(height: 112,
+                        child: Center(child: Icon(Icons.image_outlined, size: 32)))),
+                        width: mediaWidth,
+                        height: _postMediaHeight(message, mediaWidth, video ? 190 : 230)),
+                      if (video) IconButton.filled(
+                        tooltip: 'Play in MayaJaal',
+                        onPressed: playable && !_opening && !_downloading ? () {
+                          if (_selectedPosts.isEmpty) {
+                            unawaited(_openVideo(message));
+                          } else {
+                            _toggleSelectedPost(message['id'] as int);
+                          }
+                        } : null,
+                        icon: const Icon(Icons.play_arrow_rounded, size: 30)),
+                    ])),
+                  Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                    if (document is Map) ListTile(
+                      dense: true, contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.insert_drive_file_outlined, color: AppThemes.kGreen),
+                      title: Text(document['file_name']?.toString() ?? 'Document'),
+                    ),
+                    if((text.isNotEmpty||(image==null && document==null)||video) && !(message['content'] is Map && message['content']['@type'] == 'messagePoll'))_MayaInlinePostText(message:message,fallback:mediaLabel,onLink:(link)=>unawaited(_openPostLink(link))),
+                    _pollPost(message),
+                    _botKeyboard(message),
+                    if(video)Row(children:[
+                      Expanded(child:Text(_videoSize(message),style:const TextStyle(color:Colors.white60,fontSize:12))),
+                      if(playable && _selectedPosts.isEmpty) IconButton(tooltip:'Play in MayaJaal',icon:const Icon(Icons.play_circle_fill,color:AppThemes.kGreen),onPressed:_opening||_downloading?null:()=>unawaited(_openVideo(message))),
+                      if(playable && _selectedPosts.isEmpty) IconButton(tooltip:'Download video',icon:const Icon(Icons.download_outlined),onPressed:_opening||_downloading?null:()=>unawaited(_downloadVideo(message))),
+                    ]),
+                    _interactionLine(message),
+                    if(stamp!=null)Align(alignment:Alignment.centerRight,child:Text(MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(stamp)),style:const TextStyle(color:Colors.white38,fontSize:11))),
+                  ])),
+                ])))));
+        final messageId = message['id'] as int;
+        return Column(key: _postKeys.putIfAbsent(messageId, GlobalKey.new),mainAxisSize:MainAxisSize.min,children:[post,
+          if(_communityAds&&index%5==4&&message['can_be_saved']==true) MayaAdSlot(key:ValueKey('telegram_feed_'+message['id'].toString()),placement:'Telegram community feed'),
+        ]);
+      }))),
+      ])),
+      if (_chatId != null && (_pendingPosts.isNotEmpty || _resumedHistory))
+        TextButton(onPressed: _browseBusy ? null : () => unawaited(_jumpToLatest()),
+          child: Text(_pendingPosts.isEmpty && _unreadOnResume == 0 ? 'Latest posts' :
+            '${_pendingPosts.length + _unreadOnResume} new posts')),
+      if(_chatId!=null&&!widget.videosOnly&&_canJoinChat) SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(12),child:SizedBox(width:double.infinity,child:FilledButton.icon(
+        icon:const Icon(Icons.group_add_outlined),label:Text(_isChannelChat?'Follow channel':'Join group'),
+        onPressed:_manageBusy||_browseBusy?null:()=>unawaited(_joinSelectedChat()))))),
+      if(_chatId!=null&&!widget.videosOnly&&_canWriteChat&&_replyTo!=null) ListTile(
+        dense:true,leading:const Icon(Icons.reply),title:Text(_messageText(_replyTo!),maxLines:1,overflow:TextOverflow.ellipsis),
+        trailing:IconButton(icon:const Icon(Icons.close),onPressed:()=>setState(()=>_replyTo=null))),
+      if(_chatId!=null&&!widget.videosOnly&&_botUserId!=null&&_messages.isEmpty&&!_browseBusy) Padding(padding:const EdgeInsets.all(8),child:FilledButton.icon(onPressed:_sending?null:_startBot,icon:const Icon(Icons.play_arrow),label:const Text('Start bot'))),
+      if (_editingPost != null) ListTile(dense: true, leading: const Icon(Icons.edit_outlined),
+        title: Text(_editingCaption ? 'Editing caption' : 'Editing message'),
+        trailing: IconButton(tooltip: 'Cancel edit', onPressed: _sending ? null : () => setState(_clearPostEditor),
+          icon: const Icon(Icons.close))),
+      if(_chatId!=null&&!widget.videosOnly&&(_canWriteChat||_editingPost!=null)) SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(8),child:Row(children:[
+        IconButton(tooltip:'Attach photo, video or file',onPressed:_sending||_picking?null:()=>unawaited(_attach()),icon:const Icon(Icons.attach_file)),
+        if (_botUserId != null && _botMenuUrl != null)
+          TextButton(onPressed: () {
+            final url = _botMenuUrl;
+            if (url != null) unawaited(_openPostLink(url));
+          }, child: Text(_botMenuTitle))
+        else if (_botUserId != null && _botCommands.isNotEmpty)
+          TextButton(onPressed: () => unawaited(_showBotCommands()), child: const Text('Menu')),
+        Expanded(child: ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _compose,
+          builder: (context, draft, _) => TextField(
+            controller: _compose, minLines: 1, maxLines: 7,
+            keyboardType: TextInputType.multiline, textInputAction: TextInputAction.newline,
+            decoration: InputDecoration(
+              hintText: _isChannelChat ? 'Write a channel post' : 'Message',
+              suffixIcon: draft.text.length > 120 || draft.text.contains('\n')
+                ? IconButton(tooltip: 'Expand editor', icon: const Icon(Icons.open_in_full_rounded, size: 18),
+                  onPressed: _sending ? null : () => unawaited(_expandComposer()))
+                : null,
+            ),
+          ),
+        )),
+        Tooltip(message: 'Send message · hold for options', triggerMode: TooltipTriggerMode.manual,
+          child: Semantics(label: 'Send message', button: true, child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: _sending ? null : () => unawaited(_sendText()),
+            onLongPress: _sending || _editingPost != null ? null : () => unawaited(_sendOptions()),
+            child: SizedBox(width: 48, height: 48, child: Center(child: _sending
+              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              : Icon(_editingPost == null ? Icons.send_rounded : Icons.check, color: AppThemes.kGreen))),
+          ))),
+      ]))),
+    ]);
+  }
+  Future<Map<String,dynamic>> _resolvePremiereMessage() async {
+    // Use only the viewer's existing Telegram permissions; no join requests.
+    final info=await _td.request('getMessageLinkInfo',{'url':widget.messageUrl}, const Duration(seconds: 12));
+    if(!_valid)throw StateError('Screen closed');
+    if(info['message'] is! Map)throw StateError('Telegram video access unavailable');
+    return info;
+  }
+  Future<void> _openVideo([Map<String,dynamic>? selected]) async {
+    if(_opening||_downloading||!_valid)return;
+    final generation = ++_videoOpenGeneration;
+    _opening=true;
+    try{
+      setState(()=>_status='Checking your channel access…');
+      final info=selected==null?await _resolvePremiereMessage():null;
+      if (!_valid || generation != _videoOpenGeneration) return;
+      final message=selected??info?['message'];
+      if(message is! Map)throw StateError('Message unavailable');
+      // Do not export protected or paid media through a custom HTTP bridge.
+      if(message['can_be_saved']!=true)throw StateError('Protected media');
+      final content=message['content'];
+      if(content is! Map)throw StateError('Not a video');
+      final typed=Map<String,dynamic>.from(message);
+      final media=_videoMedia(typed);
+      if(media==null)throw StateError('Unsupported media');
+      final filename=media['file_name']?.toString().trim()??'';
+      final caption=_messageText(typed).split('\n').first.trim();
+      _videoTitle=filename.isNotEmpty?filename:caption.isNotEmpty?caption:widget.title;
+      final duration = media['duration'];
+      final seconds = duration is int && duration > 0 ? duration : 0;
+      final direct = _browse && !widget.videosOnly && seconds > 0 && seconds < 60;
+      final image = direct ? null : _messageImage(typed);
+      final posterFuture = image == null ? Future<String?>.value(null) : _cachedImage(image);
+      final onlinePoster = direct ? null : widget.premierePoster?.call();
+      final file=_videoFile(typed);
+      if(file is! Map||file['id'] is! int||file['size'] is! int||(file['size'] as int)<=0)throw StateError('No media file');
+      final declaredMime=media['mime_type']?.toString()??'';
+      final name=media['file_name']?.toString().toLowerCase()??'';
+      final mime=declaredMime.startsWith('video/')?declaredMime:name.endsWith('.mkv')?'video/x-matroska':name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':'video/mp4';
+      final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
+      _range=range;
+      unawaited(_td.request('downloadFile', {'file_id': file['id'], 'priority': 20,
+        'offset': 0, 'limit': min(widget.premiereAds ? 2 * 1024 * 1024 : 1024 * 1024, file['size'] as int),
+        'synchronous': false},
+        const Duration(seconds: 5)).then<void>((_) {}, onError: (Object _) {}));
+      final url=await range.start();
+      if (!_valid || !identical(_range, range)) return;
+      final title = _videoTitle.trim().isNotEmpty ? _videoTitle.trim() : widget.title;
+      final sourceChat = typed['chat_id'];
+      final sourceMessage = typed['id'];
+      final share = widget.shareVideo ?? (sourceChat is int && sourceMessage is int
+          ? (BuildContext page) => _copyVideoPostLink(page, sourceChat, sourceMessage, typed)
+          : null);
+      final player = NativeVideoPlayerScreen(
+        videoUrl: url.toString(), title: title,
+        uploader: _chatTitle.isNotEmpty ? _chatTitle : 'Telegram',
+        sourcePageUrl: '', videoId: '', privateTelegram: true,
+        catalogReferral: widget.catalogReferral, onTelegramShare: share,
+        telegramAdsAllowed: _communityAds || widget.premiereAds,
+        sourceDuration: Duration(seconds: seconds),
+      );
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) {
+        if (direct) return player;
+        final fallback = _inlineThumbnail(typed,
+          const Center(child: Icon(Icons.movie_outlined, size: 48, color: Colors.white38)));
+        return StreamPreviewScreen.telegram(
+          onTelegramShare: share,
+          telegramPoster: FutureBuilder<String?>(
+            future: posterFuture,
+            builder: (_, snapshot) {
+              final backup = onlinePoster == null ? fallback : FutureBuilder<String?>(
+                future: onlinePoster,
+                builder: (_, poster) => poster.data == null ? fallback : Image.network(
+                  poster.data!, fit: BoxFit.contain, errorBuilder: (_, __, ___) => fallback),
+              );
+              final path = snapshot.data;
+              return path == null ? backup : Image.file(File(path), fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) => backup);
+            },
+          ),
+          localTelegramDetails: _videoSize(typed),
+          localTelegramQuality: widget.premiereQuality.isNotEmpty ? widget.premiereQuality : media['height'] is int && (media['height'] as int) > 0 ? '${media['height']}p' : '',
+          localTelegramDuration: seconds > 0 ? '${seconds ~/ 3600}h ${(seconds % 3600) ~/ 60}m' : '',
+          player: player,
+        );
+      }));
+      if (!_valid || generation != _videoOpenGeneration) return;
+      await _closeVideo();
+      if (!_browse && _valid && _videoOpenGeneration == generation + 1 &&
+          ModalRoute.of(context)?.isCurrent == true) Navigator.of(context).pop();
+    }catch(e){
+      if (!_valid || generation != _videoOpenGeneration) return;
+      await _closeVideo();
+      if(_valid && _videoOpenGeneration == generation + 1)setState(()=>_status=e is StateError&&e.message.toString().startsWith('Telegram video access')
+        ?'This video is not available to your Telegram account.'
+        :'Video unavailable. Check Telegram access, content permissions and device codec support. Retry or use Download if permitted.');
+    }
+  }
+  @override void dispose(){
+    _stopped=true;
+    _searchDebounce?.cancel();_searchGeneration++;_imageCache.clear();
+    _saveReadTimer?.cancel();
+    _chatScroll.dispose();
+    _input.dispose();_lastName.dispose();_search.dispose();_compose.dispose();
+    unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());unawaited(_messageSub?.cancel());
+    unawaited(_range?.close());
+    _releaseSession();
+    super.dispose();
+  }
+  @override Widget build(BuildContext context){
+    final phone=_state=='authorizationStateWaitPhoneNumber';
+    final password=_state=='authorizationStateWaitPassword';
+    final email=_state=='authorizationStateWaitEmailAddress';
+    final registration = _state == 'authorizationStateWaitRegistration';
+    final terms = _td.registrationTerms;
+    final termsText = terms?['text'];
+    final input=registration||phone||password||email||const ['authorizationStateWaitCode','authorizationStateWaitEmailCode'].contains(_state);
+    final intercept=_browse&&(widget.onExit!=null||_chatId!=null||_opening);
+    return PopScope<Object?>(canPop:!intercept,onPopInvokedWithResult:(didPop,_){if(!didPop&&intercept)unawaited(_goBack());},
+      child:Scaffold(
+      backgroundColor:AppThemes.kBg,
+      appBar:AppBar(leading:intercept?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())):null,title:_selectedPosts.isNotEmpty?Text('${_selectedPosts.length} selected'):_chatId!=null?_chatHeading():MayaBrandTitle(section:widget.groupsOnly?'My Channels':'MayaGram'),actions:[
+        if (_selectedPosts.isNotEmpty) ...[
+          IconButton(tooltip: 'Select all loaded posts', icon: const Icon(Icons.select_all),
+            onPressed: _manageBusy ? null : () => setState(() =>
+              _selectedPosts.addAll(_messages.map((post) => post['id']).whereType<int>()
+                .where((id) => !_selectedPosts.contains(id)).take(100 - _selectedPosts.length).toList()))),
+          IconButton(tooltip: 'Forward selected posts', icon: const Icon(Icons.forward_rounded),
+            onPressed: _manageBusy || _forwarding ? null : () => unawaited(_forwardSelectedPosts())),
+          IconButton(tooltip: 'Delete selected posts', icon: const Icon(Icons.delete_outline),
+            onPressed: _manageBusy ? null : () => unawaited(_deleteSelectedPosts())),
+        ] else if (_chatId != null && !_opening) PopupMenuButton<String>(
+          tooltip: 'Chat menu', enabled: !_browseBusy && !_manageBusy,
+          onSelected: (action) => unawaited(_chatAction(action)),
+          itemBuilder: (_) => [
+            const PopupMenuItem(value: 'profile', child: Text('Chat info')),
+            const PopupMenuItem(value: 'search', child: Text('Search messages')),
+            const PopupMenuItem(value: 'mute', child: Text('Notifications')),
+            if (_isGroupChat) ...[
+              const PopupMenuItem(value: 'manage', child: Text('Manage')),
+              if (_isChannelChat) ...[
+                const PopupMenuItem(value: 'stories', child: Text('Channel stories')),
+                if (_canWriteChat) const PopupMenuItem(value: 'post-story', child: Text('Post photo story')),
+              ],
+              if (_canJoinChat) PopupMenuItem(value: 'follow', child: Text(_isChannelChat ? 'Follow channel' : 'Join group'))
+              else PopupMenuItem(value: 'leave', child: Text(_isChannelChat ? 'Unfollow channel' : 'Leave group')),
+            ],
+            if (_botUserId != null) ...[
+              const PopupMenuItem(value: 'report', child: Text('Report bot')),
+              const PopupMenuItem(value: 'clear', child: Text('Clear history')),
+              const PopupMenuItem(value: 'block', child: Text('Delete and block')),
+            ],
+            const PopupMenuItem(value: 'chat-id', child: Text('Copy chat ID')),
+            const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
+          ]),
+        if(_browse&&_opening)IconButton(tooltip:'Close video',icon:const Icon(Icons.close),onPressed:()=>unawaited(_closeVideo())),
+        if (_browse && !widget.groupsOnly && _chatId == null && _state == 'authorizationStateReady')
+          PopupMenuButton<String>(
+            tooltip: 'Telegram options',
+            enabled: !_browseBusy && !_manageBusy,
+            onSelected: (action) async {
+              if (action == 'sync') {
+                await _syncTelegramContacts();
+              } else {
+                await _createCommunity(false);
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'group', child: Text('New group')),
+              PopupMenuItem(value: 'sync', child: Text('Sync contacts')),
+            ],
+          ),
+        if(_browse&&_chatId==null&&!_opening&&_state=='authorizationStateReady')IconButton(tooltip:'Refresh',icon:const Icon(Icons.refresh),onPressed:_browseBusy?null:()=>unawaited(_chatId==null?_loadChats():_loadMessages({'id':_chatId,'title':_chatTitle}))),
+      ]),
+      body:SafeArea(child:_browse&&_state=='authorizationStateReady'?_browser():Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:440),child:Column(
+        mainAxisSize:MainAxisSize.min,children:[
+          Container(width:88,height:88,padding:const EdgeInsets.all(5),decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(24),border:Border.all(color:AppThemes.kGreen.withValues(alpha:.55))),child:ClipRRect(borderRadius:BorderRadius.circular(19),child:Image.asset('assets/icon/logo.png',fit:BoxFit.cover))),
+          const SizedBox(height:20),const Text('MayaJaal',style:TextStyle(fontFamily:'Roboto',fontSize:34,fontWeight:FontWeight.w800,letterSpacing:-1.2)),
+          const SizedBox(height:6),Text(_opening?'Preparing your video':_state=='authorizationStateReady'?'Telegram connected':registration?'Create your Telegram account':'Connect Telegram',style:const TextStyle(fontSize:20,fontWeight:FontWeight.w600,color:AppThemes.kGreen)),
+          const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
+          if(!_ownsSession&&!_waitingSession&&!_opening) TextButton(onPressed:()=>unawaited(_start()),child:const Text('Retry connection')),
+          if(!_browse&&!_opening&&_state=='authorizationStateReady') TextButton(onPressed:()=>unawaited(_openVideo()),child:const Text('Retry video')),
+          if(_opening)const Padding(padding:EdgeInsets.only(top:16),child:CircularProgressIndicator()),
+          if(input)...[
+            const SizedBox(height:16),
+            if(phone)Padding(padding:const EdgeInsets.only(bottom:12),child:OutlinedButton(onPressed:_busy?null:_pickCountry,child:Row(children:[Text(_country.flag,style:const TextStyle(fontSize:26)),const SizedBox(width:10),Expanded(child:Text(_country.name)),Text(_country.dial),const Icon(Icons.arrow_drop_down)]))),
+             TextField(controller:_input,obscureText:password,
+              maxLength: registration ? 64 : null,
+              autocorrect:false,enableSuggestions:false,autofillHints:phone?const [AutofillHints.telephoneNumber]:_state=='authorizationStateWaitCode'?const [AutofillHints.oneTimeCode]:null,
+              keyboardType:phone?TextInputType.phone:email?TextInputType.emailAddress:registration?TextInputType.name:password?TextInputType.text:TextInputType.number,
+              decoration:InputDecoration(prefixText:phone?_country.dial+' ':null,labelText:phone?'Mobile number':password?'Telegram two-step password':email?'Telegram email address':registration?'First name':'Telegram verification code')),
+            if (phone) TextButton.icon(
+              onPressed: _busy ? null : _chooseTelegramPhone,
+              icon: const Icon(Icons.sim_card_outlined),
+              label: const Text('Use a phone number from this device'),
+            ),
+            if (registration) ...[
+              const SizedBox(height: 12),
+              TextField(controller: _lastName, keyboardType: TextInputType.name,
+                maxLength: 64, decoration: const InputDecoration(labelText: 'Last name (optional)')),
+              if (termsText is Map && termsText['text'] is String)
+                SizedBox(height: 140, child: Scrollbar(child: SingleChildScrollView(
+                  child: Text(termsText['text'] as String, style: const TextStyle(height: 1.45)),
+                ))),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _acceptedTelegramTerms,
+                onChanged: _busy ? null : (value) => setState(() => _acceptedTelegramTerms = value == true),
+                title: const Text('I accept the Telegram Terms of Service'),
+                subtitle: terms?['min_user_age'] is int && (terms!['min_user_age'] as int) > 0
+                    ? Text('I confirm I am at least ${terms['min_user_age']} years old.') : null,
+              ),
+            ],
+            const SizedBox(height: 16),
+            SizedBox(width: double.infinity, child: FilledButton(
+              onPressed: _busy || (registration && !_acceptedTelegramTerms) ? null : _submit,
+              child: Text(_busy ? 'Connecting…' : phone ? 'Request verification code' :
+                registration ? 'Create account' : 'Verify and continue'),
+            )),
+            if(_state=='authorizationStateWaitCode'||_state=='authorizationStateWaitEmailCode')Padding(padding:const EdgeInsets.only(top:12),child:Text(_td.deliveryHint.isEmpty?'Check the delivery method shown by Telegram, then enter the code here.':_td.deliveryHint,textAlign:TextAlign.center)),
+          ],
+          const SizedBox(height:12),
+          const Text('Telegram authentication stays on your device. Channel access is checked by Telegram.',textAlign:TextAlign.center,style:TextStyle(fontSize:12,color:Colors.white60,height:1.5)),
+        ],
+      ))))),
+    ));
+  }
+}
+
+class _MayaInlinePostText extends StatefulWidget {
+  final Map<String,dynamic> message;
+  final String fallback;
+  final ValueChanged<Uri> onLink;
+  const _MayaInlinePostText({required this.message,required this.fallback,required this.onLink});
+  @override State<_MayaInlinePostText> createState()=>_MayaInlinePostTextState();
+}
+class _MayaInlinePostTextState extends State<_MayaInlinePostText>{
+  final _recognizers=<TapGestureRecognizer>[];
+  void _clear(){for(final recognizer in _recognizers){recognizer.dispose();}_recognizers.clear();}
+  @override void dispose(){_clear();super.dispose();}
+  @override Widget build(BuildContext context){
+    _clear();
+    final content=widget.message['content'];
+    final formatted=content is Map?content['text']??content['caption']:null;
+    final text=formatted is Map?formatted['text']?.toString()??'':'';
+    if(text.isEmpty)return Text(widget.fallback,style:const TextStyle(fontSize:15,height:1.35));
+    final spans=<InlineSpan>[];
+    final links=<int,MapEntry<int,Uri>>{};
+    void add(int start,int end,String raw){
+      if(start<0||end<=start||end>text.length)return;
+      final value=raw.startsWith('@')?'https://t.me/'+raw.substring(1):raw.startsWith('www.')||raw.startsWith('t.me/')?'https://'+raw:raw;
+      final uri=Uri.tryParse(value);
+      if(uri==null||!const ['https','http'].contains(uri.scheme)||uri.host.isEmpty||uri.userInfo.isNotEmpty)return;
+      if(links.entries.any((e)=>start<e.value.key&&end>e.key))return;
+      links[start]=MapEntry(end,uri);
+    }
+    final entities=formatted is Map?formatted['entities']:null;
+    if(entities is List){
+      for(final entity in entities){
+        if(entity is! Map||entity['offset'] is! int||entity['length'] is! int||entity['type'] is! Map)continue;
+        final start=entity['offset'] as int,end=start+(entity['length'] as int);
+        if(start<0||end<=start||end>text.length)continue;
+        final type=entity['type'] as Map,kind=type['@type'];
+        if(kind=='textEntityTypeTextUrl'&&type['url'] is String)add(start,end,type['url'] as String);
+        if(kind=='textEntityTypeUrl'||kind=='textEntityTypeMention')add(start,end,text.substring(start,end));
+      }
+    }
+    for(final match in RegExp(r'(?:https?://|www\.|t\.me/)[^\s<>"]+|@[A-Za-z][A-Za-z0-9_]{3,31}',caseSensitive:false).allMatches(text)){
+      final raw=match.group(0)!.replaceFirst(RegExp(r'[.,!;:)\]}]+$'),'');
+      add(match.start,match.start+raw.length,raw);
+    }
+    var cursor=0;
+    final starts=links.keys.toList()..sort();
+    for(final start in starts){
+      final link=links[start]!;
+      if(start<cursor)continue;
+      if(start>cursor)spans.add(TextSpan(text:text.substring(cursor,start)));
+      final tap=TapGestureRecognizer()..onTap=()=>widget.onLink(link.value);
+      _recognizers.add(tap);
+      spans.add(TextSpan(text:text.substring(start,link.key),style:const TextStyle(color:AppThemes.kGreen,decoration:TextDecoration.underline),recognizer:tap));
+      cursor=link.key;
+    }
+    if(cursor<text.length)spans.add(TextSpan(text:text.substring(cursor)));
+    return Text.rich(TextSpan(children:spans),style:const TextStyle(fontSize:15,height:1.35));
+  }
+}
+
+
+class _MayaBotAction extends StatefulWidget {
+  const _MayaBotAction({required this.label, this.onPressed});
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  State<_MayaBotAction> createState() => _MayaBotActionState();
+}
+
+class _MayaBotActionState extends State<_MayaBotAction> with SingleTickerProviderStateMixin {
+  late final _phase = AnimationController(vsync: this, duration: const Duration(seconds: 4));
+
+  @override
+  void dispose() {
+    _phase.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final animate = widget.onPressed != null && !MediaQuery.disableAnimationsOf(context);
+    if (animate && !_phase.isAnimating) _phase.repeat();
+    if (!animate && _phase.isAnimating) _phase.stop();
+    return AnimatedBuilder(
+      animation: _phase,
+      child: TextButton(
+        style: TextButton.styleFrom(
+          minimumSize: const Size(double.infinity, 42),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          backgroundColor: AppThemes.kCardBg,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+        ),
+        onPressed: widget.onPressed,
+        child: Text(widget.label, textAlign: TextAlign.center, softWrap: true),
+      ),
+      builder: (context, child) => DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          gradient: SweepGradient(
+            transform: GradientRotation(_phase.value * 2 * pi),
+            colors: const [Color(0xff4d272a), Color(0xffff374e), Color(0xffffa0a8), Color(0xff4d272a)],
+            stops: const [0, .12, .19, .29],
+          ),
+        ),
+        child: Padding(padding: const EdgeInsets.all(1), child: child),
+      ),
+    );
+  }
+}

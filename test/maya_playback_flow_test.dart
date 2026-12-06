@@ -25,6 +25,34 @@ void main() {
     expect(clock.remaining, 10);
   });
 
+  test('reward time follows foreground video advancement and real playback speed', () {
+    final clock = MayaRewardWatchClock();
+    void sample(int elapsed, int position, {bool active = true, double speed = 1}) =>
+      clock.sample(elapsed * 1000, position * 1000, active: active, speed: speed);
+
+    for (var t = 0; t <= 4; t++) { sample(t, t); }
+    expect(clock.seconds, 4);
+    sample(5, 4);
+    sample(6, 5, active: false);
+    sample(7, 40);
+    sample(8, 80);
+    expect(clock.seconds, 4);
+    sample(9, 82, speed: 2);
+    sample(10, 84, speed: 2);
+    expect(clock.seconds, 6);
+    clock.interrupt();
+    sample(11, 5);
+    sample(12, 6);
+    sample(20, 14);
+    expect(clock.seconds, 7);
+    sample(21, 15);
+    sample(22, 16);
+    sample(23, 17);
+    expect(clock.seconds, 10);
+    clock.reset();
+    expect(clock.seconds, 0);
+  });
+
   test('native handoff keeps only safe request headers and does not export credentials', () {
     final media = MayaCinemaMedia.fromEvent(event())!;
     expect(media.url.path, '/master.m3u8');
@@ -64,7 +92,14 @@ void main() {
     expect(schedule.add(1), 10);
     expect(schedule.add(1), isNull);
     expect(schedule.add(49999), 60);
-    expect(schedule.add(540000), 600);
+    expect(schedule.add(240000), 300);
+    expect(schedule.add(600000), 900);
+    expect(schedule.add(900000), 1800);
+    expect(schedule.add(1800000), 3600);
+    expect(schedule.add(3600000), 7200);
+    expect(schedule.add(7200000), 14400);
+    expect(schedule.add(3600000), 18000);
+    expect(schedule.add(12000000), 30000);
     expect(schedule.add(1), isNull);
   });
 }

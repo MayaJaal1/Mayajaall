@@ -57,7 +57,8 @@ class MayaCinemaLinkResolver {
         }
         final format = MayaCinemaProbe.formatForBytes(bytes, uri: uri);
         if (format.isNotEmpty && (!downloadOnly || format != 'hls')) {
-          return MayaCinemaMedia(url: uri, headers: {...headers}..remove('Cookie'), format: format);
+          return MayaCinemaMedia(url: uri, headers: {...headers}..remove('Cookie'), format: format,
+            fileSizeBytes: MayaCinemaProbe.fileSize(response, format));
         }
         if (binary || format == 'hls') continue;
         final text = utf8.decode(bytes, allowMalformed: true);

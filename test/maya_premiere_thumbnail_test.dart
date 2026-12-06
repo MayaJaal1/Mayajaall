@@ -1,0 +1,47 @@
+import 'dart:async';
+import 'dart:typed_data';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mayajaal/maya_premiere_thumbnail.dart';
+
+void main(){
+  final jpeg=Uint8List.fromList([255,216,255,224,0,1,255,217]);
+  test('binary JPEG responses work and simultaneous cards share one request',()async{
+    var calls=0;
+    final loader=MayaPremiereThumbnailLoader(clientFactory:()=>MockClient((r)async{
+      calls++;
+      expect(r.headers['Authorization'],'Bearer token');
+      expect(r.url.queryParameters['thumbnail'],'video1');
+      await Future<void>.delayed(const Duration(milliseconds:5));
+      return http.Response.bytes(jpeg,200,headers:{'content-type':'application/octet-stream'});
+    }));
+    Future<Uint8List?> load()=>loader.load(uid:'a',id:'video1',version:'1',ownerPreview:false,currentUid:()=> 'a',token:(_)async=>'token');
+    final values=await Future.wait(List.generate(12,(_)=>load()));
+    for(final v in values){expect(v,jpeg);}
+    expect(await load(),jpeg);
+    expect(calls,1);
+  });
+  test('transient failure retries and refreshes token on unauthorized response',()async{
+    var calls=0;
+    final refreshes=<bool>[];
+    final loader=MayaPremiereThumbnailLoader(retryDelay:Duration.zero,clientFactory:()=>MockClient((r)async{
+      calls++;
+      if(calls==1)return http.Response('',503);
+      if(calls==2)return http.Response('',401);
+      return http.Response.bytes(jpeg,200);
+    }));
+    final data=await loader.load(uid:'a',id:'v',version:'1',ownerPreview:false,currentUid:()=> 'a',token:(r)async{refreshes.add(r);return 'token';});
+    expect(data,jpeg);expect(refreshes,[false,false,true]);
+  });
+  test('non-image bytes and revoked account cannot reuse cached data',()async{
+    String? uid='a';var calls=0;
+    final loader=MayaPremiereThumbnailLoader(retryDelay:Duration.zero,clientFactory:()=>MockClient((r)async{
+      calls++;return http.Response.bytes(jpeg,200);
+    }));
+    Future<Uint8List?> load(String owner)=>loader.load(uid:owner,id:'v',version:'1',ownerPreview:false,currentUid:()=>uid,token:(_)async=>'token');
+    expect(await load('a'),jpeg);uid='b';expect(await load('a'),isNull);
+    expect(await load('b'),jpeg);expect(calls,2);
+    expect(MayaPremiereThumbnailLoader.isImage(Uint8List.fromList([60,104,116,109,108,62])),false);
+  });
+}

@@ -480,8 +480,11 @@ public final class MayaAdsBridge {
         void loaded(){if(!disposed)pipe.invokeMethod("loaded",startDetails!=null || startBanner!=null || startMrec!=null || startCover!=null ? "Start.io" : "InMobi");}
         void status(String message){if(!disposed){Log.i(TAG,message);pipe.invokeMethod("status",message);}}
         void loadBackup(){
-            if(mrec || cover){fail("No approved backup rectangle placement");return;}
-            if(triedInMobi || !inmobiAllowed){fail("InMobi not enabled or already attempted");return;}
+            if (mrec || cover || !inmobiAllowed) {
+                fail(primaryFailure.isEmpty() ? "No enabled network for this placement" : "");
+                return;
+            }
+            if(triedInMobi){fail("InMobi already attempted");return;}
             triedInMobi=true;
             status((primaryFailure.isEmpty()?"":primaryFailure+"; ")+"InMobi: initializing / requesting ad");
             ensure(ok->{if(disposed)return;if(!ok || !visible() || !allowed){inmobiFailed("InMobi SDK unavailable or screen not visible");return;} if(nativeAd)loadNative();else loadBanner();});
@@ -496,6 +499,23 @@ public final class MayaAdsBridge {
             if(disposed || startFinished)return;startFinished=true;
             primaryFailure="Start.io: "+reason;
             Log.i(TAG,primaryFailure); stopStart();loadBackup();
+        }
+        boolean useSdkBannerRetry() {
+            return !nativeAd && (!inmobiAllowed || mrec || cover);
+        }
+        void startBannerFailed(String format) {
+            if (disposed || startFinished) return;
+            String reason = format + " request failed";
+            // BannerListener failures can be temporary. Keep the view attached for the SDK's retry.
+            if (useSdkBannerRetry()) status("Start.io: " + reason + ". Waiting for SDK retry");
+            else startFailed(reason);
+        }
+        void startBannerImpression(View view, String format) {
+            ui.post(() -> {
+                if (view == startBanner || view == startMrec || view == startCover) {
+                    status("Start.io: " + format + " impression recorded");
+                }
+            });
         }
         void loadStart(){
             triedStart=true;startFinished=false;
@@ -516,14 +536,14 @@ public final class MayaAdsBridge {
                                 root.addView(card,new FrameLayout.LayoutParams(-1,-1));startDetails.registerViewForInteraction(card);startFinished=true;loaded();
                             }catch(RuntimeException | LinkageError ex){startFailed("Native render: "+ex.getMessage());}
                         });}
-                        public void onFailedToReceiveAd(Ad a){ui.post(()->startFailed("Native no fill"));}
+                        public void onFailedToReceiveAd(Ad a){ui.post(()->startFailed("Native request failed: "+adError(a)));}
                     });
                 }else if(cover){
                     startCover=new Cover(activity);
                     startCover.setBannerListener(new BannerListener(){
                         public void onReceiveAd(View v){ui.post(()->{if(!disposed && startCover==v && !startFinished){startFinished=true;loaded();}});}
-                        public void onFailedToReceiveAd(View v){ui.post(()->{if(startCover==v)startFailed("Cover no fill");});}
-                        public void onImpression(View v){}
+                        public void onFailedToReceiveAd(View v){ui.post(()->{if(startCover==v)startBannerFailed("Cover");});}
+                        public void onImpression(View v){startBannerImpression(v,"Cover");}
                         public void onClick(View v){}
                     });
                     root.addView(startCover,new FrameLayout.LayoutParams(dp(300),dp(157),Gravity.CENTER));
@@ -531,28 +551,34 @@ public final class MayaAdsBridge {
                     startMrec=new Mrec(activity);
                     startMrec.setBannerListener(new BannerListener(){
                         public void onReceiveAd(View v){ui.post(()->{if(!disposed && startMrec==v && !startFinished){startFinished=true;loaded();}});}
-                        public void onFailedToReceiveAd(View v){ui.post(()->{if(startMrec==v)startFailed("MREC no fill");});}
-                        public void onImpression(View v){}
+                        public void onFailedToReceiveAd(View v){ui.post(()->{if(startMrec==v)startBannerFailed("MREC");});}
+                        public void onImpression(View v){startBannerImpression(v,"MREC");}
                         public void onClick(View v){}
                     });
                     root.addView(startMrec,new FrameLayout.LayoutParams(dp(300),dp(250),Gravity.CENTER));
                 }else{
                     startBanner=new Banner(activity,new BannerListener(){
                         public void onReceiveAd(View v){ui.post(()->{if(!disposed && startBanner==v && !startFinished){startFinished=true;loaded();}});}
-                        public void onFailedToReceiveAd(View v){ui.post(()->{if(startBanner==v)startFailed("Banner no fill");});}
-                        public void onImpression(View v){}
+                        public void onFailedToReceiveAd(View v){ui.post(()->{if(startBanner==v)startBannerFailed("Banner");});}
+                        public void onImpression(View v){startBannerImpression(v,"Banner");}
                         public void onClick(View v){}
                     });
                     root.addView(startBanner,new FrameLayout.LayoutParams(dp(320),dp(50),Gravity.CENTER));
                 }
-                ui.postDelayed(()->startFailed("Load timeout"),12000);
+                ui.postDelayed(()->startFailed("Load timeout"),useSdkBannerRetry()?45000L:12000L);
             }catch(RuntimeException | LinkageError ex){startFailed(ex.toString());}
         }
         void stopStart(){
             Banner old=startBanner;startBanner=null;startNative=null;startDetails=null;
             if(old!=null)safe(old::hideBanner); Mrec rect=startMrec;startMrec=null;if(rect!=null)safe(rect::hideBanner); Cover wide=startCover;startCover=null;if(wide!=null)safe(wide::hideBanner);root.removeAllViews();
         }
-        void fail(String why){if(disposed)return;String report=(primaryFailure.isEmpty()?"":primaryFailure+"; ")+why;Log.i(TAG,report);stop();pipe.invokeMethod("failed",report);}
+        void fail(String why) {
+            if (disposed) return;
+            String report = primaryFailure.isEmpty() ? why : why.isEmpty() ? primaryFailure : primaryFailure + ". " + why;
+            Log.i(TAG, report);
+            stop();
+            pipe.invokeMethod("failed", report);
+        }
         void loadBanner(){
             try{
                 banner=new InMobiBanner(activity,BANNER);

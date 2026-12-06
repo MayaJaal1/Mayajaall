@@ -62,7 +62,13 @@ class MayaCinemaSession with WidgetsBindingObserver {
     return indexed.map((e)=>e.value).toList();
   }
   static MayaCinemaSession prepare(Uri source, {bool force = false, MayaCatalogRepository? repository,
-      Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage=''}) {
+      Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage='', bool exclusive=false}) {
+    if (exclusive) {
+      final session=MayaCinemaSession._(source,repository ?? MayaCatalogRepository.shared,debugDocuments,debugMinimumDuration,audioLanguage:audioLanguage);
+      WidgetsBinding.instance.addObserver(session);
+      unawaited(session._start());
+      return session;
+    }
     final key = source.toString()+'|audio='+audioLanguage;
     final cached = _sessions[key];
     if (!force && cached != null && !cached._disposed && !cached._claimed && !cached._failed && DateTime.now().difference(cached.created) < const Duration(minutes: 2)) return cached;
@@ -204,7 +210,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
             if (!MayaCinemaMedia.publicHttps(address)) throw const MayaCinemaSourceException('Invalid video response.');
             _context = context;
             checked = MayaCinemaMedia(url:address!,headers:Map<String,String>.from(raw?['headers'] ?? {}),
-              format:'${raw?['format'] ?? ''}',duration:candidate.duration);
+              format:'${raw?['format'] ?? ''}',duration:candidate.duration,
+              fileSizeBytes: (raw?['fileSizeBytes'] as num?)?.toInt() ?? 0);
           } else { checked = await MayaCinemaProbe.verify(candidate); }
           if (!found.isCompleted && !_disposed) found.complete(checked);
         } catch (error) {
@@ -280,6 +287,12 @@ class MayaCinemaSession with WidgetsBindingObserver {
 }
 
 class MayaCinemaTransfer {
+  static Future<void> cancel(String job) async {
+    try {
+      await MayaCinemaSession.bridge.invokeMethod<void>('cancelDownload', {'job': job});
+    } catch (_) {}
+  }
+
   static Future<Map<String,dynamic>> download(String context,Uri url,String destination,String job,ValueChanged<double> progress) async {
     final events = MethodChannel('mayajaal/cinema_transfer/$job');
     events.setMethodCallHandler((call) async { if(call.method=='progress' && call.arguments is num) progress((call.arguments as num).toDouble()); });

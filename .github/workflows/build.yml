@@ -5,6 +5,7 @@ name: Build MayaJaal APK
     - main
     - fix/playback-v17
     - fix/playback-v18
+    - telegram-native-playback
   workflow_dispatch:
     inputs:
       publish_release:
@@ -12,7 +13,7 @@ name: Build MayaJaal APK
         type: boolean
         default: false
       ads_enabled:
-        description: Enable approved Start.io and InMobi placements (provider approval required)
+        description: Enable approved Start.io placements (provider approval required)
         type: boolean
         default: true
 permissions:
@@ -30,9 +31,9 @@ jobs:
       shell: bash
       env:
         ADS_REQUESTED: ${{ github.event_name == 'push' || inputs.ads_enabled }}
-        ADS_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true' }}
+        ADS_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
         START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
-        INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' }}
+        INMOBI_APPROVED: 'false'
       run: |
         set -euo pipefail
         if [[ "$ADS_REQUESTED" == "true" && "$ADS_APPROVED" != "true" ]]; then
@@ -40,6 +41,18 @@ jobs:
           exit 1
         fi
         echo "Production build; Start.io: $START_APPROVED / InMobi: $INMOBI_APPROVED" | tee -a "$GITHUB_STEP_SUMMARY"
+    - name: Verify Telegram application configuration
+      shell: bash
+      env:
+        TG_ID: ${{ vars.MAYA_TELEGRAM_API_ID || secrets.MAYA_TELEGRAM_API_ID || vars.TELEGRAM_API_ID || secrets.TELEGRAM_API_ID }}
+        TG_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH || secrets.TELEGRAM_API_HASH }}
+      run: |
+        set -euo pipefail
+        if [[ ! "$TG_ID" =~ ^[1-9][0-9]{0,9}$ || ! "$TG_HASH" =~ ^[a-fA-F0-9]{32}$ ]]; then
+          echo "::error::Telegram native login requires valid application credentials. Configure MAYA_TELEGRAM_API_ID and MAYA_TELEGRAM_API_HASH (legacy TELEGRAM_API_ID and TELEGRAM_API_HASH also supported)."
+          exit 1
+        fi
+        echo "Telegram application configuration verified (values not printed)." >> "$GITHUB_STEP_SUMMARY"
     - name: Verify required files
       shell: bash
       run: |
@@ -61,9 +74,7 @@ jobs:
         set -euo pipefail
         test -f pubspec.yaml || { echo "::error::pubspec.yaml missing"; exit 1; }
         python3 - <<'PYVERSION' >> "$GITHUB_ENV"
-        import os, pathlib, re, subprocess
-        summary = subprocess.check_output(['git', 'log', '-1', '--format=%s'], text=True).strip()
-        print('MAYAJAAL_RELEASE_SUMMARY=' + summary.replace('\r', ' ').replace('\n', ' ')[:240])
+        import os, pathlib, re
         text = pathlib.Path('pubspec.yaml').read_text()
         match = re.search(r"(?m)^version:\s*['\"]?(\d+\.\d+\.\d+)\+(\d+)", text)
         if match is None:
@@ -197,8 +208,8 @@ jobs:
       shell: bash
       env:
         MAYA_START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_INMOBI_APPROVED: 'false'
+        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         # This workflow owns these generated Gradle files. Keep one DSL per generated file.
@@ -297,6 +308,7 @@ jobs:
 
             <uses-permission android:name="android.permission.INTERNET"/>
             <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
             <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
             <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
             <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
@@ -489,6 +501,7 @@ jobs:
             implementation 'com.squareup.okio:okio:3.7.0'
             implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1'
             implementation 'androidx.core:core-ktx:1.5.0'
+            implementation 'com.google.android.gms:play-services-auth:21.3.0'
             implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.1.21'
             implementation 'androidx.browser:browser:1.8.0'
             implementation 'androidx.webkit:webkit:1.12.1'
@@ -593,11 +606,13 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
+        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID || secrets.MAYA_TELEGRAM_API_ID || vars.TELEGRAM_API_ID || secrets.TELEGRAM_API_ID }}
+        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH || secrets.TELEGRAM_API_HASH }}
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_INMOBI_APPROVED: 'false'
+        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         args=(--release --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
@@ -609,7 +624,7 @@ jobs:
           if [[ "$MAYA_STARTIO_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_CONTEXTUAL_APPROVED=true); fi
         fi
         # Omit blank values so String.fromEnvironment defaults in Dart still work.
-        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API; do
+        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API MAYA_TELEGRAM_API_ID MAYA_TELEGRAM_API_HASH; do
           value="${!name}"
           if [[ -n "$value" ]]; then args+=("--dart-define=$name=$value"); fi
         done
@@ -641,11 +656,13 @@ jobs:
         MAYAJAAL_SOCIAL_RESOLVER: ${{ vars.MAYAJAAL_SOCIAL_RESOLVER }}
         MAYAJAAL_CHANNEL_UPLOAD: ${{ vars.MAYAJAAL_CHANNEL_UPLOAD }}
         MAYA_LIVE_API: ${{ vars.MAYA_LIVE_API }}
+        MAYA_TELEGRAM_API_ID: ${{ vars.MAYA_TELEGRAM_API_ID || secrets.MAYA_TELEGRAM_API_ID || vars.TELEGRAM_API_ID || secrets.TELEGRAM_API_ID }}
+        MAYA_TELEGRAM_API_HASH: ${{ secrets.MAYA_TELEGRAM_API_HASH || secrets.TELEGRAM_API_HASH }}
         MAYA_ADS_CONTEXTUAL_APPROVED: ${{ vars.MAYA_ADS_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
-        MAYA_INMOBI_APPROVED: ${{ vars.MAYA_ADS_PRODUCTION_APPROVED }}
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_ADS_PRODUCTION_APPROVED == 'true' || vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_INMOBI_APPROVED: 'false'
+        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
       run: |
         set -euo pipefail
         args=(--release --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
@@ -657,7 +674,7 @@ jobs:
           if [[ "$MAYA_STARTIO_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_STARTIO_CONTEXTUAL_APPROVED=true); fi
         fi
         # Omit blank values so String.fromEnvironment defaults in Dart still work.
-        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API; do
+        for name in MAYAJAAL_TERABOX_RESOLVER MAYAJAAL_SOCIAL_RESOLVER MAYAJAAL_CHANNEL_UPLOAD MAYA_LIVE_API MAYA_TELEGRAM_API_ID MAYA_TELEGRAM_API_HASH; do
           value="${!name}"
           if [[ -n "$value" ]]; then args+=("--dart-define=$name=$value"); fi
         done
@@ -692,7 +709,7 @@ jobs:
           MayaJaal Android Release.
           Version: ${{ env.MAYAJAAL_BUILD_NAME }}
           Version Code: ${{ env.MAYAJAAL_BUILD_NUMBER }}
-          - ${{ env.MAYAJAAL_RELEASE_SUMMARY }}
+          - Restore latest MayaGram and Premiere features with secure in-app updates.
           Signed with the existing MayaJaal release key. Test playback, login, uploads and notifications on a real device before public distribution.
         draft: false
         prerelease: false

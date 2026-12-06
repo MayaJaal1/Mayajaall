@@ -1,0 +1,75 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mayajaal/maya_telegram_ui_helpers.dart';
+void main(){
+  test('normal bot actions supported and unsupported actions disabled',(){
+    final rows=MayaTelegramUi.buttonRows({'rows':[[{'text':'Next','type':{'@type':'inlineKeyboardButtonTypeCallback','data':'YQ=='}},{'text':'Open','type':{'@type':'inlineKeyboardButtonTypeUrl','url':'https://example.org'}},{'text':'Login','type':{'@type':'inlineKeyboardButtonTypeLoginUrl'}}]]});
+    expect(rows.single.map((b)=>b['supported']),[true,true,false]);
+  });
+  test('India default, flags and international input',(){
+    expect(MayaTelegramCountry.defaults.first.dial,'+91');
+    expect(MayaTelegramCountry.defaults.first.flag,'🇮🇳');
+    expect(MayaTelegramUi.phone('98765 43210','+91'),'+919876543210');
+    expect(MayaTelegramUi.phone('+44 123456789','+91'),'+44123456789');
+    expect(MayaTelegramUi.phone('abc','+91'),isNull);
+    expect(MayaTelegramCountry.parse({'countries':[{'country_code':'IN','name':'India','calling_codes':['91']}]}).single.flag,'🇮🇳');
+  });
+  test('OTP instructions follow delivery state',(){
+    expect(MayaTelegramUi.otpHint({'@type':'authorizationStateWaitCode','code_info':{'type':{'@type':'authenticationCodeTypeTelegramMessage'}}}),contains('Telegram app'));
+    expect(MayaTelegramUi.otpHint({'@type':'authorizationStateWaitCode','code_info':{'type':{'@type':'authenticationCodeTypeSms'}}}),contains('SMS'));
+    expect(MayaTelegramUi.otpHint({'@type':'authorizationStateWaitEmailCode','code_info':{'email_address_pattern':'a***@gmail.com'}}),contains('a***@gmail.com'));
+  });
+  test('post links and buttons',(){
+    final links=MayaTelegramUi.links({'content':{'text':{'text':'https://t.me/example/42','entities':[{'type':{'@type':'textEntityTypeTextUrl','url':'https://example.org/post'}}]}},'reply_markup':{'rows':[[{'type':{'@type':'inlineKeyboardButtonTypeUrl','url':'https://example.net/a'}}]]}});
+    expect(links.map((x)=>x.host),containsAll(['t.me','example.org','example.net']));
+    expect(MayaTelegramUi.links({'content':{'text':{'text':'javascript:alert(1)'}}}),isEmpty);
+  });
+  test('phone sync deduplicates local and international Indian numbers', () {
+    for (final raw in [
+      '98765 43210', '09876543210', '919876543210', '+91 (98765) 43210', '0091-9876543210',
+    ]) {
+      expect(MayaTelegramUi.contactPhone(raw, '+91'), '+919876543210');
+    }
+    expect(MayaTelegramUi.contactPhone('+44 7700 900123', '+91'), '+447700900123');
+    expect(MayaTelegramUi.contactPhone('98765 43210 ext 5', '+91'), isNull);
+    expect(MayaTelegramUi.contactPhone('98765', '+91'), isNull);
+  });
+  test('contact sync uses Telegram matches alongside local contact names', () {
+    final contacts = [
+      {'first_name': 'One', 'phone_number': '+919800000001'},
+      {'first_name': 'Unregistered', 'phone_number': '+919800000002'},
+      {'first_name': 'Duplicate', 'phone_number': '+919800000003'},
+      {'first_name': 'Four', 'phone_number': '+919800000004'},
+    ];
+    expect(MayaTelegramUi.importedContactNames(contacts, [10, 0, 10, 40]), {
+      10: 'One', 40: 'Four',
+    });
+    expect(MayaTelegramUi.importedContactNames(contacts, [40]), isEmpty);
+  });
+  test('post links accept Telegram single-view URLs and reject other destinations', () {
+    expect(
+      MayaTelegramUi.postLink(Uri.parse('https://telegram.me/channelname/42?single')),
+      Uri.parse('https://t.me/channelname/42'),
+    );
+    expect(
+      MayaTelegramUi.postLink(Uri.parse('https://t.me/c/1234567890/42')),
+      Uri.parse('https://t.me/c/1234567890/42'),
+    );
+    for (final link in [
+      'https://t.me.evil.invalid/channelname/42',
+      'https://t.me:8080/channelname/42',
+      'https://t.me/c/1234567890/0',
+      'https://t.me/channelname/42?target=elsewhere',
+      'https://t.me/channelname/42?single=1&single=1',
+    ]) {
+      expect(MayaTelegramUi.postLink(Uri.parse(link)), isNull, reason: link);
+    }
+  });
+  test('deleted or shareable channel messages resolve to their exact Premiere IDs', () {
+    const channel = -1001234567890;
+    const message = 42 << 20;
+    expect(MayaTelegramUi.premierePostId(channel, message), 'tg_n1001234567890_42');
+    expect(MayaTelegramUi.premierePostId(channel, message + 1), isNull);
+    expect(MayaTelegramUi.premierePostId(1234567890, message), isNull);
+    expect(MayaTelegramUi.premierePostId(channel, 0), isNull);
+  });
+}

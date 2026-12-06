@@ -11,7 +11,7 @@ class MayaAds {
   // Enable only after verifying non-targeted delivery, audience and regional privacy requirements.
   static const contextualApproved = bool.fromEnvironment('MAYA_ADS_CONTEXTUAL_APPROVED');
   static const startEnabled = bool.fromEnvironment('MAYA_STARTIO_ENABLED');
-  static const inmobiEnabled = bool.fromEnvironment('MAYA_INMOBI_ENABLED');
+  static const inmobiEnabled = false; // Start.io only.
   static const startContextualApproved = bool.fromEnvironment('MAYA_STARTIO_CONTEXTUAL_APPROVED');
   static const _bridge = MethodChannel('mayajaal/ads');
   static const _oldConsentKey = 'maya_ads_live_consent_v2';
@@ -311,7 +311,7 @@ class _AdsSettingsState extends State<_AdsSettings> {
       const SizedBox(height: 16),
       const Text('Advertising and data privacy', style: TextStyle(fontSize: 22, color: Colors.white, fontWeight: FontWeight.w700)),
       const SizedBox(height: 12),
-      const Text('MayaJaal is supported by ads. Limited advertising is automatic where permitted. Start.io and InMobi may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. You can choose whether to allow optional ad data processing. If you decline, SDKs that require your permission will not be used. Core features remain available.', style: TextStyle(color: Colors.white70, height: 1.5)),
+      const Text('MayaJaal is supported by ads. Limited advertising is automatic where permitted. Start.io may process device and network information and advertising identifiers for delivery, measurement and fraud prevention. You can choose whether to allow optional ad data processing. If you decline, SDKs that require your permission will not be used. Core features remain available.', style: TextStyle(color: Colors.white70, height: 1.5)),
       if (MayaAds.available && (MayaAds.startEnabled || MayaAds.inmobiEnabled)) ...[
         const SizedBox(height: 24),
         Text(MayaAds.consent == true ? 'Data choice: permission granted' : MayaAds.consent == false ? 'Data choice: permission declined' : 'Data choice: not set', style: const TextStyle(color: Colors.white70)),
@@ -322,6 +322,24 @@ class _AdsSettingsState extends State<_AdsSettings> {
       if (busy) const LinearProgressIndicator(),
       if (message.isNotEmpty) Text(message, style: const TextStyle(color: Colors.white70)),
       const SizedBox(height: 24),
+      const Text('Start.io delivery diagnostics (local)', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
+      SelectableText(MayaAds.eligibilityStatus),
+      SelectableText('Build: ads ${MayaAds.enabled ? 'enabled' : 'disabled'} · Start.io ${MayaAds.startEnabled ? 'enabled' : 'disabled'}'),
+      ValueListenableBuilder<String>(valueListenable: MayaAds.deliveryStatus,
+        builder: (_, status, __) => SelectableText(status)),
+      ValueListenableBuilder<Map<String, String>>(valueListenable: MayaAds.slotStatuses,
+        builder: (_, slots, __) => SelectableText(slots.isEmpty ? 'No visible ad slot requested yet.' :
+          slots.entries.map((e) => '${e.key}: ${e.value}').join('\n'),
+          style: const TextStyle(color: Colors.white54, fontSize: 12))),
+      OutlinedButton(onPressed: busy || !MayaAds.permitted || MayaAds.breakActive ? null : () async {
+        setState(() { busy = true; message = ''; });
+        try {
+          final ready = await MayaAds.retryAds();
+          if (mounted) setState(() => message = ready ? 'SDK ready. Return to a screen with an ad slot.' :
+            'Ad retry unavailable or unsuccessful. Check status above; retry after 60 seconds.');
+        } finally { if (mounted) setState(() => busy = false); }
+      }, child: const Text('Retry Start.io connection')),
+      const SizedBox(height: 20),
       const Text('Playback ad diagnostics (local)', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
       ValueListenableBuilder<List<String>>(
         valueListenable: MayaAds.videoHistory,
@@ -347,6 +365,7 @@ class MayaAdSlot extends StatefulWidget {
 }
 class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
   bool foreground = true, failed = false;
+  bool _creativeLoaded = false;
   MethodChannel? _channel;
   int? _viewId;
   Timer? _timeout;
@@ -406,7 +425,13 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     if (widget.nativeAd != oldWidget.nativeAd || widget.mrec != oldWidget.mrec || widget.cover != oldWidget.cover) { failed = false; _retry?.cancel(); _attempt = 0; _forgetView(); }
     if (!widget.active) _retry?.cancel();
   }
-  void _forgetView() { _timeout?.cancel(); _channel?.setMethodCallHandler(null); _channel = null; _viewId = null; }
+  void _forgetView() {
+    _timeout?.cancel();
+    _channel?.setMethodCallHandler(null);
+    _channel = null;
+    _viewId = null;
+    _creativeLoaded = false;
+  }
   void _onView(int id) {
     if (!mounted) return;
     _channel?.setMethodCallHandler(null); _timeout?.cancel();
@@ -421,6 +446,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
       if (call.method == 'loaded') {
         _timeout?.cancel();
         _attempt = 0;
+        if (!_creativeLoaded) setState(() => _creativeLoaded = true);
         MayaAds.deliveryStatus.value = '${call.arguments ?? 'Ad network'}: ${widget.nativeAd ? 'Native ad loaded' : widget.mrec ? 'MREC loaded' : widget.cover ? 'Cover loaded' : 'Banner loaded'}';
         _record(MayaAds.deliveryStatus.value);
       }
@@ -457,7 +483,8 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
       }
       _widthNote = null;
       return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Text('Sponsored', style: TextStyle(fontSize: 10, color: Colors.white54)),
+        if (_creativeLoaded)
+          const Text('Sponsored', style: TextStyle(fontSize: 10, color: Colors.white54)),
         SizedBox(height: widget.nativeAd ? 320 : widget.mrec ? 250 : widget.cover ? 157 : 50, width: widget.nativeAd ? box.maxWidth : (widget.mrec || widget.cover) ? 300 : 320,
           child: AndroidView(key: ValueKey('$_generation:${widget.nativeAd}:${widget.mrec}:${widget.cover}'), viewType: 'mayajaal/inmobi_slot', creationParams: {'native': widget.nativeAd, 'mrec': widget.mrec, 'cover': widget.cover}, creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: _onView)),
       ]));
@@ -468,7 +495,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
 /// Elapsed foreground watch time, not the seekable media position.
 /// Each threshold is consumed at most once in the current video screen.
 class MayaVideoAdSchedule {
-  static const seconds = <int>[10, 60, 600, 1200, 2400, 4800, 9600, 15000];
+  static const seconds = <int>[10, 60, 300, 900, 1800, 3600, 7200, 14400, 18000, 30000];
   int _elapsedMs = 0;
   int _next = 0;
   int? add(int elapsedMs) {
