@@ -25,6 +25,15 @@ class MayaTelegramCountry {
   }
 }
 class MayaTelegramUi{
+  static Map<String,dynamic> attachmentContent(String mode,Map<String,dynamic> file,Map<String,dynamic> caption,{String? cover}) {
+    if(!const {'photo','video','document'}.contains(mode))throw ArgumentError.value(mode);
+    return {'@type':mode=='photo'?'inputMessagePhoto':mode=='video'?'inputMessageVideo':'inputMessageDocument',
+      mode:file,'caption':caption,
+      if(mode=='video') ...{'supports_streaming':true,if(cover!=null)'cover':{'@type':'inputFileLocal','path':cover}},
+      if(mode=='document')'disable_content_type_detection':true,
+    };
+  }
+
   static String? contactPhone(String raw, String dial) {
     final clean = raw.trim();
     if (!RegExp(r'^\+?[0-9\s()\-\.]+$').hasMatch(clean)) return null;

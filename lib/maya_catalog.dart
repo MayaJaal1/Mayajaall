@@ -1252,7 +1252,7 @@ void mayaTelegramPostsDeleted(String uid, int chatId, Set<int> ids) {
     unawaited(() async {
       await _loadPremiereDeletions(uid);
       final recent = _premiereDeletedIds[uid]!;
-      while (recent.length > 1024) { recent.remove(recent.first); }
+      while (recent.length > 20000) { recent.remove(recent.first); }
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setStringList('maya.premiere.deleted.$uid', recent.toList());
@@ -1266,7 +1266,6 @@ bool _premiereWasDeleted(String? uid, Object? id) =>
 
 bool _premiereRowDeleted(String? uid, Map row) {
   if (_premiereWasDeleted(uid,row['id'])) return true;
-  if (row['draft']!=true) return false;
   final link=Uri.tryParse(row['messageUrl']?.toString()??'');
   if (link==null||link.scheme!='https'||link.host!='t.me'||link.pathSegments.length!=3||link.pathSegments.first!='c')return false;
   final chat=int.tryParse('-100'+link.pathSegments[1]);

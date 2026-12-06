@@ -314,6 +314,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
           removed.addAll(ids);
           if (_valid && _chatId == chat)
             setState(() {
+              mayaTelegramPostsDeleted(widget.uid, chat, ids.toSet());
               _removeDeletedPosts(ids.toSet());
             });
         }
@@ -711,16 +712,13 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
         if (post['reply_markup'] is Map) 'reply_markup': post['reply_markup'],
         'input_message_content': {
           '@type': 'inputMessageVideo',
-          'video': {
-            '@type': 'inputVideo',
-            'video': {'@type': 'inputFileId', 'id': file!['id']},
-            'cover': {'@type': 'inputFileLocal', 'path': cover},
-            'start_timestamp': content['start_timestamp'] ?? 0,
-            'duration': video['duration'] ?? 0,
-            'width': video['width'] ?? 0,
-            'height': video['height'] ?? 0,
-            'supports_streaming': video['supports_streaming'] == true,
-          },
+          'video': {'@type': 'inputFileId', 'id': file!['id']},
+          'cover': {'@type': 'inputFileLocal', 'path': cover},
+          'start_timestamp': content['start_timestamp'] ?? 0,
+          'duration': video['duration'] ?? 0,
+          'width': video['width'] ?? 0,
+          'height': video['height'] ?? 0,
+          'supports_streaming': video['supports_streaming'] == true,
           'caption': content['caption'],
           'show_caption_above_media': content['show_caption_above_media'] == true,
           'has_spoiler': content['has_spoiler'] == true,
@@ -832,6 +830,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                                   final results = await Future.wait([
                                     lookup('searchChats', {'query': term, 'limit': 30}),
                                     lookup('searchChatsOnServer', {'query': term, 'limit': 30}),
+                                    lookup('searchPublicChats', {'query': term}),
                                   ]);
                                   final users = await contacts;
                                   if (!sheet.mounted || generation != searchGeneration || !_valid || _chatId != id) return;
@@ -865,7 +864,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                                 for (final chat in chats.values)
                                   if (searched.contains(chat['id']) || (chat['title']?.toString() ?? '')
                                       .toLowerCase()
-                                      .contains(query))
+                                      .contains(query) || (chat['maya_saved_messages']==true && 'saved messages self me'.contains(query)))
                                     CheckboxListTile(
                                       value: selected.contains(chat['id']),
                                       secondary: chat['maya_saved_messages'] == true
@@ -1052,10 +1051,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                         (linkedCaption['text'] as String).length <= 1024
                     ? {
                       '@type': 'inputMessagePhoto',
-                      'photo': {
-                        '@type': 'inputPhoto',
-                        'photo': {'@type': 'inputFileLocal', 'path': photo},
-                      },
+                      'photo': {'@type': 'inputFileLocal', 'path': photo},
                       'caption': linkedCaption,
                     }
                     : {'@type': 'inputMessageText', 'text': linkedCaption},

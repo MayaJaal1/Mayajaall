@@ -72,4 +72,15 @@ void main(){
     expect(MayaTelegramUi.premierePostId(1234567890, message), isNull);
     expect(MayaTelegramUi.premierePostId(channel, 0), isNull);
   });
+  test('attachment payloads use TDLib InputFile directly and retain caption',(){
+    final file={'@type':'inputFileLocal','path':'/tmp/example'};
+    final caption={'@type':'formattedText','text':'A caption','entities':[]};
+    for(final mode in ['photo','video','document']){
+      final result=MayaTelegramUi.attachmentContent(mode,file,caption,cover:'/tmp/cover.jpg');
+      expect(result[mode],file);
+      expect(result['caption'],caption);
+      expect(result.containsKey('cover'),mode=='video');
+      if(mode=='document')expect(result['disable_content_type_detection'],true);
+    }
+  });
 }
