@@ -617,8 +617,13 @@ jobs:
         org.gradle.logging.stacktrace=all
         org.gradle.console=plain
         EOF
-    - name: Generate launcher icons
-      run: dart run flutter_launcher_icons
+    - name: Generate safe-area MayaJaal launcher icons
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 -m venv "$RUNNER_TEMP/maya-icon-env"
+        "$RUNNER_TEMP/maya-icon-env/bin/python" -m pip install --disable-pip-version-check Pillow==11.3.0
+        "$RUNNER_TEMP/maya-icon-env/bin/python" tool/generate_maya_launcher.py
     - name: Enable Android emulator acceleration
       shell: bash
       run: |
