@@ -14048,6 +14048,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       videoFormat: isHls ? BetterPlayerVideoFormat.hls : null,
       headers: headers,
       useAsmsAudioTracks: !headers.containsKey(MayaCinemaSession.mediaHeader),
+      bufferingConfiguration: const BetterPlayerBufferingConfiguration(
+        minBufferMs: 15000, maxBufferMs: 50000,
+        bufferForPlaybackMs: 1000, bufferForPlaybackAfterRebufferMs: 2500,
+      ),
     );
 
     final controller = bufferedCinema ?? BetterPlayerController(config);
@@ -14099,7 +14103,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 : duration > Duration.zero && startPosition >= duration ? Duration.zero : startPosition;
             // Avoid flushing the already-buffered opening frames on a fresh start.
             // Resume playback still seeks to the saved position when necessary.
-            if (resume != Duration.zero || videoValue?.position != Duration.zero) {
+            if (resume != Duration.zero || (videoValue?.position ?? Duration.zero) != Duration.zero) {
               await controller.seekTo(resume);
             }
             if (!mounted ||
