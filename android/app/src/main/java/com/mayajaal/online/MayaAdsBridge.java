@@ -61,6 +61,8 @@ public final class MayaAdsBridge {
     private long transitionLoadedAt, lastTransitionRequest;
     private boolean transitionDisplayed;
     private int startEpoch;
+    private MethodChannel.Result deliveryProbe;
+    private long lastDeliveryProbe;
     private boolean initStart() {
         if (!startAllowed || closed) return false;
         try {
@@ -95,6 +97,7 @@ public final class MayaAdsBridge {
                     else if(initStart()) { result.success(true); if(inmobiAllowed)ensure(ok->{}); }
                     else ensure(result::success);
                     break;
+                case "checkStartDelivery": checkStartDelivery(result); break;
                 case "preload":
                     if(allowed) preloadPrimary(); result.success(null); break;
                 case "showInterstitial": showPrimary(); result.success(null); break;
@@ -135,6 +138,7 @@ public final class MayaAdsBridge {
         for(Consumer<Boolean> cb:callbacks) safe(()->cb.accept(ok && allowed && inmobiAllowed && !closed));
     }
     private void withdraw() {
+        if(deliveryProbe!=null)finishDeliveryProbe(deliveryProbe,"Cancelled: ads disabled");
         finishTransitionLoad("ads disabled");
         if(transitionShow==null){transitionVideo=null;transitionBackup=null;transitionUsingBackup=false;}
         startEpoch++; startFull=null;startLoading=false;
@@ -236,6 +240,40 @@ public final class MayaAdsBridge {
     private void transitionInMobiFailed(MethodChannel.Result result,String reason){
         if(transitionLoad!=result)return;
         finishTransitionLoad(reason);
+    }
+    // An explicit, rate-limited diagnostic request. Never show the diagnostic creative,
+    // count a synthetic impression, toggle test mode or change consent.
+    private void checkStartDelivery(MethodChannel.Result result) {
+        if(!allowed || !startAllowed || !startReady || !visible()){
+            result.success("Start.io unavailable or not permitted");return;
+        }
+        if(deliveryProbe!=null || transitionLoad!=null || transitionShow!=null ||
+            startShowing || showingInterstitial || showingReward || pendingReward!=null){
+            result.success("Another ad operation is active");return;
+        }
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(lastDeliveryProbe>0 && now-lastDeliveryProbe<60000L){
+            result.success("Wait 60 seconds between delivery checks");return;
+        }
+        android.net.ConnectivityManager cm=(android.net.ConnectivityManager)activity.getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+        if(cm!=null && cm.getActiveNetwork()==null){
+            result.success("Android reports no active network");return;
+        }
+        lastDeliveryProbe=now;deliveryProbe=result;
+        try{
+            StartAppAd probe=new StartAppAd(activity);
+            probe.loadAd(StartAppAd.AdMode.AUTOMATIC,new AdEventListener(){
+                public void onReceiveAd(Ad ad){ui.post(()->finishDeliveryProbe(result,"Start.io returned a real interstitial creative. Diagnostic only; not displayed."));}
+                public void onFailedToReceiveAd(Ad ad){ui.post(()->finishDeliveryProbe(result,"Start.io request failed: "+adError(ad)));}
+            });
+            ui.postDelayed(()->finishDeliveryProbe(result,"Start.io did not respond within 30 seconds"),30000L);
+        }catch(RuntimeException | LinkageError ex){finishDeliveryProbe(result,"Start.io request error: "+ex.getClass().getSimpleName());}
+    }
+    private void finishDeliveryProbe(MethodChannel.Result result,String message){
+        if(deliveryProbe!=result)return;
+        deliveryProbe=null;
+        Log.i(TAG,"Delivery check: "+message);
+        result.success(message);
     }
     private String adError(Ad ad){
         if(ad==null)return "no SDK error object";
@@ -507,7 +545,10 @@ public final class MayaAdsBridge {
             if (disposed || startFinished) return;
             String reason = format + " request failed (no ad returned or network error)";
             // BannerListener failures can be temporary. Keep the view attached for the SDK's retry.
-            if (useSdkBannerRetry()) status("Start.io: " + reason + ". Waiting for SDK retry");
+            if (useSdkBannerRetry()) {
+                status("Start.io: " + reason + ". Waiting for SDK retry");
+                if(!disposed)pipe.invokeMethod("sdkRetry",format);
+            }
             else startFailed(reason);
         }
         void startBannerImpression(View view, String format) {
@@ -565,7 +606,9 @@ public final class MayaAdsBridge {
                     });
                     root.addView(startBanner,new FrameLayout.LayoutParams(dp(320),dp(50),Gravity.CENTER));
                 }
-                ui.postDelayed(()->startFailed("Load timeout; check Start.io SDK log for delivery reason"),useSdkBannerRetry()?45000L:12000L);
+                // Keep SDK-managed banner retries alive while the slot is visible. Flutter
+                // disposes the platform view when the user leaves or withdraws permission.
+                if(!useSdkBannerRetry())ui.postDelayed(()->startFailed("Load timeout; check Start.io SDK log for delivery reason"),12000L);
             }catch(RuntimeException | LinkageError ex){startFailed(ex.toString());}
         }
         void stopStart(){

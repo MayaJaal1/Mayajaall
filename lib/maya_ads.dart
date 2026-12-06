@@ -168,6 +168,14 @@ class MayaAds {
     changes.value++;
     return true;
   }
+  static Future<String> checkStartDelivery() async {
+    await load();
+    if (!canShow || !_startPermitted) return 'Start.io unavailable or not permitted';
+    try {
+      return await _bridge.invokeMethod<String>('checkStartDelivery').timeout(const Duration(seconds: 35))
+        ?? 'No diagnostic result returned';
+    } catch (_) { return 'Delivery check unavailable. Verify connection and installed version.'; }
+  }
   static bool _videoTransitionBusy = false;
   static bool _visibleRoute(BuildContext context) => context.mounted &&
       ModalRoute.of(context)?.isCurrent == true &&
@@ -346,6 +354,12 @@ class _AdsSettingsState extends State<_AdsSettings> {
             'Ad retry unavailable or unsuccessful. Check status above; retry after 60 seconds.');
         } finally { if (mounted) setState(() => busy = false); }
       }, child: const Text('Retry Start.io connection')),
+      OutlinedButton(onPressed: busy || !MayaAds.canShow ? null : () async {
+        setState(() { busy = true; message = 'Checking real Start.io delivery…'; });
+        final outcome = await MayaAds.checkStartDelivery();
+        if (mounted) setState(() { busy = false; message = outcome; });
+      }, child: const Text('Check real Start.io delivery')),
+      const Text('Checks an interstitial request without displaying an ad. Banner inventory can differ.', style: TextStyle(color: Colors.white54, fontSize: 12)),
       const SizedBox(height: 20),
       const Text('Playback ad diagnostics (local)', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
       ValueListenableBuilder<List<String>>(
@@ -462,6 +476,10 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
       if (call.method == 'status') {
         MayaAds.deliveryStatus.value = '${call.arguments ?? 'Ad request in progress'}';
         _record(MayaAds.deliveryStatus.value);
+      }
+      if (call.method == 'sdkRetry') {
+        // Start.io owns banner retry timing; do not tear down a retrying view.
+        _timeout?.cancel();
       }
       if (call.method == 'loaded') {
         _timeout?.cancel();

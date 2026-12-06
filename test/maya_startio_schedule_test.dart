@@ -13,6 +13,9 @@ void main() {
     expect(clock.add(240000), 300);
     expect(clock.add(600000), 900);
   });
+  test('diagnostic does not request ads on unsupported platforms', () async {
+    expect(await MayaAds.checkStartDelivery(), 'Start.io unavailable or not permitted');
+  });
   test('InMobi remains disabled', () {
     expect(MayaAds.inmobiEnabled, isFalse);
   });
