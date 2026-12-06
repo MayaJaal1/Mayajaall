@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shorebird_code_push/shorebird_code_push.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:terminate_restart/terminate_restart.dart';
 
 const _green = Color(0xFF00E676);
 const _mint = Color(0xFF69E6A6);
@@ -14,7 +16,9 @@ const _channel = MethodChannel('mayajaal/app_update');
 const _releaseApi = 'https://api.github.com/repos/MayaJaal1/MayaJaal-Downloads/releases/latest';
 
 class MayaUpdateRelease {
-  const MayaUpdateRelease(this.version, this.build, this.bytes, this.url, this.sha256, this.notes);
+  const MayaUpdateRelease(this.version, this.build, this.bytes, this.url, this.sha256, this.notes,
+      {this.equivalentBuild, this.equivalentPatch});
+  final int? equivalentBuild, equivalentPatch;
   final String version, url, sha256;
   final int build, bytes;
   final List<String> notes;
@@ -41,7 +45,13 @@ class MayaUpdateRelease {
           .where((line) => RegExp(r'^[-*•]\s+').hasMatch(line))
           .map((line) => line.replaceFirst(RegExp(r'^[-*•]\s+'), '').trim())
           .where((line) => line.isNotEmpty).take(8).toList();
-      return MayaUpdateRelease(match[1]!, build, size, expected, digest.substring(7).toLowerCase(), notes);
+      final equivalent = RegExp(r'^OTA-Equivalent: ([1-9][0-9]*):([1-9][0-9]*)\s*$', multiLine: true)
+          .firstMatch(json['body']?.toString() ?? '');
+      final base = int.tryParse(equivalent?[1] ?? '');
+      final patch = int.tryParse(equivalent?[2] ?? '');
+      return MayaUpdateRelease(match[1]!, build, size, expected, digest.substring(7).toLowerCase(), notes,
+          equivalentBuild: base != null && base < build && patch != null ? base : null,
+          equivalentPatch: base != null && base < build ? patch : null);
     }
     return null;
   }
@@ -63,15 +73,23 @@ class MayaAppUpdate {
     try {
       await Future<void>.delayed(_checkDelay);
       if (_disposed || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      MayaUpdateRelease? release;
-      try { release = await (_loadRelease?.call() ?? _fetchRelease()); } catch (_) { /* APK metadata may be offline. */ }
+      // A final local keeps null promotion valid in the dialog builder.
+      final release = await (_loadRelease?.call() ?? _fetchRelease()).catchError((Object _, StackTrace __) => null);
       final context = navigator.currentState?.overlay?.context;
       if (_disposed || context == null || !context.mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      if (release == null) {
-        if (_loadRelease == null) await _checkSmartPatch(context);
-        return;
+      if (_loadRelease == null) {
+        final installed = await _channel.invokeMethod<int>('installedBuild');
+        if (_disposed || !context.mounted) return;
+        // Prefer a small patch to a fresh-download APK containing the same fix.
+        // A new native/major release without an explicit equivalence still wins.
+        if (release == null || (release.equivalentBuild == installed && release.equivalentPatch != null)) {
+          final handled = await _checkSmartPatch(context, equivalentPatch: release?.equivalentPatch);
+          if (handled || release == null || _disposed || !context.mounted) return;
+        }
       }
+      if (release == null || _disposed || !context.mounted ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -85,21 +103,29 @@ class MayaAppUpdate {
     }
   }
 
-  Future<void> _checkSmartPatch(BuildContext context) async {
+  Future<bool> _checkSmartPatch(BuildContext context, {int? equivalentPatch}) async {
     try {
       final updater = ShorebirdUpdater();
-      if (!updater.isAvailable) return;
+      if (!updater.isAvailable) return false;
+      final current = (await updater.readCurrentPatch())?.number ?? 0;
       final status = await updater.checkForUpdate().timeout(const Duration(seconds: 12));
       if (_disposed || !context.mounted ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      if (status != UpdateStatus.outdated && status != UpdateStatus.restartRequired) return;
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return false;
+      if (status != UpdateStatus.outdated && status != UpdateStatus.restartRequired) {
+        return equivalentPatch != null && current >= equivalentPatch;
+      }
+      final next = (await updater.readNextPatch())?.number ?? 0;
+      if (status == UpdateStatus.restartRequired && next == current) {
+        return equivalentPatch != null && current >= equivalentPatch;
+      }
       await showDialog<void>(
         context: context, barrierDismissible: false,
         barrierColor: Colors.black.withOpacity(.65),
         builder: (_) => _MayaSmartPatchDialog(updater: updater,
             downloaded: status == UpdateStatus.restartRequired),
       );
-    } catch (_) { /* Offline or unavailable: never block the normal app. */ }
+      return true;
+    } catch (_) { /* Offline or unavailable: never block the normal app. */ return false; }
   }
 
   Future<MayaUpdateRelease?> _fetchRelease() async {
@@ -449,28 +475,78 @@ class _MayaSmartPatchDialog extends StatefulWidget {
   final bool downloaded;
   @override State<_MayaSmartPatchDialog> createState() => _MayaSmartPatchDialogState();
 }
+/// Persist restart identity across launches; never clear user storage.
+String mayaPatchRestartKey(int build, int current, int next) =>
+    'maya.ota.restart.$build.$current.$next';
+
 class _MayaSmartPatchDialogState extends State<_MayaSmartPatchDialog> {
   late bool _ready = widget.downloaded;
-  bool _busy = false;
+  bool _busy = false, _applying = false, _manual = false;
   String? _error;
-  Future<void> _apply() async {
-    if (_busy) return;
-    if (_ready) {
-      // A new OS process is required; a Flutter navigation reset is insufficient.
-      await SystemNavigator.pop();
+
+  Future<void> _restart() async {
+    final current = (await widget.updater.readCurrentPatch())?.number ?? 0;
+    final next = (await widget.updater.readNextPatch())?.number ?? 0;
+    if (!mounted) return;
+    if (next == current) { Navigator.of(context).pop(); return; }
+    final build = await _channel.invokeMethod<int>('installedBuild');
+    if (build == null) throw StateError('Installed build unavailable');
+    final prefs = await SharedPreferences.getInstance();
+    final key = mayaPatchRestartKey(build, current, next);
+    if (!mounted) return;
+    if (prefs.getBool(key) == true) {
+      setState(() { _manual = true; _error = 'The update is saved. If your phone did not reopen the app, open MayaJaal again to finish.'; });
       return;
     }
+    if (!await prefs.setBool(key, true)) throw StateError('Could not save update restart state');
+    if (!mounted) return;
+    setState(() { _applying = true; _error = null; });
+    // Let the UI paint and existing route/preferences writes complete.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    if (!mounted) return;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      await prefs.remove(key);
+      setState(() { _applying = false; _error = 'Update saved. Return to MayaJaal and tap Apply update.'; });
+      return;
+    }
+    bool restarted;
+    try {
+      TerminateRestart.instance.initialize();
+      restarted = await TerminateRestart.instance.restartApp(
+        options: const TerminateRestartOptions(terminate: true, clearData: false));
+    } catch (_) {
+      await prefs.remove(key);
+      rethrow;
+    }
+    if (!mounted) return;
+    if (!restarted) {
+      await prefs.remove(key);
+      if (mounted) setState(() { _applying = false; _error = 'Automatic restart was blocked. Tap Apply update to retry.'; });
+      return;
+    }
+    // A successful process restart normally never returns here. If a vendor
+    // keeps this activity alive, do not start an automatic restart loop.
+    await Future<void>.delayed(const Duration(seconds: 3));
+    if (mounted) setState(() { _applying = false; _manual = true; _error = 'Update saved. Open MayaJaal again if automatic restart was blocked.'; });
+  }
+
+  Future<void> _apply() async {
+    if (_busy || _manual) return;
     setState(() { _busy = true; _error = null; });
     try {
-      await widget.updater.update();
-      final state = await widget.updater.checkForUpdate();
-      if (mounted) setState(() {
-        _ready = state == UpdateStatus.restartRequired;
-        if (!_ready && state == UpdateStatus.outdated) _error = 'Update is not ready. Please retry.';
-      });
-      if (mounted && state == UpdateStatus.upToDate) Navigator.of(context).pop();
+      if (!_ready) {
+        await widget.updater.update();
+        final state = await widget.updater.checkForUpdate();
+        if (!mounted) return;
+        if (state == UpdateStatus.upToDate) { Navigator.of(context).pop(); return; }
+        if (state != UpdateStatus.restartRequired) throw StateError('Patch is not ready');
+        setState(() => _ready = true);
+      }
+      await _restart();
     } catch (_) {
-      if (mounted) setState(() => _error = 'Could not download the update. Please try again.');
+      if (mounted) setState(() { _applying = false; _error = _ready
+          ? 'Update saved. Automatic restart could not finish; tap Apply update to retry.'
+          : 'Could not download the update. Please try again.'; });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -494,19 +570,19 @@ class _MayaSmartPatchDialogState extends State<_MayaSmartPatchDialog> {
             const SizedBox(height: 18),
             const Text('SMART UPDATE', style: TextStyle(color: _mint, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 1.5)),
             const SizedBox(height: 7),
-            Text(_ready ? 'Ready to apply' : 'A new update is available',
+            Text(_applying ? 'Applying update…' : _ready ? 'Ready to apply' : 'A new update is available',
               style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800, color: Colors.white, height: 1.15)),
             const SizedBox(height: 10),
-            Text(_ready ? 'Fully close and reopen MayaJaal to apply the downloaded changes.'
-              : 'Download only the changed app code. No full APK or Android installation needed.',
+            Text(_ready ? 'MayaJaal will reopen automatically to activate the update.'
+              : 'Download only the changed app code. MayaJaal will reopen automatically when ready.',
               style: const TextStyle(fontSize: 14, color: Color(0xFFB0C0B7), height: 1.4)),
             if (_busy) ...[const SizedBox(height: 18), const LinearProgressIndicator(color: _mint)],
             if (_error != null) ...[const SizedBox(height: 10), Text(_error!, style: const TextStyle(color: Color(0xFFFFB7A8)))],
             const SizedBox(height: 22),
-            FilledButton(onPressed: _busy ? null : _apply,
+            FilledButton(onPressed: _busy ? null : _manual ? () => Navigator.pop(context) : _apply,
               style: FilledButton.styleFrom(backgroundColor: const Color(0xFF83E9B5), foregroundColor: const Color(0xFF092217),
                 minimumSize: const Size.fromHeight(50), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-              child: Text(_busy ? 'Downloading…' : _ready ? 'Close & apply' : 'Update now',
+              child: Text(_applying ? 'Applying…' : _busy ? 'Downloading…' : _manual ? 'Continue' : _ready ? 'Apply update' : 'Update now',
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15))),
             TextButton(onPressed: _busy ? null : () => Navigator.pop(context),
               child: const Text('Remind Me Later', style: TextStyle(color: Colors.white70))),

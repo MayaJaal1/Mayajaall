@@ -4337,8 +4337,28 @@ class MyApp extends StatefulWidget {
   State<MyApp> createState() => _MyAppState();
 }
 
-class _MyAppState extends State<MyApp> {
+class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   static _MyAppState? instance;
+  final MayaAppUpdate _appUpdate = MayaAppUpdate();
+  bool _updateWasPaused = false, _updateCheckedThisForeground = false;
+
+  void _checkAppUpdate() {
+    if (mounted && _linkReady && !_updateCheckedThisForeground &&
+        navigatorKey.currentState != null && _pendingVideoTargetUrl == null) {
+      _updateCheckedThisForeground = true;
+      unawaited(_appUpdate.check(navigatorKey));
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) _updateWasPaused = true;
+    if (state == AppLifecycleState.resumed && _updateWasPaused) {
+      _updateWasPaused = false;
+      _updateCheckedThisForeground = false;
+      _checkAppUpdate();
+    }
+  }
 
   late AppLinks _appLinks;
   StreamSubscription<Uri>? _linkSub;
@@ -4393,6 +4413,7 @@ class _MyAppState extends State<MyApp> {
   void initState() {
     super.initState();
     instance = this;
+    WidgetsBinding.instance.addObserver(this);
     _initDeepLinks();
   }
 
@@ -4411,7 +4432,10 @@ class _MyAppState extends State<MyApp> {
     } catch (e) {
       debugPrint('Initial link error: $e');
     }
-    if (mounted) setState(() => _linkReady = true);
+    if (mounted) {
+      setState(() => _linkReady = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _checkAppUpdate());
+    }
 
     _linkSub = _appLinks.uriLinkStream.listen((uri) {
       debugPrint('Deep link received: $uri');
@@ -4465,6 +4489,8 @@ class _MyAppState extends State<MyApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _appUpdate.dispose();
     _linkSub?.cancel();
     _noticeSub?.cancel();
     _MayaNoticeBanner.clear();
@@ -5526,18 +5552,7 @@ class MainNavigationHolder extends StatefulWidget {
   State<MainNavigationHolder> createState() => _MainNavigationHolderState();
 }
 
-class _MainNavigationHolderState extends State<MainNavigationHolder> with WidgetsBindingObserver {
-  final MayaAppUpdate _appUpdate = MayaAppUpdate();
-  bool _updateWasPaused = false;
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) _updateWasPaused = true;
-    if (state == AppLifecycleState.resumed && _updateWasPaused) {
-      _updateWasPaused = false;
-      unawaited(_appUpdate.check(navigatorKey));
-    }
-  }
+class _MainNavigationHolderState extends State<MainNavigationHolder> {
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   int _currentIndex = 0;
@@ -5550,7 +5565,6 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> with Widget
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     mayaResumeObserver.enabled=false;
     unawaited(MayaAds.load());
     _shareChannel.setMethodCallHandler((call) async {
@@ -5565,7 +5579,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> with Widget
       if(!_openedShare&&place!=null){final screen=mayaResumeScreen(place);if(screen!=null)Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>screen));}
       mayaResumeObserver.enabled=true;
       if(!_openedShare&&(place==null||place['type']=='tab'))mayaResumeObserver.selectTab(_currentIndex,ModalRoute.of(context));
-      unawaited(_appUpdate.check(navigatorKey));
+      _MyAppState.instance?._checkAppUpdate();
     });
   }
 
@@ -5623,8 +5637,6 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> with Widget
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _appUpdate.dispose();
     _shareChannel.setMethodCallHandler(null);
     super.dispose();
   }

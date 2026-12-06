@@ -17,6 +17,10 @@ name: Build MayaJaal APK
         description: Exact Shorebird release version for patch (e.g. 1.8.2+1075)
         type: string
         default: ''
+      website_equivalent_patch:
+        description: Optional verified stable patch equivalent to this new website APK (oldBuild:patchNumber)
+        type: string
+        default: ''
       publish_release:
         description: Publish tested build to downloads repository
         type: boolean
@@ -148,6 +152,7 @@ jobs:
         SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         MODE: ${{ inputs.update_mode }}
         PATCH_RELEASE: ${{ inputs.patch_release }}
+        EQUIVALENT_PATCH: ${{ inputs.website_equivalent_patch }}
       run: |
         set -euo pipefail
         [[ "$APP_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || { echo "::error::Set the real Shorebird app ID in MAYA_SHOREBIRD_APP_ID"; exit 1; }
@@ -156,6 +161,11 @@ jobs:
           [[ "$PATCH_RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]] || { echo "::error::Specify the exact existing OTA release"; exit 1; }
           echo "MAYAJAAL_BUILD_NAME=${PATCH_RELEASE%+*}" >> "$GITHUB_ENV"
           echo "MAYAJAAL_BUILD_NUMBER=${PATCH_RELEASE##*+}" >> "$GITHUB_ENV"
+        fi
+        if [[ -n "$EQUIVALENT_PATCH" ]]; then
+          [[ "$MODE" == shorebird_release && "$EQUIVALENT_PATCH" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || { echo "::error::Website equivalence is for a verified new Shorebird release only"; exit 1; }
+          [[ "${EQUIVALENT_PATCH%%:*}" -lt "$MAYAJAAL_BUILD_NUMBER" ]] || { echo "::error::Equivalent patch must belong to an older build"; exit 1; }
+          echo "MAYA_OTA_EQUIVALENCE=OTA-Equivalent: $EQUIVALENT_PATCH" >> "$GITHUB_ENV"
         fi
         printf 'app_id: %s\nauto_update: false\n' "$APP_ID" > shorebird.yaml
         printf '    - shorebird.yaml\n' >> pubspec.yaml
@@ -665,9 +675,9 @@ jobs:
         done
         if [[ "$UPDATE_MODE" == shorebird_patch ]]; then
           # The release's exact build flags are reproduced; never allow native/asset differences.
-          shorebird patch android --release-version="$PATCH_RELEASE" --track=staging "${args[@]:1}"
+          shorebird patch android --release-version="$PATCH_RELEASE" --track=staging -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
         elif [[ "$UPDATE_MODE" == shorebird_release ]]; then
-          shorebird release android --artifact apk --flutter-version=3.29.0 "${args[@]:1}"
+          shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER" -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
         else
           flutter build apk "${args[@]}"
         fi
@@ -729,7 +739,7 @@ jobs:
         flutter build appbundle "${args[@]}"
       shell: bash
     - name: Verify and stage AAB
-      if: inputs.update_mode != 'shorebird_patch'
+      if: inputs.update_mode != 'shorebird_patch' && inputs.update_mode != 'shorebird_release'
       shell: bash
       run: |
         set -euo pipefail
@@ -738,14 +748,14 @@ jobs:
         mkdir -p release-builds
         cp "$aab" release-builds/MayaJaal.aab
     - name: Upload AAB artifact
-      if: inputs.update_mode != 'shorebird_patch'
+      if: inputs.update_mode != 'shorebird_patch' && inputs.update_mode != 'shorebird_release'
       uses: actions/upload-artifact@v4
       with:
         name: MayaJaal-AAB
         path: release-builds/MayaJaal.aab
         if-no-files-found: error
     - name: Publish GitHub Release
-      if: inputs.update_mode != 'shorebird_patch' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+      if: inputs.update_mode != 'shorebird_patch' && inputs.update_mode != 'shorebird_release' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ env.MAYAJAAL_BUILD_NAME }}-${{ env.MAYAJAAL_BUILD_NUMBER }}
@@ -759,9 +769,30 @@ jobs:
           MayaJaal Android Release.
           Version: ${{ env.MAYAJAAL_BUILD_NAME }}
           Version Code: ${{ env.MAYAJAAL_BUILD_NUMBER }}
-          - Improved Premiere catalog deletion handling.
-          - Prepared smart updates for compatible releases.
+          - Improved update handling and automatic reopening for compatible smart updates.
+          - Latest official MayaJaal release.
           Signed with the existing MayaJaal release key. Test playback, login, uploads and notifications on a real device before public distribution.
+        draft: false
+        prerelease: false
+        make_latest: true
+        fail_on_unmatched_files: true
+    - name: Publish latest OTA-capable website APK
+      if: inputs.update_mode == 'shorebird_release' && github.ref == 'refs/heads/main' && inputs.publish_release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: v${{ env.MAYAJAAL_BUILD_NAME }}-${{ env.MAYAJAAL_BUILD_NUMBER }}
+        name: MayaJaal Release v${{ env.MAYAJAAL_BUILD_NAME }} Build ${{ env.MAYAJAAL_BUILD_NUMBER }}
+        repository: MayaJaal1/MayaJaal-Downloads
+        token: ${{ secrets.PAT_TOKEN }}
+        files: release-builds/MayaJaal.apk
+        body: |
+          MayaJaal Android Release.
+          Version: ${{ env.MAYAJAAL_BUILD_NAME }}
+          Version Code: ${{ env.MAYAJAAL_BUILD_NUMBER }}
+          ${{ env.MAYA_OTA_EQUIVALENCE }}
+          - Latest official app with smart updates.
+          - Download and apply compatible updates directly in MayaJaal.
+          Signed with the existing MayaJaal release key.
         draft: false
         prerelease: false
         make_latest: true

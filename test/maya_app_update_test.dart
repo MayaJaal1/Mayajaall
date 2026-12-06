@@ -85,4 +85,15 @@ void main() {
     expect(second.path, first.path);
     expect(requests, 1);
   });
+  test('website APK equivalence is parsed only for an older base build', () {
+    final metadata = release();
+    metadata['body'] = '- New interface\nOTA-Equivalent: 999:7';
+    final valid = MayaUpdateRelease.parse(metadata, 999);
+    expect(valid?.equivalentBuild, 999);
+    expect(valid?.equivalentPatch, 7);
+    metadata['body'] = 'OTA-Equivalent: 1000:7';
+    expect(MayaUpdateRelease.parse(metadata, 999)?.equivalentBuild, isNull);
+    expect(mayaPatchRestartKey(999, 1, 2), isNot(mayaPatchRestartKey(999, 2, 3)));
+    expect(mayaPatchRestartKey(999, 1, 2), isNot(mayaPatchRestartKey(1000, 1, 2)));
+  });
 }
