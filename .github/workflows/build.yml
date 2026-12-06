@@ -12,7 +12,7 @@ name: Build MayaJaal APK
         description: Standard APK, first Shorebird APK, or staging Dart patch
         type: choice
         options: [apk, shorebird_release, shorebird_patch]
-        default: apk
+        default: shorebird_release
       patch_release:
         description: Exact Shorebird release version for patch (e.g. 1.8.2+1075)
         type: string
@@ -36,8 +36,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   build:
-    if: github.event_name != 'push' || vars.MAYA_OTA_ACTIVE != 'true' || contains(github.event.head_commit.message, '[native-branding]')
+    if: github.event_name != 'push' || vars.MAYA_OTA_ACTIVE != 'true' || contains(github.event.head_commit.message, '[native-branding]') || contains(github.event.head_commit.message, '[ota-validation]')
     runs-on: ubuntu-latest
+    env:
+      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (contains(github.event.head_commit.message, '[ota-validation]') && 'shorebird_release') || 'apk' }}
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
@@ -145,12 +147,12 @@ jobs:
         channel: stable
         cache: true
     - name: Configure Shorebird build
-      if: inputs.update_mode == 'shorebird_release' || inputs.update_mode == 'shorebird_patch'
+      if: env.MAYA_UPDATE_MODE == 'shorebird_release' || env.MAYA_UPDATE_MODE == 'shorebird_patch'
       shell: bash
       env:
-        APP_ID: ${{ vars.MAYA_SHOREBIRD_APP_ID }}
+        APP_ID: ${{ vars.MAYA_SHOREBIRD_APP_ID || '20d1d3d9-456d-466e-8d1b-a5cab19f33ef' }}
         SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
-        MODE: ${{ inputs.update_mode }}
+        MODE: ${{ env.MAYA_UPDATE_MODE }}
         PATCH_RELEASE: ${{ inputs.patch_release }}
         EQUIVALENT_PATCH: ${{ inputs.website_equivalent_patch }}
       run: |
@@ -169,8 +171,9 @@ jobs:
         fi
         printf 'app_id: %s\nauto_update: false\n' "$APP_ID" > shorebird.yaml
         printf '    - shorebird.yaml\n' >> pubspec.yaml
-        curl -fsSL https://shorebird.dev/install.sh | bash
-        echo "$HOME/.shorebird/bin" >> "$GITHUB_PATH"
+    - name: Install Shorebird CLI
+      if: env.MAYA_UPDATE_MODE == 'shorebird_release' || env.MAYA_UPDATE_MODE == 'shorebird_patch'
+      uses: shorebirdtech/setup-shorebird@v1
     - name: Get Flutter dependencies
       run: flutter pub get
     - name: Validate Dart syntax before Android build
@@ -646,7 +649,7 @@ jobs:
           flutter test integration_test/update_native_test.dart -d emulator-5554
     - name: Build release APK
       env:
-        UPDATE_MODE: ${{ inputs.update_mode || 'apk' }}
+        UPDATE_MODE: ${{ env.MAYA_UPDATE_MODE }}
         PATCH_RELEASE: ${{ inputs.patch_release }}
         SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         MAYAJAAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -688,10 +691,10 @@ jobs:
         fi
       shell: bash
     - name: Mark staging patch built
-      if: inputs.update_mode == 'shorebird_patch'
+      if: env.MAYA_UPDATE_MODE == 'shorebird_patch'
       run: echo "Staging patch built; promote only after device verification." >> "$GITHUB_STEP_SUMMARY"
     - name: Verify and stage APK
-      if: inputs.update_mode != 'shorebird_patch'
+      if: env.MAYA_UPDATE_MODE != 'shorebird_patch'
       shell: bash
       run: |
         set -euo pipefail
@@ -703,14 +706,14 @@ jobs:
         test -n "$signer" || { echo "::error::apksigner missing from Android SDK."; exit 1; }
         "$signer" verify --verbose release-builds/MayaJaal.apk
     - name: Upload APK artifact
-      if: inputs.update_mode != 'shorebird_patch'
+      if: env.MAYA_UPDATE_MODE != 'shorebird_patch'
       uses: actions/upload-artifact@v4
       with:
         name: MayaJaal-APK
         path: release-builds/MayaJaal.apk
         if-no-files-found: error
     - name: Build release AAB
-      if: inputs.update_mode != 'shorebird_patch' && inputs.update_mode != 'shorebird_release'
+      if: env.MAYA_UPDATE_MODE != 'shorebird_patch' && env.MAYA_UPDATE_MODE != 'shorebird_release'
       env:
         MAYAJAAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         MAYAJAAL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -744,7 +747,7 @@ jobs:
         flutter build appbundle "${args[@]}"
       shell: bash
     - name: Verify and stage AAB
-      if: inputs.update_mode != 'shorebird_patch' && inputs.update_mode != 'shorebird_release'
+      if: env.MAYA_UPDATE_MODE != 'shorebird_patch' && env.MAYA_UPDATE_MODE != 'shorebird_release'
       shell: bash
       run: |
         set -euo pipefail
@@ -753,14 +756,14 @@ jobs:
         mkdir -p release-builds
         cp "$aab" release-builds/MayaJaal.aab
     - name: Upload AAB artifact
-      if: inputs.update_mode != 'shorebird_patch' && inputs.update_mode != 'shorebird_release'
+      if: env.MAYA_UPDATE_MODE != 'shorebird_patch' && env.MAYA_UPDATE_MODE != 'shorebird_release'
       uses: actions/upload-artifact@v4
       with:
         name: MayaJaal-AAB
         path: release-builds/MayaJaal.aab
         if-no-files-found: error
     - name: Publish GitHub Release
-      if: inputs.update_mode != 'shorebird_patch' && inputs.update_mode != 'shorebird_release' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+      if: env.MAYA_UPDATE_MODE != 'shorebird_patch' && env.MAYA_UPDATE_MODE != 'shorebird_release' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ env.MAYAJAAL_BUILD_NAME }}-${{ env.MAYAJAAL_BUILD_NUMBER }}
@@ -782,7 +785,7 @@ jobs:
         make_latest: true
         fail_on_unmatched_files: true
     - name: Publish latest OTA-capable website APK
-      if: inputs.update_mode == 'shorebird_release' && github.ref == 'refs/heads/main' && inputs.publish_release
+      if: env.MAYA_UPDATE_MODE == 'shorebird_release' && github.ref == 'refs/heads/main' && inputs.publish_release
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ env.MAYAJAAL_BUILD_NAME }}-${{ env.MAYAJAAL_BUILD_NUMBER }}
