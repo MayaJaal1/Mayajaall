@@ -9,12 +9,29 @@ import 'maya_catalog_player_script.dart';
 import 'maya_cinema_links.dart';
 import 'maya_cinema_media.dart';
 import 'maya_cinema_observer.dart';
+import 'maya_cinema_readiness.dart';
+import 'maya_playback_health.dart';
 
 /// One preparation job survives the countdown-to-player route change.
 /// Android retains the source session and the player is buffered before handoff.
 class MayaCinemaSession with WidgetsBindingObserver {
   static const bridge = MethodChannel('mayajaal/cinema');
   static const mediaHeader = 'X-Maya-Media-Context';
+  /// Reuse the source's native transport when verifying a playable download.
+  /// The opaque context stays in the app; cookies are never exported to Dart.
+  static Future<MayaCinemaMedia> verifyMedia(MayaCinemaMedia value) async {
+    final context=value.headers[mediaHeader]??'';
+    if(context.isEmpty)return MayaCinemaProbe.verify(value);
+    if(!MayaCinemaMedia.publicHttps(value.url))throw const MayaCinemaSourceException('Invalid video response.');
+    final raw=await bridge.invokeMapMethod<String,dynamic>('probe',
+      {'context':context,'url':value.url.toString()}).timeout(const Duration(seconds:12));
+    final address=Uri.tryParse('${raw?['url']??''}');
+    final format='${raw?['format']??''}';
+    final headers=Map<String,String>.from(raw?['headers']??{});
+    if(!MayaCinemaMedia.publicHttps(address)||!const {'mp4','webm','mkv','hls'}.contains(format)||
+        headers[mediaHeader]!=context)throw const MayaCinemaSourceException('Invalid video response.');
+    return MayaCinemaMedia(url:address!,headers:headers,format:format,duration:value.duration);
+  }
   static MayaCinemaSession warm(Uri source,MayaCinemaMedia media) {
     final cached=_sessions[source.toString()+'|audio='];
     if(cached!=null && !cached._disposed && !cached._claimed && !cached._failed && cached.resolved?.url==media.url)return cached;
@@ -125,17 +142,33 @@ class MayaCinemaSession with WidgetsBindingObserver {
         detail=alternate;
         await _attempt(alternate);
       }
-    } catch (error, stack) { if (!_disposed) _fail(error, stack); }
+    } catch (error, stack) { if (!_disposed) { unawaited(MayaPlaybackHealth.record(source,false).catchError((Object _){})); _fail(error, stack); } }
     finally { await _closeNative(); }
   }
   Future<void> _attempt(MayaCatalogDetail data) async {
       final choices = orderedServers(data.title.uri,data.servers,lastWorking:_workingServers[data.title.uri.host]);
       if (!data.browserPlayback || data.servers.any((s) => s.direct)) {
-        final file = await MayaCinemaLinkResolver.resolve([
-          ...choices.where((s) => s.direct).map((s) => s.uri), ...data.downloads.take(4).map((d) => d.uri),
-        ], source: data.title.uri);
-        if (_disposed) return;
-        if (file != null) { await _resolved(file); return; }
+        final candidates = [
+          ...choices.where((s) => s.direct).map((s) => s.uri),
+          ...data.downloads.take(4).map((d) => d.uri),
+        ];
+        final rejected = <String>{};
+        for (var attempt = 0; attempt < 3 && !_disposed; attempt++) {
+          final file = await MayaCinemaLinkResolver.resolve(candidates,
+            source: data.title.uri, rejectedMedia: rejected);
+          if (_disposed) return;
+          if (file == null) break;
+          try {
+            await _resolved(file);
+            return;
+          } catch (_) {
+            // A valid file header does not guarantee that Android can decode it.
+            // Try another mirror instead of ending preparation at this point.
+            rejected.add(file.url.toString());
+            resolved = null;
+            if (!_disposed) status.value = 'Trying another video source…';
+          }
+        }
         if (!data.browserPlayback) throw const MayaCinemaSourceException('A playable file is not available for this title right now.');
       }
       Object? failure;
@@ -233,7 +266,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
     _buffered = _prebuffer(value);
     try { await _buffered; }
     catch (_) { _controller?.dispose(forceDispose:true);_controller=null;resolved=null;_buffered=null;rethrow; }
-    if (!_disposed && !_media.isCompleted) _media.complete(value);
+    if (!_disposed && !_media.isCompleted) {
+      _media.complete(value);
+      unawaited(MayaPlaybackHealth.record(source,true,prepared:true).catchError((Object _){}));
+    }
   }
   Future<void> _prebuffer(MayaCinemaMedia value) async {
     final controller = BetterPlayerController(const BetterPlayerConfiguration(
@@ -249,10 +285,12 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (event.betterPlayerEventType == BetterPlayerEventType.exception) ready.completeError(const MayaCinemaSourceException('The selected source could not be buffered.'));
     });
     unawaited(ready.future.catchError((Object _) {}));
-    await controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
-      headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null)).timeout(const Duration(seconds:20));
-    await ready.future.timeout(const Duration(seconds:20));
-    if (!_disposed) status.value = 'Ready to play';
+    await MayaCinemaReadiness.wait(
+      controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
+        headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null)),
+      ready.future,
+    );
+    if (!_disposed && identical(_controller, controller)) status.value = 'Ready to play';
   }
   Future<BetterPlayerController?> takeController() async {
     await media;

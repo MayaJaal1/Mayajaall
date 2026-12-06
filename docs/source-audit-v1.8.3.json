@@ -1,0 +1,133 @@
+{
+  "version": "1.8.3",
+  "commit": "db4d0015c1980b92af0958084ed76705e48f7906",
+  "buildRun": "https://github.com/MayaJaal1/Mayajaall/actions/runs/46884329534",
+  "checks": {
+    "flutter": 126,
+    "javascript": 21,
+    "nativePipeline": 5,
+    "nativeAudioLanguageSelection": "passed",
+    "sourceAuditCompleted": true,
+    "analyzerNonfatalIssues": 93
+  },
+  "sourceAudit": [
+    {
+      "name": "7reels Ranabaali",
+      "source": "https://7reels.cc/movie/1389379/watch",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 10433,
+      "reason": "PlatformException"
+    },
+    {
+      "name": "7reels Bridgerton S1E1",
+      "source": "https://7reels.cc/tv/91239/watch?s=1&e=1",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 10258,
+      "reason": "PlatformException"
+    },
+    {
+      "name": "7reels Bridgerton S1E2",
+      "source": "https://7reels.cc/tv/91239/watch?s=1&e=2",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 10147,
+      "reason": "PlatformException"
+    },
+    {
+      "name": "7reels Odyssey",
+      "source": "https://7reels.cc/movie/1368337/watch",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 10148,
+      "reason": "PlatformException"
+    },
+    {
+      "name": "Nightflix Iron Man",
+      "source": "https://nightflix.st/watch/movie/1726",
+      "status": "playing_with_audio_track",
+      "format": "hls",
+      "downloadVerification": "not_full_file_tested",
+      "resolvedProvider": "nightflix.st",
+      "positionMs": 1064,
+      "durationMs": 7560970,
+      "width": 852,
+      "height": 480,
+      "volume": 1,
+      "audioTracks": 1,
+      "selectedAudioTracks": 0
+    },
+    {
+      "name": "Cinegram Odyssey",
+      "source": "https://cinegram.tv/movie/202607-the-odyssey",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 10263,
+      "reason": "PlatformException"
+    },
+    {
+      "name": "CinemaLux Law Cafe",
+      "source": "https://cinemalux.motorcycles/series/the-law-cafe-2022/",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 10491,
+      "reason": "PlatformException"
+    },
+    {
+      "name": "9xflix Bigg Boss S20E02",
+      "source": "https://9xflix.review/m/bigg-boss-2026-s20/?season=20&episode=2",
+      "status": "unavailable",
+      "lastStage": "Checking another source for this title…",
+      "elapsedMs": 4177,
+      "reason": "A playable file is not available for this title right now."
+    },
+    {
+      "name": "CinemaLux Bigg Boss S20E02",
+      "source": "https://cinemalux.motorcycles/series/bigg-boss-s20-episode-65-added-full-download-now-01/?season=20&episode=2",
+      "status": "unavailable",
+      "lastStage": "Checking another source for this title…",
+      "elapsedMs": 5269,
+      "reason": "A playable file is not available for this title right now."
+    },
+    {
+      "name": "LuxeDrive supplied file",
+      "source": "https://beta3.luxedrive.dad/file/ab45ab7db7169669",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 104,
+      "reason": "This is not a supported movie or episode link."
+    },
+    {
+      "name": "Ghostflix",
+      "source": "https://ghostflix.st/platforms/8/movie",
+      "status": "blocked_not_retried",
+      "reason": "The requested page explicitly denied access in the browser."
+    }
+  ],
+  "catalogAudit": [
+    {
+      "kind": "movies",
+      "status": "unavailable",
+      "titlesRead": 0,
+      "appPages": 0,
+      "reason": "PlatformException"
+    },
+    {
+      "kind": "series",
+      "status": "unavailable",
+      "titlesRead": 0,
+      "appPages": 0,
+      "reason": "PlatformException"
+    }
+  ],
+  "limitations": [
+    "The audit completes even when external providers fail; build success does not mean every title works.",
+    "Nightflix sample and separate Drishyam/Nine to Six native pipeline samples played; speaker output was not monitored.",
+    "Complete MP4 fixture download passed; full external movie downloads were not verified.",
+    "Strict metadata fallback and language retention passed fixture/widget tests, not live playback for every failed provider.",
+    "Backend referral changes were merged to main but VPS deployment and production eligibility are unverified."
+  ],
+  "versionCode": 936,
+  "pubspecVersion": "1.8.3+201"
+}

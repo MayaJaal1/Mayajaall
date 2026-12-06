@@ -1,0 +1,217 @@
+{
+  "version": "1.9.0",
+  "sourceCommit": "a0405b10bb36d17764f18e890cd1a1304e846195",
+  "androidRun": "https://github.com/MayaJaal1/Mayajaall/actions/runs/47207709216",
+  "validation": {
+    "flutterTests": 153,
+    "javascriptTests": 22,
+    "androidPipelineTests": 6,
+    "androidAudioTrackTests": 1,
+    "androidAvailabilityAuditTests": 3,
+    "analyzer": "No errors; 96 nonfatal warnings and infos"
+  },
+  "playback": [
+    {
+      "name": "MultiMovies Cult",
+      "source": "https://m1.multimovies.courses/movie/cult-1796098403",
+      "status": "playing_with_audio_track",
+      "format": "hls",
+      "downloadVerification": "streaming_only_no_file_download",
+      "resolvedProvider": "m1.multimovies.courses",
+      "positionMs": 670,
+      "durationMs": 8463080,
+      "width": 1280,
+      "height": 720,
+      "volume": 1,
+      "audioTracks": 2,
+      "selectedAudioTracks": 1
+    },
+    {
+      "name": "7reels Ranabaali",
+      "source": "https://7reels.cc/movie/1389379/watch",
+      "status": "playing_with_audio_track",
+      "format": "hls",
+      "downloadVerification": "streaming_only_no_file_download",
+      "resolvedProvider": "7reels.cc",
+      "positionMs": 724,
+      "durationMs": 10531500,
+      "width": 1920,
+      "height": 1080,
+      "volume": 1,
+      "audioTracks": 1,
+      "selectedAudioTracks": 0
+    },
+    {
+      "name": "7reels Bridgerton S1E1",
+      "source": "https://7reels.cc/tv/91239/watch?s=1&e=1",
+      "status": "playing_with_audio_track",
+      "format": "hls",
+      "downloadVerification": "streaming_only_no_file_download",
+      "resolvedProvider": "7reels.cc",
+      "positionMs": 530,
+      "durationMs": 3513802,
+      "width": 1920,
+      "height": 1080,
+      "volume": 1,
+      "audioTracks": 1,
+      "selectedAudioTracks": 0
+    },
+    {
+      "name": "7reels Bridgerton S1E2",
+      "source": "https://7reels.cc/tv/91239/watch?s=1&e=2",
+      "status": "playing_with_audio_track",
+      "format": "hls",
+      "downloadVerification": "streaming_only_no_file_download",
+      "resolvedProvider": "7reels.cc",
+      "positionMs": 559,
+      "durationMs": 3736191,
+      "width": 1920,
+      "height": 1080,
+      "volume": 1,
+      "audioTracks": 1,
+      "selectedAudioTracks": 0
+    },
+    {
+      "name": "7reels Odyssey",
+      "source": "https://7reels.cc/movie/1368337/watch",
+      "status": "playing_with_audio_track",
+      "format": "hls",
+      "downloadVerification": "streaming_only_no_file_download",
+      "resolvedProvider": "7reels.cc",
+      "positionMs": 589,
+      "durationMs": 10355720,
+      "width": 1920,
+      "height": 1080,
+      "volume": 1,
+      "audioTracks": 1,
+      "selectedAudioTracks": 0
+    },
+    {
+      "name": "Nightflix Iron Man",
+      "source": "https://nightflix.st/watch/movie/1726",
+      "status": "playing_with_audio_track",
+      "format": "hls",
+      "downloadVerification": "streaming_only_no_file_download",
+      "resolvedProvider": "nightflix.st",
+      "positionMs": 1064,
+      "durationMs": 7560970,
+      "width": 1920,
+      "height": 1080,
+      "volume": 1,
+      "audioTracks": 1,
+      "selectedAudioTracks": 0
+    },
+    {
+      "name": "Cinegram Odyssey",
+      "source": "https://cinegram.tv/movie/202607-the-odyssey",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 10305,
+      "reason": "CATALOG_TIMEOUT"
+    },
+    {
+      "name": "CinemaLux Law Cafe",
+      "source": "https://cinemalux.motorcycles/series/the-law-cafe-2022/",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 11188,
+      "reason": "CATALOG_TIMEOUT"
+    },
+    {
+      "name": "9xflix Bigg Boss S20E02",
+      "source": "https://9xflix.review/m/bigg-boss-2026-s20/?season=20&episode=2",
+      "status": "unavailable",
+      "lastStage": "Checking another source for this title…",
+      "elapsedMs": 2982,
+      "reason": "A playable file is not available for this title right now."
+    },
+    {
+      "name": "CinemaLux Bigg Boss S20E02",
+      "source": "https://cinemalux.motorcycles/series/bigg-boss-s20-episode-65-added-full-download-now-01/?season=20&episode=2",
+      "status": "unavailable",
+      "lastStage": "Checking another source for this title…",
+      "elapsedMs": 1592,
+      "reason": "A playable file is not available for this title right now."
+    },
+    {
+      "name": "LuxeDrive supplied file",
+      "source": "https://beta3.luxedrive.dad/file/ab45ab7db7169669",
+      "status": "unavailable",
+      "lastStage": "Loading title details…",
+      "elapsedMs": 111,
+      "reason": "This is not a supported movie or episode link."
+    },
+    {
+      "name": "Ghostflix",
+      "source": "https://ghostflix.st/platforms/8/movie",
+      "status": "blocked_not_retried",
+      "reason": "The requested page explicitly denied access in the browser."
+    }
+  ],
+  "catalogs": [
+    {
+      "host": "cinegram.tv",
+      "status": "catalog_read",
+      "playback": "not_tested_by_catalog_check",
+      "titles": 6
+    },
+    {
+      "host": "cinemalux.motorcycles",
+      "status": "unavailable",
+      "playback": "not_tested_by_catalog_check",
+      "reason": "CATALOG_TIMEOUT"
+    },
+    {
+      "host": "9xflix.review",
+      "status": "catalog_read",
+      "playback": "not_tested_by_catalog_check",
+      "titles": 30
+    },
+    {
+      "host": "nightflix.st",
+      "status": "catalog_read",
+      "playback": "not_tested_by_catalog_check",
+      "titles": 12
+    },
+    {
+      "host": "7reels.cc",
+      "status": "catalog_read",
+      "playback": "not_tested_by_catalog_check",
+      "titles": 2
+    },
+    {
+      "host": "net11.cc",
+      "status": "unavailable",
+      "playback": "not_tested_by_catalog_check",
+      "reason": "CATALOG_TIMEOUT"
+    },
+    {
+      "host": "ghostflix.st",
+      "status": "blocked_not_retried",
+      "playback": "not_tested_by_catalog_check"
+    }
+  ],
+  "paging": [
+    {
+      "kind": "movies",
+      "status": "catalog_batches_read",
+      "titlesRead": 42,
+      "appPages": 6,
+      "lastSourcePage": "17"
+    },
+    {
+      "kind": "series",
+      "status": "unavailable",
+      "titlesRead": 0,
+      "appPages": 0,
+      "reason": "The catalog read was interrupted. Please retry."
+    }
+  ],
+  "limits": [
+    "Live source availability can change; a catalog entry is not proof of playable media.",
+    "External full movie downloads and physical speaker output were not verified.",
+    "Native Telegram authorization needs repository variable MAYA_TELEGRAM_API_ID and repository secret MAYA_TELEGRAM_API_HASH; configuration validation failed in run 47211407876. No credentials are stored here.",
+    "Actual production ad fill and a real second-account earning/wallet watch remain unverified."
+  ],
+  "releaseStatus": "No new APK delivered: superseded build cancelled after Android checks; next signed build blocked by missing Telegram application settings."
+}

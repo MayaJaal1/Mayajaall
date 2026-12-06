@@ -10,6 +10,7 @@ class _MayaFeedEvent {
 
 extension _MayaFastCatalog on MayaCatalogRepository {
   Future<void> _hydrateLocalFeed() => _hydrateFeed ??= () async {
+    await MayaPlaybackHealth.load();
     if (!persist) return;
     final inputs = <String>[];
     try{final raw=(await SharedPreferences.getInstance()).getString('maya_catalog_seen_v2');if(raw!=null){final data=jsonDecode(raw);if(data is Map)for(final entry in data.entries)if(entry.value is num)_firstSeen['${entry.key}']=(entry.value as num).toInt();}}catch(_){}
@@ -32,12 +33,19 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   bool _matches(MayaCatalogTitle title,MayaCatalogKind kind,String query,String language) {
     if (kind!=MayaCatalogKind.all && title.kind!=kind) return false;
     if (language.isNotEmpty && !title.languages.contains(language)) return false;
-    final words = query.toLowerCase().split(RegExp(r'\s+')).where((w)=>w.isNotEmpty);
-    final haystack = '${title.title} ${title.year} ${title.languages.join(' ')} ${title.languages.map((l)=>MayaContentLanguage.aliases[l]?.join(' ')??'').join(' ')}'.toLowerCase();
-    return words.every(haystack.contains);
+    return _searchScore(title,query)>=0;
+  }
+  int _searchScore(MayaCatalogTitle title,String query) => MayaCatalogSearch.score(
+    query,title.title,metadata:'${title.year} ${title.languages.join(' ')} ${title.languages.map((l)=>MayaContentLanguage.aliases[l]?.join(' ')??'').join(' ')}');
+  List<MayaCatalogTitle> _rankSearch(List<MayaCatalogTitle> titles,String query) {
+    if(query.trim().isEmpty)return titles; // Keep new arrivals separate from readiness-ranked searches.
+    final indexed=titles.asMap().entries.toList();
+    indexed.sort((a,b){final health=MayaPlaybackHealth.rank(b.value.uri).compareTo(MayaPlaybackHealth.rank(a.value.uri));if(health!=0)return health;final order=_searchScore(b.value,query).compareTo(_searchScore(a.value,query));return order==0?a.key.compareTo(b.key):order;});
+    return indexed.map((entry)=>entry.value).toList();
   }
   List<MayaCatalogTitle> _localSearch(MayaCatalogKind kind,String query,String language) =>
-    _localTitles.values.where((t)=>_matches(t,kind,query,language)).toList();
+    _rankSearch(_localTitles.values.where((t)=>_matches(t,kind,query,language)).toList(),query);
+
   void _rememberFeed(List<MayaCatalogTitle> items,{bool latest=false}) {
     final previous=latest?Map<String,MayaCatalogTitle>.of(_localTitles):null;
     if(latest)_localTitles.clear();
@@ -82,10 +90,10 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   }
   Future<void> _runFeed(String key,Uri uri,MayaCatalogKind kind,String query,int page,String language) async {
     final received=<int,MayaCatalogPage>{};
-    final sources=<Future<MayaCatalogPage> Function()>[
-      ()=>_get(uri).then((html)=>MayaCatalogParser.page(html,uri)),
-      if(additionalSources) ...MayaCatalogProviders.all.where((p)=>page==1 || !p.rendered)
-        .map((provider)=>()=>_providerPage(provider,kind,query,page)),
+    final sources=<(Future<MayaCatalogPage> Function(),Duration)>[
+      (()=>_get(uri).then((html)=>MayaCatalogParser.page(html,uri)),const Duration(seconds:11)),
+      if(additionalSources) ...MayaCatalogProviders.all
+        .map((provider)=>(()=>_providerPage(provider,kind,query,page),Duration(seconds:MayaCatalogRepository.renderDocument!=null&&provider.host!='ghostflix.st'?35:11))),
     ];
     List<MayaCatalogTitle> merge() {
       final result=<MayaCatalogTitle>[];final seen=<String>{};
@@ -97,13 +105,13 @@ extension _MayaFastCatalog on MayaCatalogRepository {
         }
       }
       if(page==1)for(final cached in _localTitles.values)if(seen.add(cached.uri.toString()))result.add(cached);
-      for(final title in result)_firstSeen.putIfAbsent(title.uri.toString(),()=>now().millisecondsSinceEpoch);
+      for(final title in result)_firstSeen.putIfAbsent(title.uri.toString(),()=>page==1?now().millisecondsSinceEpoch:0);
       final positions={for(var i=0;i<result.length;i++)result[i].uri.toString():i};
       result.sort((a,b){final newer=(_firstSeen[b.uri.toString()]??0).compareTo(_firstSeen[a.uri.toString()]??0);return newer==0?positions[a.uri.toString()]!.compareTo(positions[b.uri.toString()]!):newer;});
       return result;
     }
     MayaCatalogPage current(List<MayaCatalogTitle> all) {
-      final matches=all.where((t)=>_matches(t,kind,query,language)).toList();
+      final matches=_rankSearch(all.where((t)=>_matches(t,kind,query,language)).toList(),query);
       final remoteIds=received.values.expand((p)=>p.items).map((t)=>t.uri.toString()).toSet();
       final stale=page==1 && query.isNotEmpty &&
         matches.any((t)=>!remoteIds.contains(t.uri.toString()));
@@ -112,7 +120,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     }
     await Future.wait(List.generate(sources.length,(i) async {
       try {
-        received[i]=await sources[i]().timeout(const Duration(seconds:11));
+        received[i]=await sources[i].$1().timeout(sources[i].$2);
         final rows=merge();_rememberFeed(rows,latest:query.isEmpty && page==1);
         final snapshot=current(rows);
         if(snapshot.items.isNotEmpty){
