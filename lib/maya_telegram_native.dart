@@ -791,6 +791,13 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if (ids is List) found.addAll(ids.whereType<int>().where((id) => id > 0));
     } catch (_) {}
     if (!_valid || !identical(session, _td) || session.auth != 'authorizationStateReady') return [];
+    if (query.isEmpty) {
+      try {
+        final contacts = await session.request('getContacts', const {}, const Duration(seconds:5));
+        if (contacts['user_ids'] is List) found.addAll((contacts['user_ids'] as List).whereType<int>().where((id)=>id>0));
+      } catch (_) {}
+    }
+    if (!_valid || !identical(session, _td)) return [];
     final term = query.toLowerCase();
     for (final contact in session.syncedContactNames.entries) {
       if (contact.value.toLowerCase().contains(term)) found.add(contact.key);
@@ -854,6 +861,49 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     } finally {
       if (_valid) setState(() => _syncingContacts = false);
     }
+  }
+
+  Future<void> _showContacts() async {
+    if (!_valid || _chatId != null) return;
+    Future<List<Map<String,dynamic>>> people(String term) async {
+      final ids=await _telegramContactIds(term,limit:60);
+      final result=<Map<String,dynamic>>[];
+      for(var i=0;i<ids.length;i+=10){
+        if(!_valid||_chatId!=null)break;
+        result.addAll(await Future.wait(ids.skip(i).take(10).map((id)async{
+          try{return await _td.request('getUser',{'user_id':id},const Duration(seconds:4));}
+          catch(_){return <String,dynamic>{};}
+        })));
+      }
+      return result.where((row)=>row['id'] is int).toList();
+    }
+    var future=people('');
+    final selected=await showModalBottomSheet<int>(
+      context:context,isScrollControlled:true,showDragHandle:true,
+      builder:(sheet)=>StatefulBuilder(builder:(sheet,update)=>SafeArea(
+        child:Padding(padding:EdgeInsets.only(bottom:MediaQuery.viewInsetsOf(sheet).bottom),
+          child:SizedBox(height:MediaQuery.sizeOf(sheet).height*.53,child:Column(children:[
+            ListTile(title:const Text('Telegram contacts'),trailing:TextButton(onPressed:()=>Navigator.pop(sheet,-1),child:const Text('Sync contacts'))),
+            Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:TextField(
+              decoration:const InputDecoration(hintText:'Search contacts',prefixIcon:Icon(Icons.search)),
+              onChanged:(value)=>update(()=>future=people(value.trim())),
+            )),
+            Expanded(child:FutureBuilder<List<Map<String,dynamic>>>(future:future,builder:(_,snapshot){
+              final rows=snapshot.data??[];
+              if(rows.isEmpty)return Center(child:Text(snapshot.connectionState==ConnectionState.waiting?'Finding contacts…':'No matching Telegram contacts'));
+              return ListView(children:[for(final person in rows) ListTile(
+                leading:const CircleAvatar(child:Icon(Icons.person_outline)),
+                title:Text('${person['first_name']??''} ${person['last_name']??''}'.trim()),
+                onTap:()=>Navigator.pop(sheet,person['id'] as int),
+              )]);
+            })),
+          ])),
+        ),
+      )),
+    );
+    if(!_valid||_chatId!=null||selected==null)return;
+    if(selected==-1){if(await _syncTelegramContacts()&&_valid)await _showContacts();return;}
+    try{final chat=await _td.request('createPrivateChat',{'user_id':selected,'force':false});if(_valid)await _loadMessages(chat);}catch(_){_communityNotice('Telegram could not open this contact.');}
   }
 
   Future<Map<String, dynamic>?> _savedMessagesChat() async {
@@ -1493,14 +1543,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final caption = _editingCaption;
         final old = _messages.where((row) => row['id'] == editing).firstOrNull;
         final body = old?['content'];
-        await _td.request(caption ? 'editMessageCaption' : 'editMessageText', {
+        final updated = await _td.request(caption ? 'editMessageCaption' : 'editMessageText', {
           'chat_id': id, 'message_id': editing,
           if (old?['reply_markup'] is Map) 'reply_markup': old!['reply_markup'],
           if (caption) ...{'caption': formatted,
             'show_caption_above_media': body is Map && body['show_caption_above_media'] == true}
           else 'input_message_content': {'@type': 'inputMessageText', 'text': formatted},
         });
-        if (_valid && _chatId == id) setState(_clearPostEditor);
+        if (updated['@type'] != 'message' || updated['id'] != editing) throw StateError('Edit not confirmed');
+        if (_valid && _chatId == id) setState(() { final index=_messages.indexWhere((row)=>row['id']==editing); if(index>=0)_messages[index]=updated; _clearPostEditor(); });
       } catch (_) {
         _communityNotice('Telegram could not save this edit.');
       } finally {
@@ -1552,10 +1603,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final draft = _compose.text;
       var caption = draft;
       String? cover;
-      final allowed = await showModalBottomSheet<bool>(context: context, showDragHandle: true,
-        isScrollControlled: true, builder: (sheet) => StatefulBuilder(builder: (sheet, update) =>
-          SafeArea(child: SingleChildScrollView(child: Padding(
-            padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.viewInsetsOf(sheet).bottom),
+      final allowed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (sheet) => StatefulBuilder(builder: (sheet, update) =>
+          Scaffold(appBar: AppBar(title: Text(_isChannelChat ? 'Publish attachment' : 'Send attachment')),
+          body: SafeArea(child: SingleChildScrollView(child: Padding(
+            padding: const EdgeInsets.all(20),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(_isChannelChat ? 'Publish to $_chatTitle' : 'Send to $_chatTitle',
                 style: Theme.of(sheet).textTheme.titleLarge),
@@ -1564,17 +1615,17 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                 ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.file(File(p),
                   height: 220, fit: BoxFit.contain,
                   errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined)))
-              else ListTile(
-                contentPadding: EdgeInsets.zero,
+              else Card(child: ListTile(
+                contentPadding: const EdgeInsets.all(12),
                 leading: Icon(mode == 'video' ? Icons.movie_outlined : Icons.insert_drive_file_outlined),
                 title: Text(file.name),
-                subtitle: Text('${(file.size / (1024 * 1024)).toStringAsFixed(1)} MiB'),
-              ),
+                subtitle: Text('${(file.size / 1000000).toStringAsFixed(1)} MB'),
+              )),
               const SizedBox(height: 12),
               TextFormField(
-                initialValue: draft, minLines: 2, maxLines: 8,
+                initialValue: draft, minLines: 3, maxLines: 12, enableInteractiveSelection: true,
                 keyboardType: TextInputType.multiline, textInputAction: TextInputAction.newline,
-                decoration: const InputDecoration(labelText: 'Caption', alignLabelWithHint: true),
+                decoration: const InputDecoration(labelText: 'Caption', hintText:'Add a caption…',alignLabelWithHint: true),
                 onChanged: (value) => caption = value,
               ),
               if (mode == 'video') ...[
@@ -1594,7 +1645,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               FilledButton.icon(onPressed: () => Navigator.pop(sheet, true),
                 icon: const Icon(Icons.send_rounded), label: const Text('Send')),
             ]),
-          )))));
+          )))))));
       if(allowed!=true||!_valid||_chatId!=id)return;
       final formatted=await _formatted(caption.trim());
       if(!_valid||_chatId!=id)return;
@@ -2027,7 +2078,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           ])),
       if(_chatId==null)
         Padding(padding:const EdgeInsets.all(12),child:TextField(controller:_search,
-          onChanged:_queueSearch,decoration:InputDecoration(prefixIcon:const Icon(Icons.search),hintText:widget.groupsOnly?'Search my channels, groups or bots':'Search chats, channels or @username'))),
+          onChanged:_queueSearch,decoration:InputDecoration(prefixIcon:const Icon(Icons.search),hintText:widget.groupsOnly?'Search my channels, groups or bots':'Search chats or contacts',suffixIcon:widget.groupsOnly?null:IconButton(tooltip:'Telegram contacts',icon:const Icon(Icons.contacts_outlined),onPressed:()=>unawaited(_showContacts()))))),
       if(_status.isNotEmpty)Padding(padding:const EdgeInsets.all(12),child:Text(_status)),
       if(_chatId==null&&chats.isEmpty&&!_browseBusy&&!_searching)Padding(padding:const EdgeInsets.all(18),child:Text(widget.groupsOnly?'No matching channels, groups or bot chats.':'No chats found.',textAlign:TextAlign.center)),
       Expanded(child:_chatId==null?ListView.builder(itemCount:chats.length,itemBuilder:(context,index){
@@ -2216,7 +2267,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       _videoTitle=filename.isNotEmpty?filename:caption.isNotEmpty?caption:widget.title;
       final duration = media['duration'];
       final seconds = duration is int && duration > 0 ? duration : 0;
-      final direct = _browse && !widget.videosOnly && seconds > 0 && seconds < 60;
+      // Use the same preview flow for authorized Telegram and Premiere videos.
+      const direct = false;
       final image = direct ? null : _messageImage(typed);
       final posterFuture = image == null ? Future<String?>.value(null) : _cachedImage(image);
       final onlinePoster = direct ? null : widget.premierePoster?.call();
