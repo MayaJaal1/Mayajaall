@@ -256,9 +256,15 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (event.betterPlayerEventType == BetterPlayerEventType.exception) ready.completeError(const MayaCinemaSourceException('The selected source could not be buffered.'));
     });
     unawaited(ready.future.catchError((Object _) {}));
-    await controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
-      headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null)).timeout(const Duration(seconds:20));
-    await ready.future.timeout(const Duration(seconds:20));
+    // One shared initialization deadline; do not wait twice for the same decoder.
+    await Future.wait<void>([
+      controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
+        headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null,
+        bufferingConfiguration:const BetterPlayerBufferingConfiguration(
+          minBufferMs:15000,maxBufferMs:50000,bufferForPlaybackMs:1000,bufferForPlaybackAfterRebufferMs:2500,
+        ))),
+      ready.future,
+    ],eagerError:true).timeout(const Duration(seconds:20));
     if (!_disposed) status.value = 'Ready to play';
   }
   Future<BetterPlayerController?> takeController() async {
