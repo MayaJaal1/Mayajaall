@@ -40,14 +40,19 @@ jobs:
           set -euo pipefail
           [[ -n "$SHOREBIRD_TOKEN" ]] || { echo "::error::SHOREBIRD_TOKEN is missing"; exit 1; }
           cd "$RUNNER_TEMP/maya-ota-init"
-          shorebird api GET /apps > "$RUNNER_TEMP/shorebird-apps.json"
+          # Query the documented HTTPS endpoint directly so CLI setup output
+          # cannot contaminate the JSON. Never print the credential or raw body.
+          curl --silent --show-error --fail --connect-timeout 15 --max-time 60 \
+            --header "Authorization: Bearer $SHOREBIRD_TOKEN" \
+            https://api.shorebird.dev/api/v1/apps > "$RUNNER_TEMP/shorebird-apps.json"
           count=$(jq -er '.apps | if type == "array" then length else error("Unexpected app list") end' "$RUNNER_TEMP/shorebird-apps.json")
-          if [[ "$count" != 0 ]]; then
-            echo "::error::Apps already exist. Open Shorebird Console and use the existing MayaJaal App ID; no duplicate app created."
-            exit 1
+          if [[ "$count" == 0 ]]; then
+            shorebird init --display-name MayaJaal
+            app_id=$(sed -nE 's/^app_id:[[:space:]]*([a-fA-F0-9-]+)[[:space:]]*$/\1/p' shorebird.yaml)
+          else
+            # Reuse the sole matching app on a retry; never create duplicates.
+            app_id=$(jq -er '[.apps[] | select((.display_name // .name) == "MayaJaal")] | if length == 1 then .[0].app_id else error("Check existing apps in Shorebird Console") end' "$RUNNER_TEMP/shorebird-apps.json")
           fi
-          shorebird init --display-name MayaJaal
-          app_id=$(sed -nE 's/^app_id:[[:space:]]*([a-fA-F0-9-]+)[[:space:]]*$/\1/p' shorebird.yaml)
           [[ "$app_id" =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]] || { echo "::error::Check the created app in Shorebird Console"; exit 1; }
           echo "MayaJaal App ID: $app_id"
           {
