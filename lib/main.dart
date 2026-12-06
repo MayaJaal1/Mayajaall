@@ -18,6 +18,7 @@ import 'maya_cinema_episodes.dart';
 import 'maya_media_choices.dart';
 import 'maya_watch_progress.dart';
 import 'maya_app_resume.dart';
+import 'maya_app_update.dart';
 export 'maya_media_choices.dart' show MayaPlaybackVariant;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
@@ -5522,7 +5523,19 @@ class MainNavigationHolder extends StatefulWidget {
   State<MainNavigationHolder> createState() => _MainNavigationHolderState();
 }
 
-class _MainNavigationHolderState extends State<MainNavigationHolder> {
+class _MainNavigationHolderState extends State<MainNavigationHolder> with WidgetsBindingObserver {
+  final MayaAppUpdate _appUpdate = MayaAppUpdate();
+  bool _updateWasPaused = false;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) _updateWasPaused = true;
+    if (state == AppLifecycleState.resumed && _updateWasPaused) {
+      _updateWasPaused = false;
+      unawaited(_appUpdate.check(navigatorKey));
+    }
+  }
+
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   int _currentIndex = 0;
 
@@ -5533,6 +5546,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     mayaResumeObserver.enabled=false;
     unawaited(MayaAds.load());
     _shareChannel.setMethodCallHandler((call) async {
@@ -5547,6 +5561,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
       if(!_openedShare&&place!=null){final screen=mayaResumeScreen(place);if(screen!=null)Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>screen));}
       mayaResumeObserver.enabled=true;
       if(!_openedShare&&(place==null||place['type']=='tab'))mayaResumeObserver.selectTab(_currentIndex,ModalRoute.of(context));
+      unawaited(_appUpdate.check(navigatorKey));
     });
   }
 
@@ -5604,6 +5619,8 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _appUpdate.dispose();
     _shareChannel.setMethodCallHandler(null);
     super.dispose();
   }

@@ -4,6 +4,7 @@
 
     <!-- NETWORK -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 
     <!-- LIVE ADVENTURES - NEW -->
@@ -114,6 +115,12 @@
             android:name="flutter.embedding"
             android:value="2"/>
 
+        <provider android:name=".MayaUpdateFileProvider"
+                    android:authorities="${applicationId}.maya_updates"
+                    android:exported="false"
+                    android:grantUriPermissions="true">
+                    <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/maya_update_paths"/>
+                </provider>
     </application>
 
     <!-- APPLICATION QUERIES -->

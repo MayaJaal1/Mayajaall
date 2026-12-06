@@ -28,6 +28,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         captureShare(intent)
+        MayaUpdateBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         val ads = MayaAdsBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         mayaAdsBridge = ads
         val cinema = MayaCinemaResolver(this, flutterEngine.dartExecutor.binaryMessenger)
