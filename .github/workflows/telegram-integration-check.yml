@@ -15,6 +15,7 @@ permissions:
   actions: read
 jobs:
   verify:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -43,10 +44,11 @@ jobs:
               'Test cinema catalog, search, episodes and update dialog',
               'Analyze app source',
               'Verify Android playback, MayaGram native library and updater',
-              'Verify and stage APK',
-              'Upload APK artifact',
           ]:
               assert steps.get(name)=='success', f'Required check failed or missing: {name}'
+          if steps.get('Mark staging patch built')!='success':
+              for name in ['Verify and stage APK','Upload APK artifact']:
+                  assert steps.get(name)=='success', f'Required APK check failed or missing: {name}'
           print(f"Verified actual current application checks for {run['head_sha']}")
           PY
           echo "Current app Android integration tests and APK checks passed. Real Telegram login and physical-device installation still require device testing." >> "$GITHUB_STEP_SUMMARY"

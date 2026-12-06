@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:shorebird_code_push/shorebird_code_push.dart';
 
 const _green = Color(0xFF00E676);
 const _mint = Color(0xFF69E6A6);
@@ -62,10 +63,15 @@ class MayaAppUpdate {
     try {
       await Future<void>.delayed(_checkDelay);
       if (_disposed || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      final release = await (_loadRelease?.call() ?? _fetchRelease());
+      MayaUpdateRelease? release;
+      try { release = await (_loadRelease?.call() ?? _fetchRelease()); } catch (_) { /* APK metadata may be offline. */ }
       final context = navigator.currentState?.overlay?.context;
-      if (release == null || _disposed || context == null || !context.mounted ||
+      if (_disposed || context == null || !context.mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      if (release == null) {
+        if (_loadRelease == null) await _checkSmartPatch(context);
+        return;
+      }
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -77,6 +83,23 @@ class MayaAppUpdate {
     } finally {
       _checking = false;
     }
+  }
+
+  Future<void> _checkSmartPatch(BuildContext context) async {
+    try {
+      final updater = ShorebirdUpdater();
+      if (!updater.isAvailable) return;
+      final status = await updater.checkForUpdate().timeout(const Duration(seconds: 12));
+      if (_disposed || !context.mounted ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      if (status != UpdateStatus.outdated && status != UpdateStatus.restartRequired) return;
+      await showDialog<void>(
+        context: context, barrierDismissible: false,
+        barrierColor: Colors.black.withOpacity(.65),
+        builder: (_) => _MayaSmartPatchDialog(updater: updater,
+            downloaded: status == UpdateStatus.restartRequired),
+      );
+    } catch (_) { /* Offline or unavailable: never block the normal app. */ }
   }
 
   Future<MayaUpdateRelease?> _fetchRelease() async {
@@ -413,6 +436,80 @@ class _MayaUpdateDialogState extends State<_MayaUpdateDialog> with WidgetsBindin
                   child: const Text('Remind Me Later')),
               ],
             )),
+          ],
+        )),
+      ),
+    ));
+  }
+}
+
+class _MayaSmartPatchDialog extends StatefulWidget {
+  const _MayaSmartPatchDialog({required this.updater, required this.downloaded});
+  final ShorebirdUpdater updater;
+  final bool downloaded;
+  @override State<_MayaSmartPatchDialog> createState() => _MayaSmartPatchDialogState();
+}
+class _MayaSmartPatchDialogState extends State<_MayaSmartPatchDialog> {
+  late bool _ready = widget.downloaded;
+  bool _busy = false;
+  String? _error;
+  Future<void> _apply() async {
+    if (_busy) return;
+    if (_ready) {
+      // A new OS process is required; a Flutter navigation reset is insufficient.
+      await SystemNavigator.pop();
+      return;
+    }
+    setState(() { _busy = true; _error = null; });
+    try {
+      await widget.updater.update();
+      final state = await widget.updater.checkForUpdate();
+      if (mounted) setState(() {
+        _ready = state == UpdateStatus.restartRequired;
+        if (!_ready && state == UpdateStatus.outdated) _error = 'Update is not ready. Please retry.';
+      });
+      if (mounted && state == UpdateStatus.upToDate) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Could not download the update. Please try again.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+  @override Widget build(BuildContext context) {
+    return PopScope(canPop: !_busy, child: Dialog(
+      backgroundColor: const Color(0xFF111815),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24),
+          side: const BorderSide(color: Color(0xFF365448))),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 400), child:
+        SingleChildScrollView(padding: const EdgeInsets.all(22), child: Column(
+          mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.asset('assets/icon/logo.png', width: 42, height: 42)),
+              const SizedBox(width: 11),
+              const Expanded(child: Text('MayaJaal', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white))),
+              IconButton(tooltip: 'Close', onPressed: _busy ? null : () => Navigator.pop(context),
+                icon: const Icon(Icons.close_rounded, color: Colors.white70)),
+            ]),
+            const SizedBox(height: 18),
+            const Text('SMART UPDATE', style: TextStyle(color: _mint, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 1.5)),
+            const SizedBox(height: 7),
+            Text(_ready ? 'Ready to apply' : 'A new update is available',
+              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800, color: Colors.white, height: 1.15)),
+            const SizedBox(height: 10),
+            Text(_ready ? 'Fully close and reopen MayaJaal to apply the downloaded changes.'
+              : 'Download only the changed app code. No full APK or Android installation needed.',
+              style: const TextStyle(fontSize: 14, color: Color(0xFFB0C0B7), height: 1.4)),
+            if (_busy) ...[const SizedBox(height: 18), const LinearProgressIndicator(color: _mint)],
+            if (_error != null) ...[const SizedBox(height: 10), Text(_error!, style: const TextStyle(color: Color(0xFFFFB7A8)))],
+            const SizedBox(height: 22),
+            FilledButton(onPressed: _busy ? null : _apply,
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF83E9B5), foregroundColor: const Color(0xFF092217),
+                minimumSize: const Size.fromHeight(50), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+              child: Text(_busy ? 'Downloading…' : _ready ? 'Close & apply' : 'Update now',
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15))),
+            TextButton(onPressed: _busy ? null : () => Navigator.pop(context),
+              child: const Text('Remind Me Later', style: TextStyle(color: Colors.white70))),
           ],
         )),
       ),
