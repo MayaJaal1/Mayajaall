@@ -9,14 +9,19 @@ name: Build MayaJaal APK
   workflow_dispatch:
     inputs:
       update_mode:
-        description: Standard APK, first Shorebird APK, or staging Dart patch
+        description: Smart OTA patch (default), new OTA base, or legacy APK
         type: choice
         options: [apk, shorebird_release, shorebird_patch]
-        default: shorebird_release
+        default: shorebird_patch
       patch_release:
-        description: Exact Shorebird release version for patch (e.g. 1.8.2+1075)
+        description: Exact OTA base version (blank uses current production OTA base)
         type: string
         default: ''
+      patch_track:
+        description: Patch deployment track (stable reaches installed apps)
+        type: choice
+        options: [staging, stable]
+        default: staging
       website_equivalent_patch:
         description: Optional verified stable patch equivalent to this new website APK (oldBuild:patchNumber)
         type: string
@@ -36,12 +41,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   build:
-    if: github.event_name != 'push' || vars.MAYA_OTA_ACTIVE != 'true' || contains(github.event.head_commit.message, '[native-branding]') || contains(github.event.head_commit.message, '[ota-validation]') || contains(github.event.head_commit.message, '[ota-device-test-1092]')
     runs-on: ubuntu-latest
     env:
-      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && 'shorebird_patch') || (contains(github.event.head_commit.message, '[ota-validation]') && 'shorebird_release') || 'apk' }}
-      MAYA_PATCH_RELEASE: ${{ inputs.patch_release || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && '1.8.2+1092') || '' }}
-      MAYA_PATCH_TRACK: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[ota-device-test-1092]')) && 'stable' || 'staging' }}
+      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && 'shorebird_patch') || ((contains(github.event.head_commit.message, '[ota-validation]') || contains(github.event.head_commit.message, '[native-branding]')) && 'shorebird_release') || (github.ref == 'refs/heads/main' && 'shorebird_patch') || 'apk' }}
+      MAYA_PATCH_RELEASE: ${{ inputs.patch_release || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && '1.8.2+1092') || vars.MAYA_OTA_RELEASE_VERSION || '1.8.2+1095' }}
+      MAYA_PATCH_TRACK: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && 'stable') || inputs.patch_track) || 'staging' }}
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
@@ -685,9 +689,7 @@ jobs:
         done
         if [[ "$UPDATE_MODE" == shorebird_patch ]]; then
           # The release's exact build flags are reproduced; never allow native/asset differences.
-          if [[ "$MAYA_PATCH_TRACK" == stable && "$PATCH_RELEASE" != 1.8.2+1092 ]]; then
-            echo "::error::Device test is restricted to the unpublished OTA base 1092"; exit 1
-          fi
+          # Stable patches target an existing release; the CLI rejects incompatible native/asset changes.
           shorebird patch android --release-version="$PATCH_RELEASE" --track="$MAYA_PATCH_TRACK" -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
         elif [[ "$UPDATE_MODE" == shorebird_release ]]; then
           shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER" -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
@@ -769,7 +771,7 @@ jobs:
         path: release-builds/MayaJaal.aab
         if-no-files-found: error
     - name: Publish GitHub Release
-      if: env.MAYA_UPDATE_MODE != 'shorebird_patch' && env.MAYA_UPDATE_MODE != 'shorebird_release' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+      if: env.MAYA_UPDATE_MODE == 'apk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_release
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ env.MAYAJAAL_BUILD_NAME }}-${{ env.MAYAJAAL_BUILD_NUMBER }}
