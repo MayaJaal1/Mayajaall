@@ -84,7 +84,7 @@ class MayaAppUpdate {
         // Always check for a compatible stable OTA patch before offering an APK.
         final equivalent = release?.equivalentBuild == installed ? release?.equivalentPatch : null;
         final handled = await _checkSmartPatch(context, equivalentPatch: equivalent);
-        if (handled || release == null || _disposed || !context.mounted) return;
+        if (handled != false || release == null || _disposed || !context.mounted) return;
       }
       if (release == null || _disposed || !context.mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
@@ -101,7 +101,7 @@ class MayaAppUpdate {
     }
   }
 
-  Future<bool> _checkSmartPatch(BuildContext context, {int? equivalentPatch}) async {
+  Future<bool?> _checkSmartPatch(BuildContext context, {int? equivalentPatch}) async {
     try {
       final updater = ShorebirdUpdater();
       if (!updater.isAvailable) return false;
@@ -123,7 +123,7 @@ class MayaAppUpdate {
             downloaded: status == UpdateStatus.restartRequired),
       );
       return true;
-    } catch (_) { /* Offline or unavailable: never block the normal app. */ return false; }
+    } catch (_) { /* A failed OTA check is not proof that a full APK is needed. Retry on next foreground. */ return null; }
   }
 
   Future<MayaUpdateRelease?> _fetchRelease() async {
@@ -403,7 +403,7 @@ class _MayaUpdateDialogState extends State<_MayaUpdateDialog> with WidgetsBindin
                 ]),
                 const SizedBox(height: 12),
                 Text(ready ? 'Your download is complete. Install to finish updating MayaJaal.'
-                    : 'Get the latest version of MayaJaal, right from the app.',
+                    : 'This is a full Android app upgrade, not a smart patch. Android installation is required.',
                     style: _style(13, FontWeight.w400, const Color(0xFFB0C0B7))),
                 const SizedBox(height: 17),
                 Container(padding: const EdgeInsets.all(13), decoration: BoxDecoration(
@@ -412,7 +412,7 @@ class _MayaUpdateDialogState extends State<_MayaUpdateDialog> with WidgetsBindin
                   child: Row(children: [
                     _metric('Version', 'v${release.version}'),
                     Container(width: 1, height: 35, color: const Color(0xFF35463D), margin: const EdgeInsets.symmetric(horizontal: 10)),
-                    _metric('Download size', size),
+                    _metric('Full APK size', size),
                   ])),
                 const SizedBox(height: 9),
                 Row(children: [
