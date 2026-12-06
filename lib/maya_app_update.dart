@@ -82,7 +82,7 @@ class MayaAppUpdate {
   Future<MayaUpdateRelease?> _fetchRelease() async {
       final build = await _channel.invokeMethod<int>('installedBuild');
       if (build == null) return null;
-      final cache = Directory('${(await getTemporaryDirectory()).path}/maya_updates');
+      final cache = await mayaUpdateDirectory();
       if (await cache.exists()) {
         await for (final file in cache.list()) {
           final m = RegExp(r'^maya-(\d+)\.apk(?:\.part)?$').firstMatch(file.uri.pathSegments.last);
@@ -102,6 +102,82 @@ class MayaAppUpdate {
   }
 }
 
+Future<Directory> mayaUpdateDirectory() async {
+  final path = await _channel.invokeMethod<String>('updateDirectory');
+  if (path == null || path.isEmpty) throw StateError('Update storage unavailable');
+  return Directory(path);
+}
+
+class MayaUpdateDownload {
+  MayaUpdateDownload(this.release, this.directory, {http.Client? client})
+      : client = client ?? http.Client();
+  final MayaUpdateRelease release;
+  final Directory directory;
+  final http.Client client;
+  File get apk => File('${directory.path}/maya-${release.build}.apk');
+  File get partial => File('${apk.path}.part');
+
+  Future<bool> verified(File file) async {
+    if (!await file.exists() || await file.length() != release.bytes) return false;
+    return (await crypto.sha256.bind(file.openRead()).first).toString() == release.sha256;
+  }
+
+  Future<File> obtain(void Function(int, String) progress) async {
+    await directory.create(recursive: true);
+    if (await verified(apk)) {
+      progress(release.bytes, 'Ready to install');
+      return apk;
+    }
+    if (await apk.exists()) await apk.delete();
+    var offset = await partial.exists() ? await partial.length() : 0;
+    if (offset == release.bytes && await verified(partial)) return partial.rename(apk.path);
+    if (offset >= release.bytes) { await partial.delete(); offset = 0; }
+    final request = http.Request('GET', Uri.parse(release.url))..maxRedirects = 5;
+    if (offset > 0) request.headers['Range'] = 'bytes=$offset-';
+    final response = await client.send(request).timeout(const Duration(seconds: 30));
+    if (response.statusCode == 200) {
+      offset = 0;
+    } else if (response.statusCode == 206 && offset > 0) {
+      if (response.headers['content-range'] != 'bytes $offset-${release.bytes - 1}/${release.bytes}') {
+        await response.stream.listen((_) {}).cancel();
+        throw const FormatException('Invalid download range');
+      }
+    } else {
+      await response.stream.listen((_) {}).cancel();
+      throw HttpException('Download server returned HTTP ${response.statusCode}');
+    }
+    if (response.contentLength != null && response.contentLength != release.bytes - offset) {
+      await response.stream.listen((_) {}).cancel();
+      throw const FormatException('Unexpected download size');
+    }
+    final sink = partial.openWrite(mode: offset == 0 ? FileMode.write : FileMode.append);
+    var count = offset;
+    final clock = Stopwatch()..start();
+    var lastPaint = -200;
+    try {
+      progress(count, 'Downloading update');
+      await for (final chunk in response.stream.timeout(const Duration(seconds: 40))) {
+        if (count + chunk.length > release.bytes) throw const FormatException('Unexpected APK size');
+        sink.add(chunk);
+        count += chunk.length;
+        if (clock.elapsedMilliseconds - lastPaint >= 150 || count == release.bytes) {
+          lastPaint = clock.elapsedMilliseconds;
+          progress(count, 'Downloading update');
+        }
+      }
+      await sink.flush();
+    } finally { await sink.close(); }
+    if (count != release.bytes) throw const FormatException('Download interrupted; retry to resume');
+    progress(count, 'Verifying download');
+    if (!await verified(partial)) {
+      await partial.delete();
+      throw const FormatException('APK integrity check failed');
+    }
+    return partial.rename(apk.path);
+  }
+  void close() => client.close();
+}
+
 class _MayaUpdateDialog extends StatefulWidget {
   const _MayaUpdateDialog({required this.release});
   final MayaUpdateRelease release;
@@ -109,218 +185,237 @@ class _MayaUpdateDialog extends StatefulWidget {
   State<_MayaUpdateDialog> createState() => _MayaUpdateDialogState();
 }
 
-class _MayaUpdateDialogState extends State<_MayaUpdateDialog> {
-  bool busy = false, ready = false;
+class _MayaUpdateDialogState extends State<_MayaUpdateDialog> with WidgetsBindingObserver {
+  bool busy = false, ready = false, waitingPermission = false, restoring = true;
   int received = 0;
-  String? status;
-  http.Client? _client;
+  String? status, error;
+  MayaUpdateDownload? _download;
+  File? _verifiedApk;
   MayaUpdateRelease get release => widget.release;
   String get size => '${(release.bytes / 1000000).toStringAsFixed(1)} MB';
   String get progress => '${(100 * received / release.bytes).clamp(0, 100).toStringAsFixed(0)}%';
   String get got => '${(received / 1000000).toStringAsFixed(1)} MB';
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_restore());
+  }
+
+  Future<void> _restore() async {
+    try {
+      if (!Platform.isAndroid) return;
+      final dir = await mayaUpdateDirectory();
+      final download = MayaUpdateDownload(release, dir);
+      try {
+        final legacy = File('${(await getTemporaryDirectory()).path}/maya_updates/maya-${release.build}.apk');
+        if (!await download.apk.exists() && await download.verified(legacy)) {
+          try { await legacy.rename(download.apk.path); } catch (_) {}
+        }
+        if (await download.verified(download.apk) && mounted) {
+          setState(() { ready = true; received = release.bytes; _verifiedApk = download.apk; });
+        } else if (await download.partial.exists() && mounted) {
+          final bytes = await download.partial.length();
+          if (mounted) setState(() => received = bytes.clamp(0, release.bytes).toInt());
+        }
+      } finally { download.close(); }
+    } catch (_) {} finally {
+      if (mounted) setState(() => restoring = false);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_onReturn());
+  }
+
+  Future<void> _onReturn() async {
+    try {
+      final installed = await _channel.invokeMethod<int>('installedBuild');
+      if (!mounted) return;
+      if (installed != null && installed >= release.build) {
+        Navigator.of(context).pop();
+        return;
+      }
+      if (!waitingPermission || busy) return;
+      if (await _channel.invokeMethod<bool>('canInstall') != true || !mounted || busy) return;
+      setState(() => waitingPermission = false);
+      await _update();
+    } catch (_) {}
+  }
+
+  @override
   void dispose() {
-    _client?.close();
+    WidgetsBinding.instance.removeObserver(this);
+    _download?.close();
     super.dispose();
   }
 
-  Future<bool> _verify(File file) async {
-    if (!await file.exists() || await file.length() != release.bytes) return false;
-    final digest = await crypto.sha256.bind(file.openRead()).first;
-    return digest.toString() == release.sha256;
-  }
-
   Future<void> _update() async {
-    if (busy) return;
-    setState(() { busy = true; status = null; });
-    File? partial;
+    if (busy || restoring) return;
+    setState(() { busy = true; error = null; status = ready ? 'Preparing installation' : 'Preparing download'; });
     try {
-      final dir = Directory('${(await getTemporaryDirectory()).path}/maya_updates');
-      await dir.create(recursive: true);
-      final apk = File('${dir.path}/maya-${release.build}.apk');
-      partial = File('${apk.path}.part');
-      if (!await _verify(apk)) {
-        if (await apk.exists()) await apk.delete();
-        if (await partial.exists()) await partial.delete();
-        final client = http.Client();
-        _client = client;
-        final request = http.Request('GET', Uri.parse(release.url))..maxRedirects = 5;
-        final response = await client.send(request).timeout(const Duration(seconds: 30));
-        if (response.statusCode != 200 ||
-            (response.contentLength != null && response.contentLength != release.bytes)) {
-          throw const FormatException('Download response did not match the release');
-        }
-        final sink = partial.openWrite();
-        int count = 0;
-        int lastPaint = 0;
-        final clock = Stopwatch()..start();
-        try {
-          await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
-            if (!mounted) throw const FormatException('Download closed');
-            count += chunk.length;
-            if (count > release.bytes) throw const FormatException('Unexpected APK size');
-            sink.add(chunk);
-            if (clock.elapsedMilliseconds - lastPaint > 120 || count == release.bytes) {
-              lastPaint = clock.elapsedMilliseconds;
-              setState(() => received = count);
-            }
-          }
-          await sink.flush();
-        } finally { await sink.close(); }
-        if (!mounted) return;
-        setState(() { status = 'Verifying official APK…'; received = count; });
-        if (!await _verify(partial)) throw const FormatException('APK integrity check failed');
-        await partial.rename(apk.path);
+      final installed = await _channel.invokeMethod<int>('installedBuild');
+      if (!mounted) return;
+      if (installed != null && installed >= release.build) {
+        setState(() => busy = false);
+        Navigator.of(context).pop();
+        return;
+      }
+      var apk = _verifiedApk;
+      if (apk == null || !await apk.exists()) {
+        final download = MayaUpdateDownload(release, await mayaUpdateDirectory());
+        _download = download;
+        apk = await download.obtain((bytes, message) {
+          if (mounted) setState(() { received = bytes; status = message; });
+        });
+        _verifiedApk = apk;
       }
       if (!mounted) return;
-      setState(() { ready = true; received = release.bytes; status = 'Checking package and signing certificate…'; });
+      setState(() { ready = true; received = release.bytes; status = 'Preparing installation'; });
       final result = await _channel.invokeMethod<String>('install', {'path': apk.path, 'build': release.build});
       if (!mounted) return;
-      setState(() => status = result == 'permission'
-          ? 'Allow MayaJaal to install updates in Android settings, then return and tap Install update.'
-          : 'Confirm the update in Android’s installer. If you cancel, you can retry here.');
-    } catch (e) {
-      if (partial != null) {
-        try { if (await partial.exists()) await partial.delete(); } catch (_) {}
+      if (result == 'permission') {
+        setState(() {
+          waitingPermission = true;
+          status = 'Allow installation from MayaJaal in Android settings, then return.';
+        });
+      } else if (result == 'installer') {
+        setState(() { waitingPermission = false; status = 'Confirm Install in Android. Your download is saved if you cancel.'; });
+      } else {
+        throw StateError('Android installer did not open');
       }
+    } catch (e) {
       if (mounted) setState(() {
-        ready = false;
-        status = e is PlatformException && e.code == 'VERIFY'
-            ? 'Security verification failed. This update cannot be installed.'
-            : 'Update could not finish. Check your connection and try again.';
-        received = 0;
+        status = null;
+        error = e is PlatformException
+            ? (e.code == 'VERIFY' ? 'Android rejected this APK: ${e.message ?? "verification failed"}' : 'Installation unavailable: ${e.message ?? "try again"}')
+            : ready ? 'Installation could not start. Tap Install update to retry.' : 'Download interrupted. Tap Resume download to continue.';
       });
     } finally {
-      _client?.close();
-      _client = null;
+      _download?.close();
+      _download = null;
       if (mounted) setState(() => busy = false);
     }
   }
 
   TextStyle _style(double size, FontWeight weight, [Color color = Colors.white]) =>
-      TextStyle(fontFamily: 'Roboto', fontSize: size, fontWeight: weight, color: color, height: 1.24);
+      TextStyle(fontFamily: 'Roboto', fontSize: size, fontWeight: weight, color: color, height: 1.35);
 
-  Widget _detail(IconData icon, String label, String value) => Expanded(
-    child: Column(mainAxisSize: MainAxisSize.min, children: [
-      Icon(icon, color: _mint, size: 23),
-      const SizedBox(height: 6),
-      Text(label, style: _style(11, FontWeight.w500, Colors.white70), textAlign: TextAlign.center),
-      const SizedBox(height: 3),
-      Text(value, style: _style(16, FontWeight.w800), textAlign: TextAlign.center),
-    ]),
-  );
+  Widget _metric(String label, String value) => Expanded(child: Column(
+    crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(label, style: _style(11, FontWeight.w500, const Color(0xFFA5B5AE))),
+      const SizedBox(height: 4),
+      Text(value, style: _style(15, FontWeight.w700)),
+    ]));
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: !busy,
-      child: Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 440),
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(26),
-            gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
-                colors: [Color(0xFF10241B), Color(0xFF070A08), Color(0xFF071B10)]),
-            border: Border.all(color: _green, width: 1.5),
-            boxShadow: [BoxShadow(color: _green.withOpacity(.30), blurRadius: 25, spreadRadius: 1)],
-          ),
-          child: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Row(children: [
-                Container(width: 50, height: 50, decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14), border: Border.all(color: _green)),
-                  child: ClipRRect(borderRadius: BorderRadius.circular(13),
-                    child: Image.asset('assets/icon/logo.png', fit: BoxFit.cover))),
-                const SizedBox(width: 11),
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text.rich(TextSpan(style: _style(26, FontWeight.w900), children: const [
-                    TextSpan(text: 'Maya'), TextSpan(text: 'Jaal', style: TextStyle(color: _green)),
-                  ])),
-                  const SizedBox(height: 3),
-                  Text('O F F I C I A L  U P D A T E', style: _style(10, FontWeight.w700, _mint)),
-                ])),
-                IconButton(tooltip: 'Close', onPressed: busy ? null : () => Navigator.pop(context),
-                  icon: const Icon(Icons.close_rounded, color: Colors.white70)),
-              ]),
-              const SizedBox(height: 23),
-              Row(children: [
-                Container(padding: const EdgeInsets.all(9), decoration: BoxDecoration(
-                  color: _green.withOpacity(.13), shape: BoxShape.circle,
-                  border: Border.all(color: _green.withOpacity(.6))),
-                  child: const Icon(Icons.system_update_rounded, color: _green, size: 29)),
-                const SizedBox(width: 11),
-                Expanded(child: Text.rich(TextSpan(style: _style(24, FontWeight.w900), children: const [
-                  TextSpan(text: 'New Update '), TextSpan(text: 'Available', style: TextStyle(color: _green)),
-                ]))),
-              ]),
-              const SizedBox(height: 10),
-              Text('A new version of MayaJaal is ready. Download and install without leaving the app for a website.',
-                  style: _style(14, FontWeight.w400, Colors.white70)),
-              const SizedBox(height: 18),
-              Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
-                decoration: BoxDecoration(color: _green.withOpacity(.065), borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: _mint.withOpacity(.30))),
-                child: Row(children: [
-                  _detail(Icons.layers_outlined, 'New version', 'v${release.version}'),
-                  _detail(Icons.download_rounded, 'Update size', size),
-                  _detail(Icons.verified_user_outlined, 'Release', 'Official'),
-                ])),
-              const SizedBox(height: 8),
-              Text('BUILD ${release.build}  •  OPTIONAL UPDATE', textAlign: TextAlign.center,
-                style: _style(10, FontWeight.w700, _mint)),
-              const SizedBox(height: 21),
-              Text('What’s new', style: _style(20, FontWeight.w800)),
-              const SizedBox(height: 9),
-              if (release.notes.isEmpty)
-                Text('The latest official release is available. Detailed release notes were not provided.',
-                  style: _style(13, FontWeight.w400, Colors.white70))
-              else
-                ...release.notes.map((note) => Padding(padding: const EdgeInsets.only(bottom: 10),
-                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Icon(Icons.auto_awesome_outlined, color: _mint, size: 19),
-                    const SizedBox(width: 9),
-                    Expanded(child: Text(note, style: _style(14, FontWeight.w600))),
-                  ]))),
-              if (busy || ready) ...[
-                const SizedBox(height: 18),
-                ClipRRect(borderRadius: BorderRadius.circular(7), child: LinearProgressIndicator(
-                  minHeight: 7, value: received / release.bytes, color: _green, backgroundColor: Colors.white12)),
-                const SizedBox(height: 7),
-                Text('$got / $size  •  $progress', style: _style(12, FontWeight.w700, _mint)),
-              ],
-              if (status != null) Padding(padding: const EdgeInsets.only(top: 10),
-                child: Text(status!, style: _style(13, FontWeight.w500, Colors.white70))),
-              const SizedBox(height: 20),
-              DecoratedBox(
-                decoration: BoxDecoration(borderRadius: BorderRadius.circular(28),
-                  gradient: const LinearGradient(colors: [Color(0xFF69F0AE), _green, Color(0xFF00B85B)]),
-                  boxShadow: [BoxShadow(color: _green.withOpacity(.25), blurRadius: 14)]),
-                child: FilledButton.icon(
-                  onPressed: busy ? null : _update,
-                  style: FilledButton.styleFrom(backgroundColor: Colors.transparent,
-                    foregroundColor: const Color(0xFF052012), disabledBackgroundColor: Colors.black26,
-                    disabledForegroundColor: Colors.white70, minimumSize: const Size.fromHeight(54),
-                    shape: const StadiumBorder(), textStyle: _style(17, FontWeight.w900)),
-                  icon: Icon(ready ? Icons.install_mobile_rounded : Icons.download_rounded),
-                  label: Text(busy ? 'Updating…' : ready ? 'Install update' : 'Update Now  ($size)'),
-                )),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: busy ? null : () => Navigator.pop(context),
-                style: OutlinedButton.styleFrom(foregroundColor: Colors.white,
-                  side: BorderSide(color: _mint.withOpacity(.65)), minimumSize: const Size.fromHeight(48),
-                  shape: const StadiumBorder(), textStyle: _style(15, FontWeight.w700)),
-                icon: const Icon(Icons.schedule_rounded),
-                label: const Text('Remind Me Later'),
-              ),
-            ]),
-          ),
+    final accent = const Color(0xFF83E9B5);
+    return PopScope(canPop: !busy, child: Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 400),
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: const Color(0xFF111815), borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: const Color(0xFF365448)),
+          boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 36, offset: Offset(0, 12))],
         ),
+        child: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Container(height: 3, decoration: const BoxDecoration(gradient: LinearGradient(
+              colors: [Color(0xFF17382A), Color(0xFF83E9B5), Color(0xFF17382A)]))),
+            Padding(padding: const EdgeInsets.fromLTRB(20, 16, 12, 0), child: Row(children: [
+              ClipRRect(borderRadius: BorderRadius.circular(12),
+                child: Image.asset('assets/icon/logo.png', width: 42, height: 42, fit: BoxFit.cover)),
+              const SizedBox(width: 11),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text.rich(TextSpan(style: _style(20, FontWeight.w800), children: const [
+                  TextSpan(text: 'Maya'), TextSpan(text: 'Jaal', style: TextStyle(color: _green)),
+                ])),
+                Text('OFFICIAL RELEASE', style: _style(10, FontWeight.w600, accent).copyWith(letterSpacing: 1.4)),
+              ])),
+              IconButton(tooltip: 'Close', onPressed: busy ? null : () => Navigator.pop(context),
+                icon: const Icon(Icons.close_rounded, size: 22, color: Colors.white60)),
+            ])),
+            Padding(padding: const EdgeInsets.fromLTRB(20, 20, 20, 20), child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(children: [
+                  Container(width: 52, height: 52, decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
+                      colors: [Color(0xFF265A41), Color(0xFF102C20)]),
+                    border: Border.all(color: const Color(0xFF45775D))),
+                    child: Icon(ready ? Icons.check_rounded : Icons.system_update_rounded, color: accent, size: 28)),
+                  const SizedBox(width: 13),
+                  Expanded(child: Text(ready ? 'Ready to install' : 'A new update\nis available',
+                    style: _style(23, FontWeight.w800).copyWith(height: 1.12, letterSpacing: -.65))),
+                ]),
+                const SizedBox(height: 12),
+                Text(ready ? 'Your download is complete. Install to finish updating MayaJaal.'
+                    : 'Get the latest version of MayaJaal, right from the app.',
+                    style: _style(13, FontWeight.w400, const Color(0xFFB0C0B7))),
+                const SizedBox(height: 17),
+                Container(padding: const EdgeInsets.all(13), decoration: BoxDecoration(
+                  color: const Color(0xFF19241E), borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFF2D4035))),
+                  child: Row(children: [
+                    _metric('Version', 'v${release.version}'),
+                    Container(width: 1, height: 35, color: const Color(0xFF35463D), margin: const EdgeInsets.symmetric(horizontal: 10)),
+                    _metric('Download size', size),
+                  ])),
+                const SizedBox(height: 9),
+                Row(children: [
+                  Icon(Icons.verified_user_outlined, size: 14, color: accent),
+                  const SizedBox(width: 5),
+                  Expanded(child: Text('Official release  ·  Build ${release.build}',
+                    style: _style(11, FontWeight.w500, accent))),
+                ]),
+                const SizedBox(height: 18),
+                Text('What’s new', style: _style(16, FontWeight.w700)),
+                const SizedBox(height: 8),
+                if (release.notes.isEmpty)
+                  Text('A new official release is ready.', style: _style(13, FontWeight.w400, Colors.white70))
+                else
+                  ...release.notes.map((note) => Padding(padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Padding(padding: const EdgeInsets.only(top: 2), child: Icon(Icons.check_circle_outline_rounded, size: 15, color: accent)),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(note, style: _style(13, FontWeight.w400, const Color(0xFFD3DDD7)))),
+                    ]))),
+                if (busy || ready || received > 0) ...[
+                  const SizedBox(height: 10),
+                  ClipRRect(borderRadius: BorderRadius.circular(6), child: LinearProgressIndicator(
+                    minHeight: 6, value: received / release.bytes, color: accent, backgroundColor: Colors.white12)),
+                  const SizedBox(height: 7),
+                  Text('$got / $size  ·  $progress', style: _style(11, FontWeight.w600, accent)),
+                ],
+                if (status != null) Padding(padding: const EdgeInsets.only(top: 8),
+                  child: Text(status!, style: _style(12, FontWeight.w500, Colors.white70))),
+                if (error != null) Padding(padding: const EdgeInsets.only(top: 8),
+                  child: Text(error!, style: _style(12, FontWeight.w500, const Color(0xFFFFB7A8)))),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: busy || restoring ? null : _update,
+                  icon: Icon(ready ? Icons.install_mobile_rounded : Icons.download_rounded, size: 21),
+                  label: Text(busy ? (ready ? 'Preparing…' : 'Downloading…') : ready ? 'Install update' : received > 0 ? 'Resume download' : 'Update now'),
+                  style: FilledButton.styleFrom(backgroundColor: accent, foregroundColor: const Color(0xFF092217),
+                    minimumSize: const Size.fromHeight(50), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    textStyle: _style(15, FontWeight.w700)),
+                ),
+                const SizedBox(height: 4),
+                TextButton(onPressed: busy ? null : () => Navigator.pop(context),
+                  style: TextButton.styleFrom(foregroundColor: const Color(0xFFB9C8BF), minimumSize: const Size.fromHeight(43),
+                    textStyle: _style(13, FontWeight.w600)),
+                  child: const Text('Remind Me Later')),
+              ],
+            )),
+          ],
+        )),
       ),
-    );
+    ));
   }
 }

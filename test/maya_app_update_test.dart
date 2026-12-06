@@ -1,3 +1,7 @@
+import 'dart:io';
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_app_update.dart';
@@ -59,5 +63,26 @@ void main() {
     await reopened;
     expect(find.byTooltip('Close'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+  test('cached APK is reused and partial download resumes', () async {
+    final dir = await Directory.systemTemp.createTemp('maya-update-test');
+    addTearDown(() => dir.delete(recursive: true));
+    final bytes = [1,2,3,4,5,6];
+    final info = MayaUpdateRelease('1.8.2', 1001, bytes.length,
+      'https://example.com/MayaJaal.apk', crypto.sha256.convert(bytes).toString(), []);
+    var requests = 0;
+    final downloader = MayaUpdateDownload(info, dir, client: MockClient((request) async {
+      requests++;
+      expect(request.headers['range'], 'bytes=3-');
+      return http.Response.bytes(bytes.sublist(3), 206, headers: {'content-range':'bytes 3-5/6'});
+    }));
+    addTearDown(downloader.close);
+    await downloader.partial.writeAsBytes(bytes.sublist(0,3));
+    final first = await downloader.obtain((_,__) {});
+    expect(await first.readAsBytes(), bytes);
+    expect(requests, 1);
+    final second = await downloader.obtain((_,__) {});
+    expect(second.path, first.path);
+    expect(requests, 1);
   });
 }

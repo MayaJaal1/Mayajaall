@@ -29,6 +29,14 @@ class MayaUpdateBridge(private val activity: MainActivity, messenger: BinaryMess
                         result.error("VERSION", e.message, null)
                     }
                 }
+                "updateDirectory" -> {
+                    try {
+                        val dir = File(activity.filesDir, "maya_updates")
+                        check(dir.isDirectory || dir.mkdirs()) { "Cannot create update storage" }
+                        result.success(dir.canonicalPath)
+                    } catch (e: Exception) { result.error("STORAGE", e.message, null) }
+                }
+                "canInstall" -> result.success(Build.VERSION.SDK_INT < 26 || activity.packageManager.canRequestPackageInstalls())
                 "install" -> {
                     val path = call.argument<String>("path")
                     val expected = call.argument<Number>("build")?.toLong()
@@ -36,7 +44,7 @@ class MayaUpdateBridge(private val activity: MainActivity, messenger: BinaryMess
                         try {
                             require(path != null && expected != null) { "Invalid update" }
                             val apk = File(path).canonicalFile
-                            val root = File(activity.cacheDir, "maya_updates").canonicalFile
+                            val root = File(activity.filesDir, "maya_updates").canonicalFile
                             require(apk.parentFile == root && apk.name == "maya-$expected.apk" && apk.isFile) { "Invalid APK path" }
                             val pm = activity.packageManager
                             @Suppress("DEPRECATION")
@@ -55,6 +63,7 @@ class MayaUpdateBridge(private val activity: MainActivity, messenger: BinaryMess
                                         val uri = FileProvider.getUriForFile(activity, activity.packageName + ".maya_updates", apk)
                                         val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        intent.clipData = android.content.ClipData.newRawUri("MayaJaal update", uri)
                                         activity.startActivity(intent)
                                         result.success("installer")
                                     }

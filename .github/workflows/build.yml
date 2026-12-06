@@ -710,8 +710,8 @@ jobs:
           MayaJaal Android Release.
           Version: ${{ env.MAYAJAAL_BUILD_NAME }}
           Version Code: ${{ env.MAYAJAAL_BUILD_NUMBER }}
-          - Correct APK size display and validate update dismissal, reopening and Android installer security.
-          - Verify the current MayaGram native library instead of using expired staging artifacts.
+          - A cleaner, more refined update experience.
+          - Resume interrupted downloads and install without downloading again.
           Signed with the existing MayaJaal release key. Test playback, login, uploads and notifications on a real device before public distribution.
         draft: false
         prerelease: false

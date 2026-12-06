@@ -2,7 +2,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:mayajaal/maya_app_update.dart';
 import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
 
 void main() {
@@ -13,7 +13,7 @@ void main() {
       const channel = MethodChannel('mayajaal/app_update');
       final build = (await channel.invokeMethod<int>('installedBuild'))!;
       expect(build, greaterThan(0));
-      final dir = Directory('${(await getTemporaryDirectory()).path}/maya_updates');
+      final dir = await mayaUpdateDirectory();
       await dir.create(recursive: true);
       final file = File('${dir.path}/maya-${build + 1}.apk');
       try {
