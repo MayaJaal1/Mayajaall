@@ -1,0 +1,58 @@
+name: Initialize MayaJaal Smart OTA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mayajaal-shorebird-initialize
+  cancel-in-progress: false
+jobs:
+  initialize:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '17'
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.29.0'
+          channel: stable
+      - name: Set up Shorebird
+        uses: shorebirdtech/setup-shorebird@v1
+      - name: Prepare temporary Android scaffold
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter create --no-pub --platforms=android --org com.mayajaal --project-name online "$RUNNER_TEMP/maya-ota-init"
+          cd "$RUNNER_TEMP/maya-ota-init"
+          flutter pub get
+      - name: Register MayaJaal and report App ID
+        shell: bash
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+          CI: 'true'
+        run: |
+          set -euo pipefail
+          [[ -n "$SHOREBIRD_TOKEN" ]] || { echo "::error::SHOREBIRD_TOKEN is missing"; exit 1; }
+          cd "$RUNNER_TEMP/maya-ota-init"
+          shorebird api GET /apps > "$RUNNER_TEMP/shorebird-apps.json"
+          count=$(jq -er '.apps | if type == "array" then length else error("Unexpected app list") end' "$RUNNER_TEMP/shorebird-apps.json")
+          if [[ "$count" != 0 ]]; then
+            echo "::error::Apps already exist. Open Shorebird Console and use the existing MayaJaal App ID; no duplicate app created."
+            exit 1
+          fi
+          shorebird init --display-name MayaJaal
+          app_id=$(sed -nE 's/^app_id:[[:space:]]*([a-fA-F0-9-]+)[[:space:]]*$/\1/p' shorebird.yaml)
+          [[ "$app_id" =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]] || { echo "::error::Check the created app in Shorebird Console"; exit 1; }
+          echo "MayaJaal App ID: $app_id"
+          {
+            echo "## MayaJaal registered with Shorebird"
+            echo "App ID: `$app_id`"
+            echo "Save this ID as the GitHub repository variable MAYA_SHOREBIRD_APP_ID."
+            echo "No APK built or published. Existing app source and signing keys are untouched."
+          } >> "$GITHUB_STEP_SUMMARY"
