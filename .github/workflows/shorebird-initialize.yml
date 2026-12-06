@@ -57,7 +57,7 @@ jobs:
           echo "MayaJaal App ID: $app_id"
           {
             echo "## MayaJaal registered with Shorebird"
-            echo "App ID: `$app_id`"
+            printf 'App ID: `%s`\n' "$app_id"
             echo "Save this ID as the GitHub repository variable MAYA_SHOREBIRD_APP_ID."
             echo "No APK built or published. Existing app source and signing keys are untouched."
           } >> "$GITHUB_STEP_SUMMARY"
