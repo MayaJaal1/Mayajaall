@@ -103,20 +103,26 @@ String mayaPremiereArtworkKey(String title) =>
 
 ({String title, String year}) mayaPremiereArtworkQuery(Map<String, dynamic> row) {
   final series = row['seriesTitle']?.toString().trim() ?? '';
-  final raw = (series.isNotEmpty ? series : (row['title'] ?? '').toString()).trim();
-  final technicalSuffix = RegExp(r'(?<![A-Za-z0-9])(?:2160p|1080p|720p|480p|360p|4k|S\d{1,2}(?:[ ._-]*E\d{1,3})?|Season[ ._-]*\d+|Episode[ ._-]*\d+|WEB[ ._-]?(?:DL|Rip)|BluRay|HDTC|HDTS)(?![A-Za-z0-9])',
-      caseSensitive: false).firstMatch(raw);
-  final titleAndYear = technicalSuffix == null ? raw : raw.substring(0, technicalSuffix.start);
-  final years = RegExp(r'(?<![0-9])((?:19|20)\d{2})(?![0-9])').allMatches(titleAndYear);
-  final release = years.isEmpty ? null : years.last;
-  final releaseYear = row['year']?.toString() ?? '';
-  final hasExplicitYear = RegExp(r'^(?:19|20)\d{2}$').hasMatch(releaseYear);
-  final year = hasExplicitYear ? releaseYear : release?.group(1) ?? '';
-  final hasReleaseSuffix = release != null && (!hasExplicitYear || release.group(1) == releaseYear);
-  final name = (hasReleaseSuffix ? titleAndYear.substring(0, release.start) : titleAndYear)
-      .replaceFirst(RegExp(r'\bS\d{1,2}\s*E\d{1,3}\b.*$', caseSensitive: false), '')
-      .replaceAll(RegExp(r'[._]+'), ' ').replaceFirst(RegExp(r'[(\[ -]+$'), '').trim();
-  return (title: name, year: year);
+  final raw = (series.isNotEmpty ? series : (row['title'] ?? '').toString())
+    .split(RegExp(r'\r?\n')).map((s)=>s.trim()).firstWhere((s)=>s.isNotEmpty,orElse:()=> '');
+  var name=raw.replaceAll(RegExp(r'[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]'),'')
+    .replaceFirst(RegExp(r'\.(?:mkv|mp4|avi|mov|webm|m4v|ts)$',caseSensitive:false),'')
+    .replaceFirst(RegExp(r'^[^\p{L}\p{N}\[(]+',unicode:true),'').trim();
+  final technical=RegExp(r'(?<![\p{L}\p{N}])(?:[1-9]\d{2,3}p|[248]k|S\d{1,3}(?:[ ._-]*E(?:P)?\d{1,4})?|Season[ ._-]*\d+|Episodes?[ ._-]*\d+|Ep[ ._-]*\d+|\d{1,2}x\d{1,4}|WEB[ ._-]?(?:DL|Rip)|Blu[ ._-]*Ray|HDTC|HDTS|HDRip|DVDRip|x26[45]|HEVC)(?![\p{L}\p{N}])',unicode:true,caseSensitive:false).firstMatch(name);
+  if(technical!=null&&technical.start>0)name=name.substring(0,technical.start);
+  final explicit=row['year']?.toString()??'';
+  final hasYear=RegExp(r'^(?:19|20)\d{2}$').hasMatch(explicit);
+  final years=RegExp(r'(?<!\d)((?:19|20)\d{2})(?!\d)').allMatches(name).toList();
+  final release=years.isEmpty?null:years.last;
+  // A title consisting of a year (e.g. 2012) is still a title.
+  final before=release==null?'':name.substring(0,release.start).replaceAll(RegExp(r'[^\p{L}\p{N}]',unicode:true),'');
+  final suffix=release!=null&&before.isNotEmpty&&(!hasYear||release.group(1)==explicit)
+    && RegExp(r'^[\s)._\]-]*(?:(?:Hindi|English|Tamil|Telugu|Malayalam|Kannada|Dual[ ._-]*Audio|Multi[ ._-]*Audio|Dubbed|Clean|Line)(?:[\s)._\]-]*))*$',caseSensitive:false).hasMatch(name.substring(release.end));
+  final year=hasYear?explicit:suffix?release.group(1)!:'';
+  if(suffix)name=name.substring(0,release.start);
+  name=name.replaceAll(RegExp(r'[._]+'),' ')
+    .replaceFirst(RegExp(r'[\s(\[–—-]+$'),'').replaceAll(RegExp(r'\s+'),' ').trim();
+  return (title:name,year:year);
 }
 
 

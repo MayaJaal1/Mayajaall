@@ -63,4 +63,14 @@ void main(){
     expect(mayaPremiereArtworkKey(mayaPremiereArtworkQuery(row).title),'exampleshow');
     expect(mayaPremierePosterUrl([{'title':'Example Show','year':'2022','poster':'https://image.tmdb.org/t/p/w342/show.jpg'}],row),'https://image.tmdb.org/t/p/w780/show.jpg');
   });
+
+  test('title cleanup handles Unicode, edited filenames, season notation and numeric titles',(){
+    final film=mayaPremiereArtworkQuery({'title':'🎬 Example.Film (2026) Hindi 1080p.mkv'});
+    expect(film.title,'Example Film');
+    expect(film.year,'2026');
+    final series=mayaPremiereArtworkQuery({'title':'Example_Show 2x03 WEB-DL.mp4','seriesTitle':''});
+    expect(series.title,'Example Show');
+    expect(mayaPremiereArtworkQuery({'title':'2012','year':'2009'}).title,'2012');
+    expect(mayaPremiereArtworkQuery({'title':'नया.सफर.2026.720p.mkv'}).title,'नया सफर');
+  });
 }

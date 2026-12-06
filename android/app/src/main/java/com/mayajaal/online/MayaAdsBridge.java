@@ -505,7 +505,7 @@ public final class MayaAdsBridge {
         }
         void startBannerFailed(String format) {
             if (disposed || startFinished) return;
-            String reason = format + " request failed";
+            String reason = format + " request failed (no ad returned or network error)";
             // BannerListener failures can be temporary. Keep the view attached for the SDK's retry.
             if (useSdkBannerRetry()) status("Start.io: " + reason + ". Waiting for SDK retry");
             else startFailed(reason);
@@ -565,7 +565,7 @@ public final class MayaAdsBridge {
                     });
                     root.addView(startBanner,new FrameLayout.LayoutParams(dp(320),dp(50),Gravity.CENTER));
                 }
-                ui.postDelayed(()->startFailed("Load timeout"),useSdkBannerRetry()?45000L:12000L);
+                ui.postDelayed(()->startFailed("Load timeout; check Start.io SDK log for delivery reason"),useSdkBannerRetry()?45000L:12000L);
             }catch(RuntimeException | LinkageError ex){startFailed(ex.toString());}
         }
         void stopStart(){

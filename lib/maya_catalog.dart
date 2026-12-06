@@ -1762,7 +1762,7 @@ Map<String,dynamic> _premiereDisplayRow(Map row) {
   final result = Map<String,dynamic>.from(row);
   if (result['category'] != 'video') return result;
   final title = result['title']?.toString() ?? '';
-  if (RegExp(r'\b(?:S\d{1,2}[ ._-]*E\d{1,3}|Season[ ._-]*\d+|Episode[ ._-]*\d+)\b', caseSensitive: false).hasMatch(title)) {
+  if (RegExp(r'\b(?:S\d{1,3}(?:[ ._-]*E\d{1,4})?|\d{1,2}x\d{1,4}|Season[ ._-]*\d+|Episodes?[ ._-]*\d+|Ep[ ._-]*\d+)\b', caseSensitive: false).hasMatch(title)) {
     result['category'] = 'series';
   } else if (mayaPremiereArtworkQuery(result).year.isNotEmpty &&
       RegExp(r'\b(?:1080p|720p|2160p|480p|4k)\b', caseSensitive: false).hasMatch(title) &&
@@ -1775,7 +1775,7 @@ Map<String,dynamic> _premiereDisplayRow(Map row) {
 Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   final query = mayaPremiereArtworkQuery(row);
   final normalized = mayaPremiereArtworkKey(query.title);
-  if (normalized.length < 3 || !const ['movies','series','anime'].contains(row['category'])) return null;
+  if (normalized.length < 3) return null;
   final key = '${row['category']}|$normalized|${query.year}';
   final now = DateTime.now();
   final cached = _premierePosterLookups[key];
@@ -1813,7 +1813,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
   void didUpdateWidget(covariant _MayaOwnerCatalogThumb oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.uid != widget.uid || oldWidget.id != widget.id ||
-        oldWidget.version != widget.version || oldWidget.ownerPreview != widget.ownerPreview ||
+        oldWidget.version != widget.version || oldWidget.ownerPreview != widget.ownerPreview || oldWidget.row['category'] != widget.row['category'] ||
         mayaPremiereArtworkQuery(oldWidget.row) != mayaPremiereArtworkQuery(widget.row)) {
       _image = _fetch();
       _poster = _premiereMatchingPoster(widget.row);

@@ -1085,17 +1085,25 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       });
       return;
     }
+    final kind=update['@type'];
+    if(kind=='updateChatPhoto'||kind=='updateChatTitle'){
+      final field=kind=='updateChatPhoto'?'photo':'title';
+      if(changed is! int || !update.containsKey(field))return;
+      setState((){
+        for(final list in [_chats,_searchResults]){
+          final index=list.indexWhere((chat)=>chat['id']==changed);
+          if(index>=0)list[index]={...list[index],field:update[field]};
+        }
+        if(changed==_chatId){
+          _activeChat={..._activeChat,field:update[field]};
+          if(field=='title')_chatTitle=update[field]?.toString()??_chatTitle;
+        }
+      });
+      return;
+    }
     if (_chatId == null) return;
     if (update['chat_id'] == _chatId) {
       final event = update['@type'];
-      if (event == 'updateChatPhoto' || event == 'updateChatTitle') {
-        final field = event == 'updateChatPhoto' ? 'photo' : 'title';
-        setState(() {
-          _activeChat = {..._activeChat, field: update[field]};
-          if (field == 'title') _chatTitle = update[field]?.toString() ?? _chatTitle;
-        });
-        return;
-      }
       if (event == 'updateMessageInteractionInfo' || event == 'updateMessageEdited') {
         final field = event == 'updateMessageEdited' ? 'edit_date' : 'interaction_info';
         final index = _messages.indexWhere((row) => row['id'] == update['message_id']);
@@ -1105,7 +1113,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }
     if(update['chat_id']==_chatId&&update['@type']=='updateMessageContent'&&update['new_content'] is Map){
       final index=_messages.indexWhere((m)=>m['id']==update['message_id']);
-      if(index>=0)setState(()=>_messages[index]={..._messages[index],'content':update['new_content']});
+      setState(() {
+        if(index>=0)_messages[index]={..._messages[index],'content':update['new_content']};
+        final pending=_pendingPosts[update['message_id']];
+        if(pending!=null)_pendingPosts[update['message_id'] as int]={...pending,'content':update['new_content']};
+      });
       return;
     }
     if(update['chat_id']==_chatId&&update['@type']=='updateDeleteMessages'&&update['is_permanent']==true&&update['message_ids'] is List){
@@ -1322,9 +1334,18 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(switching){
         if(previous!=null){try{await _td.request('closeChat',{'chat_id':previous});}catch(_){}}
         try{await _td.request('openChat',{'chat_id':id});}catch(_){}
-        final actual=chat['type'] is Map?chat:await _td.request('getChat',{'chat_id':id});
+        Map<String,dynamic> actual=chat;
+        try{
+          final fresh=await _td.request('getChat',{'chat_id':id},const Duration(seconds:5));
+          if(fresh['id']==id)actual={...chat,...fresh};
+        }catch(_){}
         if(!_valid||_chatId!=id)return;
-        setState(() => _activeChat = actual);
+        setState(() {
+          _activeChat=actual;
+          _chatTitle=actual['title']?.toString()??_chatTitle;
+          final index=_chats.indexWhere((row)=>row['id']==id);
+          if(index>=0)_chats[index]={..._chats[index],...actual};
+        });
         final type=actual['type'];
         final chatTitle=(actual['title']??'').toString();
         // Do not monetize Telegram chats flagged as restricted or obviously adult.
