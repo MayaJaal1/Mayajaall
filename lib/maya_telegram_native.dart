@@ -2372,16 +2372,19 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         return StreamPreviewScreen.telegram(
           onTelegramShare: share,
           telegramPoster: FutureBuilder<String?>(
-            future: posterFuture,
-            builder: (_, snapshot) {
-              final backup = onlinePoster == null ? fallback : FutureBuilder<String?>(
-                future: onlinePoster,
-                builder: (_, poster) => poster.data == null ? fallback : Image.network(
-                  poster.data!, fit: BoxFit.contain, errorBuilder: (_, __, ___) => fallback),
+            future: onlinePoster,
+            builder: (_, poster) {
+              Widget telegramFallback() => FutureBuilder<String?>(
+                future: posterFuture,
+                builder: (_, snapshot) {
+                  final path = snapshot.data;
+                  return path == null ? fallback : Image.file(File(path), fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => fallback);
+                },
               );
-              final path = snapshot.data;
-              return path == null ? backup : Image.file(File(path), fit: BoxFit.contain,
-                errorBuilder: (_, __, ___) => backup);
+              final url = poster.data;
+              return url == null ? telegramFallback() : Image.network(url,fit:BoxFit.contain,
+                errorBuilder: (_, __, ___) => telegramFallback());
             },
           ),
           localTelegramDetails: _videoSize(typed),

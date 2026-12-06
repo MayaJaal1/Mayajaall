@@ -1463,12 +1463,13 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     int? previousSeason;
     final available = MediaQuery.sizeOf(context).width - 24;
     final width = (available * .36).clamp(108.0, 170.0).toDouble();
-    final height = width * 9 / 16;
+    double heightFor(String? category)=>category=='video'?width*9/16:width*1.5;
+    String? previousCategory;
     void flush() {
       if (cards.isEmpty) return;
       final shelf = List<Widget>.of(cards);
       widgets.add(SizedBox(
-        height: height + MediaQuery.textScalerOf(context).scale(125),
+        height: heightFor(previousCategory) + MediaQuery.textScalerOf(context).scale(125),
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           itemCount: shelf.length,
@@ -1478,10 +1479,10 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       ));
       cards.clear();
     }
-    String? previousCategory;
     final ordered=[for(final kind in const ['movies','series','anime','video']) ..._rows.where((row)=>row['category']==kind)];
     for(final row in ordered){
       final category=row['category'] as String;
+      final height=heightFor(category);
       if(category!=previousCategory){
         flush();previousGroup=null;previousSeason=null;previousCategory=category;
         final label=switch(category){'movies'=>'Movies','series'=>'Web Series','anime'=>'Anime',_=>'Videos'};
@@ -1669,7 +1670,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
         if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
         final data=jsonDecode(response.body);
         if(data is! Map||data['success']!=true||data['items'] is! List||data['ownerPreview']==true)return;
-        rows.addAll((data['items'] as List).whereType<Map>().where((row)=>!_premiereWasDeleted(uid, row['id'])&&row['draft']!=true&&row['playbackAvailable']==true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String)).map((row)=>Map<String,dynamic>.from(row)));
+        rows.addAll((data['items'] as List).whereType<Map>().where((row)=>!_premiereWasDeleted(uid, row['id'])&&row['draft']!=true&&row['playbackAvailable']==true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String)).map(_premiereDisplayRow));
         final next=data['nextPage'];
         page=next is int&&next>current?next:null;
       }
@@ -1757,33 +1758,13 @@ final _mayaPremiereThumbnails = MayaPremiereThumbnailLoader();
 
 final _premierePosterLookups = <String, (DateTime, Future<String?>)>{};
 
-String _premiereArtworkKey(String title) =>
-    title.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), '');
-
-({String title, String year}) _premiereArtworkQuery(Map<String, dynamic> row) {
-  final raw = (row['seriesTitle'] ?? row['title'] ?? '').toString().trim();
-  final technicalSuffix = RegExp(r'(?<![A-Za-z0-9])(?:2160p|1080p|720p|480p|360p|4k|S\d{1,2}[ ._-]*E\d{1,3})(?![A-Za-z0-9])',
-      caseSensitive: false).firstMatch(raw);
-  final titleAndYear = technicalSuffix == null ? raw : raw.substring(0, technicalSuffix.start);
-  final years = RegExp(r'(?<![0-9])((?:19|20)\d{2})(?![0-9])').allMatches(titleAndYear);
-  final release = years.isEmpty ? null : years.last;
-  final releaseYear = row['year']?.toString() ?? '';
-  final hasExplicitYear = RegExp(r'^(?:19|20)\d{2}$').hasMatch(releaseYear);
-  final year = hasExplicitYear ? releaseYear : release?.group(1) ?? '';
-  final hasReleaseSuffix = release != null && (!hasExplicitYear || release.group(1) == releaseYear);
-  final name = (hasReleaseSuffix ? titleAndYear.substring(0, release.start) : titleAndYear)
-      .replaceFirst(RegExp(r'\bS\d{1,2}\s*E\d{1,3}\b.*$', caseSensitive: false), '')
-      .replaceAll(RegExp(r'[._]+'), ' ').replaceFirst(RegExp(r'[(\[ -]+$'), '').trim();
-  return (title: name, year: year);
-}
-
 Map<String,dynamic> _premiereDisplayRow(Map row) {
   final result = Map<String,dynamic>.from(row);
   if (result['category'] != 'video') return result;
   final title = result['title']?.toString() ?? '';
   if (RegExp(r'\b(?:S\d{1,2}[ ._-]*E\d{1,3}|Season[ ._-]*\d+|Episode[ ._-]*\d+)\b', caseSensitive: false).hasMatch(title)) {
     result['category'] = 'series';
-  } else if (_premiereArtworkQuery(result).year.isNotEmpty &&
+  } else if (mayaPremiereArtworkQuery(result).year.isNotEmpty &&
       RegExp(r'\b(?:1080p|720p|2160p|480p|4k)\b', caseSensitive: false).hasMatch(title) &&
       RegExp(r'\b(?:HDTC|HDRip|WEB[ ._-]?(?:DL|Rip)|BluRay|HEVC|x26[45]|HDTS)\b', caseSensitive: false).hasMatch(title)) {
     result['category'] = 'movies';
@@ -1792,37 +1773,29 @@ Map<String,dynamic> _premiereDisplayRow(Map row) {
 }
 
 Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
-  final query = _premiereArtworkQuery(row);
-  final normalized = _premiereArtworkKey(query.title);
-  if (normalized.length < 3 || query.year.isEmpty) return null;
+  final query = mayaPremiereArtworkQuery(row);
+  final normalized = mayaPremiereArtworkKey(query.title);
+  if (normalized.length < 3 || !const ['movies','series','anime'].contains(row['category'])) return null;
   final key = '${row['category']}|$normalized|${query.year}';
   final now = DateTime.now();
   final cached = _premierePosterLookups[key];
   if (cached != null && now.difference(cached.$1) < const Duration(minutes: 20)) return cached.$2;
   if (_premierePosterLookups.length >= 150) _premierePosterLookups.remove(_premierePosterLookups.keys.first);
   final kind = switch (row['category']) {
-    'movies' => MayaCatalogKind.movies, 'series' => MayaCatalogKind.series, _ => MayaCatalogKind.all,
+    'movies' => MayaCatalogKind.movies, 'series' || 'anime' => MayaCatalogKind.series, _ => MayaCatalogKind.all,
   };
   final task = () async {
     try {
       final page = await MayaCatalogRepository.shared.page(query: query.title, kind: kind)
           .timeout(const Duration(seconds: 12));
-      for (final item in page.items) {
-        final poster = Uri.tryParse(item.poster);
-        final title = _premiereArtworkQuery({'title': item.title, 'year': item.year});
-        if (title.year == query.year && _premiereArtworkKey(title.title) == normalized &&
-            poster != null && poster.scheme == 'https' && poster.host.isNotEmpty && poster.userInfo.isEmpty) {
-          if (poster.host == 'image.tmdb.org' &&
-              RegExp(r'^/t/p/(?:w\d+|original)/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp)$').hasMatch(poster.path)) {
-            return poster.replace(path: poster.path.replaceFirst(RegExp(r'/t/p/[^/]+/'), '/t/p/w780/')).toString();
-          }
-          return poster.toString();
-        }
-      }
+      final match=mayaPremierePosterUrl(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
+        .map((item)=> <String,dynamic>{'title':item.title,'year':item.year,'poster':item.poster}),row);
+      if(match!=null)return match;
     } catch (_) {}
     return null;
   }();
   _premierePosterLookups[key] = (now, task);
+  unawaited(task.then((url) { if(url==null && identical(_premierePosterLookups[key]?.$2,task)) _premierePosterLookups.remove(key); }));
   return task;
 }
 
@@ -1840,7 +1813,8 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
   void didUpdateWidget(covariant _MayaOwnerCatalogThumb oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.uid != widget.uid || oldWidget.id != widget.id ||
-        oldWidget.version != widget.version || oldWidget.ownerPreview != widget.ownerPreview) {
+        oldWidget.version != widget.version || oldWidget.ownerPreview != widget.ownerPreview ||
+        mayaPremiereArtworkQuery(oldWidget.row) != mayaPremiereArtworkQuery(widget.row)) {
       _image = _fetch();
       _poster = _premiereMatchingPoster(widget.row);
     }
@@ -1862,26 +1836,21 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
     child: ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: FutureBuilder<String?>(future: _poster, builder: (context, poster) {
-        final thumbnail = FutureBuilder<Uint8List?>(
-        future: _image,
-        builder: (context, snapshot) {
-          if (FirebaseAuth.instance.currentUser?.uid != widget.uid) {
-            return const Center(child: Icon(Icons.movie_outlined));
-          }
-          if(snapshot.connectionState!=ConnectionState.done) {
-            return const Center(child:SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:1.5)));
-          }
+        if(FirebaseAuth.instance.currentUser?.uid != widget.uid) {
+          return const Center(child: Icon(Icons.movie_outlined));
+        }
+        Widget fallback() => FutureBuilder<Uint8List?>(future:_image,builder:(context,snapshot){
+          if(FirebaseAuth.instance.currentUser?.uid != widget.uid)return const SizedBox.shrink();
           final data=snapshot.data;
-          final online = poster.data;
-          final fallback = online == null ? const Center(child: Icon(Icons.movie_outlined)) :
-            Image.network(online, fit: widget.fit,
-              errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.movie_outlined)));
-          if (data == null) return fallback;
+          if(data==null)return const Center(child:Icon(Icons.movie_outlined,color:Colors.white38));
           return Image.memory(data,fit:widget.fit,gaplessPlayback:false,
-            errorBuilder: (_, __, ___) => fallback);
-        },
-        );
-        return thumbnail;
+            errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined,color:Colors.white38)));
+        });
+        final online=poster.data;
+        // Internet artwork wins even when Telegram supplies valid thumbnail bytes.
+        if(online!=null)return Image.network(online,fit:widget.fit,gaplessPlayback:false,
+          errorBuilder:(_,__,___)=>fallback());
+        return fallback();
       }),
     ),
   );
@@ -1926,11 +1895,11 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
       for(final category in const [('movies','Movies'),('series','Web Series'),('anime','Anime'),('video','Videos')])
         if(rows.any((r)=>r['category']==category.$1))...[
           Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(category.$2,style:const TextStyle(color:Colors.white70,fontWeight:FontWeight.w600))),
-          SizedBox(height:145,child:ListView(scrollDirection:Axis.horizontal,children:[
+          SizedBox(height:category.$1=='video'?145:260,child:ListView(scrollDirection:Axis.horizontal,children:[
             for(final row in rows.where((r)=>r['category']==category.$1))
               Padding(padding:const EdgeInsets.only(right:10),child:SizedBox(width:125,child:InkWell(onTap:()=>_mayaOpenVerifiedPremiere(context,row,_uid!),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                 ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(children:[
-                  _MayaOwnerCatalogThumb(uid:_uid!,id:row['id'] as String,row:row,version:row['thumbnailVersion']?.toString()??'0',ownerPreview:false,width:125,height:72,fit:BoxFit.contain),
+                  _MayaOwnerCatalogThumb(uid:_uid!,id:row['id'] as String,row:row,version:row['thumbnailVersion']?.toString()??'0',ownerPreview:false,width:125,height:category.$1=='video'?72:187.5,fit:BoxFit.contain),
                   const Positioned(right:5,bottom:5,child:Icon(Icons.play_circle_fill,color:Colors.white,size:22)),
                 ])),
                 const SizedBox(height:5),

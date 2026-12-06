@@ -97,3 +97,45 @@ class MayaPremiereThumbnailLoader {
     return null;
   }
 }
+
+String mayaPremiereArtworkKey(String title) =>
+    title.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), '');
+
+({String title, String year}) mayaPremiereArtworkQuery(Map<String, dynamic> row) {
+  final series = row['seriesTitle']?.toString().trim() ?? '';
+  final raw = (series.isNotEmpty ? series : (row['title'] ?? '').toString()).trim();
+  final technicalSuffix = RegExp(r'(?<![A-Za-z0-9])(?:2160p|1080p|720p|480p|360p|4k|S\d{1,2}(?:[ ._-]*E\d{1,3})?|Season[ ._-]*\d+|Episode[ ._-]*\d+|WEB[ ._-]?(?:DL|Rip)|BluRay|HDTC|HDTS)(?![A-Za-z0-9])',
+      caseSensitive: false).firstMatch(raw);
+  final titleAndYear = technicalSuffix == null ? raw : raw.substring(0, technicalSuffix.start);
+  final years = RegExp(r'(?<![0-9])((?:19|20)\d{2})(?![0-9])').allMatches(titleAndYear);
+  final release = years.isEmpty ? null : years.last;
+  final releaseYear = row['year']?.toString() ?? '';
+  final hasExplicitYear = RegExp(r'^(?:19|20)\d{2}$').hasMatch(releaseYear);
+  final year = hasExplicitYear ? releaseYear : release?.group(1) ?? '';
+  final hasReleaseSuffix = release != null && (!hasExplicitYear || release.group(1) == releaseYear);
+  final name = (hasReleaseSuffix ? titleAndYear.substring(0, release.start) : titleAndYear)
+      .replaceFirst(RegExp(r'\bS\d{1,2}\s*E\d{1,3}\b.*$', caseSensitive: false), '')
+      .replaceAll(RegExp(r'[._]+'), ' ').replaceFirst(RegExp(r'[(\[ -]+$'), '').trim();
+  return (title: name, year: year);
+}
+
+
+String? mayaPremierePosterUrl(Iterable<Map<String,dynamic>> candidates, Map<String,dynamic> row) {
+  final target=mayaPremiereArtworkQuery(row);
+  final name=mayaPremiereArtworkKey(target.title);
+  if(name.length<3)return null;
+  final matches=<({String year,String url})>[];
+  for(final candidate in candidates){
+    final query=mayaPremiereArtworkQuery(candidate);
+    if(mayaPremiereArtworkKey(query.title)!=name)continue;
+    if(target.year.isNotEmpty&&query.year!=target.year)continue;
+    final uri=Uri.tryParse(candidate['poster']?.toString()??'');
+    if(uri==null||uri.scheme!='https'||uri.host!='image.tmdb.org'||uri.port!=443||
+       uri.userInfo.isNotEmpty||uri.hasQuery||uri.hasFragment||
+       !RegExp(r'^/t/p/(?:w\d+|original)/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp)$').hasMatch(uri.path))continue;
+    matches.add((year:query.year,url:uri.replace(path:uri.path.replaceFirst(RegExp(r'/t/p/[^/]+/'),'/t/p/w780/')).toString()));
+  }
+  // Missing year must not select the wrong remake or a similarly named title.
+  if(target.year.isEmpty&&matches.map((v)=>v.year).toSet().length>1)return null;
+  return matches.isEmpty?null:matches.first.url;
+}

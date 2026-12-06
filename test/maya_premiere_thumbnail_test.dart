@@ -44,4 +44,23 @@ void main(){
     expect(await load('b'),jpeg);expect(calls,2);
     expect(MayaPremiereThumbnailLoader.isImage(Uint8List.fromList([60,104,116,109,108,62])),false);
   });
+
+  test('Premiere matches online artwork by clean title and year',(){
+    final row={'title':'Example-Film.2026.1080p.HDTC.mkv','category':'movies'};
+    final q=mayaPremiereArtworkQuery(row);
+    expect(mayaPremiereArtworkKey(q.title),'examplefilm');
+    expect(q.year,'2026');
+    final candidates=<Map<String,dynamic>>[
+      {'title':'Example Film','year':'2014','poster':'https://image.tmdb.org/t/p/w500/old.jpg'},
+      {'title':'Example Film','year':'2026','poster':'https://image.tmdb.org/t/p/w500/new.jpg'},
+    ];
+    expect(mayaPremierePosterUrl(candidates,row),'https://image.tmdb.org/t/p/w780/new.jpg');
+    expect(mayaPremierePosterUrl(candidates,{'title':'Example Film'}),isNull);
+    expect(mayaPremierePosterUrl([{'title':'Example Film','year':'2026','poster':'https://example.com/wrong.jpg'}],row),isNull);
+  });
+  test('series without a release year can use unique online artwork',(){
+    final row={'title':'Example.Show.S02E04.1080p.mkv','category':'series'};
+    expect(mayaPremiereArtworkKey(mayaPremiereArtworkQuery(row).title),'exampleshow');
+    expect(mayaPremierePosterUrl([{'title':'Example Show','year':'2022','poster':'https://image.tmdb.org/t/p/w342/show.jpg'}],row),'https://image.tmdb.org/t/p/w780/show.jpg');
+  });
 }
