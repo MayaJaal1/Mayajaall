@@ -4162,7 +4162,7 @@ class _ProfessionalLoaderState extends State<ProfessionalLoader>
                               ),
                               child: ClipOval(
                                 child: Image.asset(
-                                  'assets/icon/logo.png',
+                                  'assets/icon/mayajaal-brand.webp',
                                   fit: BoxFit.cover,
                                   errorBuilder:
                                       (c, e, s) => const Icon(
@@ -4276,7 +4276,7 @@ class _SplashScreenState extends State<SplashScreen>
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(22),
                             child: Image.asset(
-                              'assets/icon/logo.png',
+                              'assets/icon/mayajaal-brand.webp',
                               fit: BoxFit.cover,
                               errorBuilder:
                                   (c, e, s) => Container(

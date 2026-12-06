@@ -36,7 +36,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   build:
-    if: github.event_name != 'push' || vars.MAYA_OTA_ACTIVE != 'true'
+    if: github.event_name != 'push' || vars.MAYA_OTA_ACTIVE != 'true' || contains(github.event.head_commit.message, '[native-branding]')
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository
