@@ -36,10 +36,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   build:
-    if: github.event_name != 'push' || vars.MAYA_OTA_ACTIVE != 'true' || contains(github.event.head_commit.message, '[native-branding]') || contains(github.event.head_commit.message, '[ota-validation]')
+    if: github.event_name != 'push' || vars.MAYA_OTA_ACTIVE != 'true' || contains(github.event.head_commit.message, '[native-branding]') || contains(github.event.head_commit.message, '[ota-validation]') || contains(github.event.head_commit.message, '[ota-device-test-1092]')
     runs-on: ubuntu-latest
     env:
-      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (contains(github.event.head_commit.message, '[ota-validation]') && 'shorebird_release') || 'apk' }}
+      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && 'shorebird_patch') || (contains(github.event.head_commit.message, '[ota-validation]') && 'shorebird_release') || 'apk' }}
+      MAYA_PATCH_RELEASE: ${{ inputs.patch_release || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && '1.8.2+1092') || '' }}
+      MAYA_PATCH_TRACK: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[ota-device-test-1092]')) && 'stable' || 'staging' }}
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
@@ -153,7 +155,7 @@ jobs:
         APP_ID: ${{ vars.MAYA_SHOREBIRD_APP_ID || '20d1d3d9-456d-466e-8d1b-a5cab19f33ef' }}
         SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         MODE: ${{ env.MAYA_UPDATE_MODE }}
-        PATCH_RELEASE: ${{ inputs.patch_release }}
+        PATCH_RELEASE: ${{ env.MAYA_PATCH_RELEASE }}
         EQUIVALENT_PATCH: ${{ inputs.website_equivalent_patch }}
       run: |
         set -euo pipefail
@@ -650,7 +652,7 @@ jobs:
     - name: Build release APK
       env:
         UPDATE_MODE: ${{ env.MAYA_UPDATE_MODE }}
-        PATCH_RELEASE: ${{ inputs.patch_release }}
+        PATCH_RELEASE: ${{ env.MAYA_PATCH_RELEASE }}
         SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         MAYAJAAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         MAYAJAAL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -683,16 +685,20 @@ jobs:
         done
         if [[ "$UPDATE_MODE" == shorebird_patch ]]; then
           # The release's exact build flags are reproduced; never allow native/asset differences.
-          shorebird patch android --release-version="$PATCH_RELEASE" --track=staging -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
+          if [[ "$MAYA_PATCH_TRACK" == stable && "$PATCH_RELEASE" != 1.8.2+1092 ]]; then
+            echo "::error::Device test is restricted to the unpublished OTA base 1092"; exit 1
+          fi
+          shorebird patch android --release-version="$PATCH_RELEASE" --track="$MAYA_PATCH_TRACK" -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
         elif [[ "$UPDATE_MODE" == shorebird_release ]]; then
           shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER" -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
         else
           flutter build apk "${args[@]}"
         fi
       shell: bash
-    - name: Mark staging patch built
+    - name: Record patch track and target
       if: env.MAYA_UPDATE_MODE == 'shorebird_patch'
-      run: echo "Staging patch built; promote only after device verification." >> "$GITHUB_STEP_SUMMARY"
+      run: |
+        echo "Patch uploaded: $MAYA_PATCH_RELEASE ($MAYA_PATCH_TRACK). Physical device verification remains required." >> "$GITHUB_STEP_SUMMARY"
     - name: Verify and stage APK
       if: env.MAYA_UPDATE_MODE != 'shorebird_patch'
       shell: bash

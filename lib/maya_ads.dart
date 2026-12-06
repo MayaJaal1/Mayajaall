@@ -359,7 +359,7 @@ class _AdsSettingsState extends State<_AdsSettings> {
         final outcome = await MayaAds.checkStartDelivery();
         if (mounted) setState(() { busy = false; message = outcome; });
       }, child: const Text('Check real Start.io delivery')),
-      const Text('Checks an interstitial request without displaying an ad. Banner inventory can differ.', style: TextStyle(color: Colors.white54, fontSize: 12)),
+      const Text('Checks live interstitial delivery without showing an ad. Banner availability can differ. Smart OTA test 1.', style: TextStyle(color: Colors.white54, fontSize: 12)),
       const SizedBox(height: 20),
       const Text('Playback ad diagnostics (local)', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
       ValueListenableBuilder<List<String>>(
