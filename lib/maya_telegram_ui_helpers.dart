@@ -98,6 +98,24 @@ class MayaTelegramUi{
     final result=clean.startsWith('+')?clean:dial+clean;
     return RegExp(r'^\+[1-9]\d{6,14}$').hasMatch(result)?result:null;
   }
+  static Map<String, dynamic>? registrationFields(String first, String last) {
+    final name = first.trim(), surname = last.trim();
+    if (name.isEmpty || name.runes.length > 64 || surname.runes.length > 64) return null;
+    return {'first_name': name, 'last_name': surname, 'disable_notification': true};
+  }
+  static String? registrationError(String message) {
+    final value = message.toUpperCase();
+    if (value.contains('PHONE_NUMBER_APP_SIGNUP_FORBIDDEN')) {
+      return 'Telegram does not allow new account creation through this app for this number. Use an official Telegram app to register, then sign in here.';
+    }
+    if (value.contains('SMS_CODE_CREATE_FAILED') || value.contains('SEND_CODE_UNAVAILABLE')) {
+      return 'Telegram could not send a verification code. Try again later or use an official Telegram app.';
+    }
+    if (value.contains('PHONE_CODE_INVALID')) return 'The verification code is incorrect.';
+    if (value.contains('PHONE_CODE_EXPIRED')) return 'The verification code has expired. Request a fresh code.';
+    if (value.contains('FLOOD_WAIT') || value.contains('PHONE_NUMBER_FLOOD')) return 'Too many attempts. Please try again later.';
+    return null;
+  }
   static String otpHint(Map state){
     if(state['@type']=='authorizationStateWaitEmailCode'){
       final info=state['code_info'];

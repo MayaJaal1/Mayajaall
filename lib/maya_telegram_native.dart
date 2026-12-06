@@ -126,6 +126,11 @@ class _TdSession {
       final result = await pending.future.timeout(timeout);
       if (result['@type'] == 'error') {
         final code=result['code'];
+        final message = result['message']?.toString() ?? '';
+        if (type == 'setAuthenticationPhoneNumber' || type == 'checkAuthenticationCode' || type == 'registerUser') {
+          final guidance = MayaTelegramUi.registrationError(message);
+          if (guidance != null) throw StateError(guidance);
+        }
         throw StateError(code is int ? 'Telegram request failed (code $code)' : 'Telegram request failed');
       }
       return result;
@@ -712,7 +717,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         _lastName.clear();
         if (_valid) setState(() {
           _acceptedTelegramTerms = false;
-          _status = 'Finish setting up your Telegram account.';
+          _status = '';
         });
       }else if(state=='authorizationStateReady'){
         if(_browse) { await _loadChats(); } else {
@@ -922,7 +927,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _submit() async {
     if(!_valid||_busy)return;
     final value=_input.text.trim();
-    if(value.isEmpty)return;
+    if(value.isEmpty){setState(()=>_status=_state=='authorizationStateWaitRegistration'?'Enter your first name.':'Complete the required field to continue.');return;}
     final String type;
     final Map<String,dynamic> fields;
     switch(_state){
@@ -932,8 +937,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         type='setAuthenticationPhoneNumber'; fields={'phone_number':number,'settings':null};break;
       case 'authorizationStateWaitRegistration':
         if (!_acceptedTelegramTerms) return;
+        final profile = MayaTelegramUi.registrationFields(value, _lastName.text);
+        if (profile == null) { setState(() => _status = 'Enter a valid first and last name (up to 64 characters each).'); return; }
         type = 'registerUser';
-        fields = {'first_name': value, 'last_name': _lastName.text.trim(), 'disable_notification': false};
+        fields = profile;
         break;
       case 'authorizationStateWaitCode':
         type='checkAuthenticationCode'; fields={'code':value};break;
@@ -2432,9 +2439,19 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           Container(width:88,height:88,padding:const EdgeInsets.all(5),decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(24),border:Border.all(color:AppThemes.kGreen.withValues(alpha:.55))),child:ClipRRect(borderRadius:BorderRadius.circular(19),child:Image.asset('assets/icon/logo.png',fit:BoxFit.cover))),
           const SizedBox(height:20),const Text.rich(TextSpan(children:[TextSpan(text:'Maya',style:TextStyle(color:Colors.white)),TextSpan(text:'Gram',style:TextStyle(color:AppThemes.kGreen))]),style:TextStyle(fontFamily:'Roboto',fontSize:32,fontWeight:FontWeight.w800,letterSpacing:-1.2)),
           const SizedBox(height: 8),
-          Text(_opening ? 'Preparing your video' : _state == 'authorizationStateReady' ? 'Account connected' : registration ? 'Create your account' : phone ? 'Welcome to MayaGram' : password ? 'Two-step verification' : email ? 'Verify your email' : input ? 'Enter verification code' : 'Connect your account',
+          Text(_opening ? 'Preparing your video' : _state == 'authorizationStateReady' ? 'Account connected' : registration ? 'Create your MayaGram account' : phone ? 'Welcome to MayaGram' : password ? 'Two-step verification' : email ? 'Verify your email' : input ? 'Enter verification code' : 'Connect your account',
             textAlign: TextAlign.center, style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700, color: Colors.white, letterSpacing: -.3)),
-          if (phone) const Padding(padding: EdgeInsets.only(top: 10), child: Text('Sign in with your Telegram account to access your chats, channels and groups.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5))),
+          if (phone) const Padding(padding: EdgeInsets.only(top: 10), child: Text('Sign in or create a new account with your mobile number. Your account is powered by Telegram.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5))),
+          if (registration) ...[
+            const SizedBox(height: 10),
+            const Text('Your number has been verified. Add your name to create a new Telegram account right here in MayaGram.', textAlign: TextAlign.center, style: TextStyle(fontSize: 14, height: 1.5, color: Colors.white70)),
+            const SizedBox(height: 14),
+            const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(Icons.check_circle_outline_rounded, size: 18, color: AppThemes.kGreen),
+              SizedBox(width: 6),
+              Text('Phone verified', style: TextStyle(color: AppThemes.kGreen, fontSize: 13, fontWeight: FontWeight.w600)),
+            ]),
+          ],
           if (_status.isNotEmpty && !(phone && _status == 'Sign in directly to Telegram on this device.'))
             Padding(padding: const EdgeInsets.only(top: 12), child: Text(_status, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70, height: 1.4))),
           if(!_ownsSession&&!_waitingSession&&!_opening) TextButton(onPressed:()=>unawaited(_start()),child:const Text('Retry connection')),
@@ -2454,6 +2471,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
              TextField(controller:_input,obscureText:password,
               maxLength: registration ? 64 : null,
               autocorrect:false,enableSuggestions:false,autofillHints:phone?const [AutofillHints.telephoneNumber]:_state=='authorizationStateWaitCode'?const [AutofillHints.oneTimeCode]:null,
+              textCapitalization: registration ? TextCapitalization.words : TextCapitalization.none,
               keyboardType:phone?TextInputType.phone:email?TextInputType.emailAddress:registration?TextInputType.name:password?TextInputType.text:TextInputType.number,
               decoration:InputDecoration(prefixText:phone?_country.dial+' ':null,labelText:phone?'Mobile number':password?'Telegram two-step password':email?'Telegram email address':registration?'First name':'Telegram verification code')),
             if (phone) TextButton.icon(
@@ -2463,7 +2481,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             ),
             if (registration) ...[
               const SizedBox(height: 12),
-              TextField(controller: _lastName, keyboardType: TextInputType.name,
+              TextField(controller: _lastName, keyboardType: TextInputType.name, textCapitalization: TextCapitalization.words,
                 maxLength: 64, decoration: const InputDecoration(labelText: 'Last name (optional)')),
               if (termsText is Map && termsText['text'] is String)
                 SizedBox(height: 140, child: Scrollbar(child: SingleChildScrollView(
@@ -2485,6 +2503,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               child: Text(_busy ? 'Connecting…' : phone ? 'Continue' :
                 registration ? 'Create account' : 'Verify and continue'),
             )),
+            if (phone) const Padding(padding: EdgeInsets.only(top: 12), child: Text('New here? Use the same Continue button. If your number is not registered, account setup will open after verification.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
             if(_state=='authorizationStateWaitCode'||_state=='authorizationStateWaitEmailCode')Padding(padding:const EdgeInsets.only(top:12),child:Text(_td.deliveryHint.isEmpty?'Check the delivery method shown by Telegram, then enter the code here.':_td.deliveryHint,textAlign:TextAlign.center)),
           ],
           const SizedBox(height:12),

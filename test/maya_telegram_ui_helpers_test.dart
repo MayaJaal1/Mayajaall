@@ -90,4 +90,14 @@ void main(){
     expect(MayaTelegramUi.communityBannerIndex(10),isTrue);
     expect(MayaTelegramUi.communityBannerIndex(-1),isFalse);
   });
+  test('new account registration validates names and does not send contact notifications', () {
+    expect(MayaTelegramUi.registrationFields(' Ajay ', ' '), {
+      'first_name': 'Ajay', 'last_name': '', 'disable_notification': true,
+    });
+    expect(MayaTelegramUi.registrationFields(' ', 'Name'), isNull);
+    expect(MayaTelegramUi.registrationFields(List.filled(65, 'a').join(), ''), isNull);
+    expect(MayaTelegramUi.registrationError('PHONE_NUMBER_APP_SIGNUP_FORBIDDEN'), contains('official Telegram app'));
+    expect(MayaTelegramUi.registrationError('PHONE_CODE_INVALID'), contains('incorrect'));
+    expect(MayaTelegramUi.registrationError('UNKNOWN'), isNull);
+  });
 }
