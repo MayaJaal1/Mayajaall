@@ -25,6 +25,34 @@ void main() {
     expect(clock.remaining, 10);
   });
 
+  test('reward time follows foreground video advancement and real playback speed', () {
+    final clock = MayaRewardWatchClock();
+    void sample(int elapsed, int position, {bool active = true, double speed = 1}) =>
+      clock.sample(elapsed * 1000, position * 1000, active: active, speed: speed);
+
+    for (var t = 0; t <= 4; t++) { sample(t, t); }
+    expect(clock.seconds, 4);
+    sample(5, 4);
+    sample(6, 5, active: false);
+    sample(7, 40);
+    sample(8, 80);
+    expect(clock.seconds, 4);
+    sample(9, 82, speed: 2);
+    sample(10, 84, speed: 2);
+    expect(clock.seconds, 6);
+    clock.interrupt();
+    sample(11, 5);
+    sample(12, 6);
+    sample(20, 14);
+    expect(clock.seconds, 7);
+    sample(21, 15);
+    sample(22, 16);
+    sample(23, 17);
+    expect(clock.seconds, 10);
+    clock.reset();
+    expect(clock.seconds, 0);
+  });
+
   test('native handoff keeps only safe request headers and does not export credentials', () {
     final media = MayaCinemaMedia.fromEvent(event())!;
     expect(media.url.path, '/master.m3u8');

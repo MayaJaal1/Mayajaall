@@ -16,6 +16,40 @@ class MayaPreviewClock {
   }
 }
 
+class MayaRewardWatchClock {
+  int? _lastTickMs, _lastPositionMs;
+  int _playedMs = 0;
+
+  int get seconds => _playedMs ~/ 1000;
+
+  void interrupt() {
+    _lastTickMs = null;
+    _lastPositionMs = null;
+  }
+
+  void reset() {
+    interrupt();
+    _playedMs = 0;
+  }
+
+  void sample(int tickMs, int positionMs, {required bool active, required double speed}) {
+    if (!active || !speed.isFinite || speed <= 0) {
+      interrupt();
+      return;
+    }
+    final lastTick = _lastTickMs, lastPosition = _lastPositionMs;
+    _lastTickMs = tickMs;
+    _lastPositionMs = positionMs;
+    if (lastTick == null || lastPosition == null) return;
+    final elapsed = tickMs - lastTick;
+    final advance = positionMs - lastPosition;
+    if (elapsed <= 0 || elapsed > 2000 || advance <= 0) return;
+    final played = (advance / speed).round();
+    if (played > elapsed + 350) return;
+    _playedMs += played.clamp(0, elapsed).toInt();
+  }
+}
+
 class MayaCinemaMedia {
   final Uri url;
   final Map<String, String> headers;

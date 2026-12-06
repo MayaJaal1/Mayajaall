@@ -7937,7 +7937,12 @@ class StreamPreviewScreen extends StatefulWidget {
 
 class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver, MayaResumeRoute<StreamPreviewScreen> {
-  @override Map<String,dynamic> get resumePlace=>widget.localTelegramPlayer!=null?{'type':'tab','tab':mayaResumeObserver.tab}:{'type':'preview','source':widget.targetUrl,'title':_videoTitle,'poster':_thumbnailUrl,'audio':widget.preferredAudio,'tab':mayaResumeObserver.tab};
+  @override
+  Map<String,dynamic> get resumePlace => widget.localTelegramPlayer != null
+    ? {'type':'tab','tab':mayaResumeObserver.tab}
+    : {'type':'preview','source':widget.targetUrl,'title':_videoTitle,
+       'poster':_thumbnailUrl,'audio':widget.preferredAudio,'tab':mayaResumeObserver.tab,
+       if (widget.catalogReferral != null) 'catalogReferral': widget.catalogReferral};
   String _streamUrl = '';
   String _videoTitle = 'MayaJaal Video';
   String _uploaderName = '@mayajaal';
@@ -12722,7 +12727,13 @@ class NativeVideoPlayerScreen extends StatefulWidget {
 
 class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen>, MayaResumeRoute<NativeVideoPlayerScreen> {
-  @override Map<String,dynamic> get resumePlace=>widget.privateTelegram?{'type':'tab','tab':mayaResumeObserver.tab}:{'type':'player','source':widget.sourcePageUrl,'title':widget.title,'poster':widget.thumbnailUrl,'uploader':widget.uploader,'videoId':widget.videoId,'audio':_chosenAudio??widget.preferredAudio,'tab':mayaResumeObserver.tab};
+  @override
+  Map<String,dynamic> get resumePlace => widget.privateTelegram
+    ? {'type':'tab','tab':mayaResumeObserver.tab}
+    : {'type':'player','source':widget.sourcePageUrl,'title':widget.title,
+       'poster':widget.thumbnailUrl,'uploader':widget.uploader,'videoId':widget.videoId,
+       'audio':_chosenAudio??widget.preferredAudio,'tab':mayaResumeObserver.tab,
+       if (widget.catalogReferral != null) 'catalogReferral': widget.catalogReferral};
   BetterPlayerController? _betterPlayerController;
   VideoPlayerController? _directPlayer;
   int _playbackAttempt = 0;
@@ -12987,6 +12998,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   DateTime _nextViewReport = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _watchTimer;
   int _watchedSeconds = 0;
+  final _catalogWatchClock = MayaRewardWatchClock();
+  int _pendingSeeks = 0;
 
   List<Map<String, dynamic>> _relatedVideos = [];
   bool _relatedLoading = true;
@@ -13233,6 +13246,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _catalogWatchClock.interrupt();
     if (_pipRequested) {
       if (state == AppLifecycleState.resumed) unawaited(_resumeFromPip());
       return;
@@ -13395,6 +13409,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   String? _catalogWatchSession;
   String? _catalogWatchUid;
 
+  bool get _canMeasureCatalogWatch => _isInitialized && _playing && !_hasError &&
+    _pendingSeeks == 0 && !_pipRequested && !_adBreakRunning && !_resumeAdBusy &&
+    _resumeAdPosition == null && !_downloadOpening &&
+    !(_directPlayer?.value.isBuffering ??
+      _betterPlayerController?.videoPlayerController?.value.isBuffering ?? true) &&
+    WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+    ModalRoute.of(context)?.isCurrent == true;
+
   Future<void> _reportCatalogWatch(String referral) async {
     _viewReportInFlight = true;
     _viewReportAttempts++;
@@ -13402,24 +13424,24 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     try {
       final user = FirebaseAuth.instance.currentUser;
       if (user == null || (_catalogWatchUid != null && user.uid != _catalogWatchUid)) return;
-      final token = await user.getIdToken();
-      if (token == null || !mounted) return;
       final session = _catalogWatchSession;
       final device = await DeviceIdHelper.get();
-      final response = await http.post(
-        Uri.parse('$kBackendBaseUrl/api/catalog-share/$referral/watch'),
+      if (!mounted) return;
+      final endpoint = Uri.parse('$kBackendBaseUrl/api/catalog-share/$referral/watch');
+      final body = jsonEncode({
+        'action': session == null ? 'start' : 'complete',
+        'deviceId': device,
+        if (session != null) 'session': session,
+        if (session != null) 'playedSeconds': _catalogWatchClock.seconds,
+      });
+      final response = await _mayaCatalogRequest(user, (token) => http.post(endpoint,
         headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'action': session == null ? 'start' : 'complete',
-          'deviceId': device,
-          if (session != null) 'session': session,
-          if (session != null) 'playedSeconds': _watchedSeconds,
-        }),
-      ).timeout(const Duration(seconds: 20));
+        body: body,
+      ).timeout(const Duration(seconds: 20)));
       if (!mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
       if (response.statusCode == 403 && session != null) {
         _catalogWatchSession = null;
-        _watchedSeconds = 0;
+        _catalogWatchClock.reset();
         return;
       }
       if (response.statusCode != 200) return;
@@ -13430,7 +13452,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       } else if (session == null && data['session'] is String) {
         _catalogWatchUid = user.uid;
         _catalogWatchSession = data['session'] as String;
-        _watchedSeconds = 0;
+        _catalogWatchClock.reset();
+        _catalogWatchClock.sample(_adClock.elapsedMilliseconds, _position.inMilliseconds,
+          active: _canMeasureCatalogWatch, speed: _playbackSpeed);
         _viewReportAttempts = 0;
         _nextViewReport = DateTime.now();
       }
@@ -13447,18 +13471,21 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _watchTimer?.cancel();
     _watchTimer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted || (referral == null && (_social || _channelVideo || _cinema))) return;
-      final playing = _directPlayer?.value.isPlaying ??
-          _betterPlayerController?.isPlaying() ?? false;
-      if (!playing) return;
       if (referral != null) {
-        if (_catalogWatchSession != null && _watchedSeconds < 10) _watchedSeconds++;
-        if (!_viewReported && !_viewReportInFlight && _viewReportAttempts < 4 &&
+        if (_viewReported) return;
+        final active = _canMeasureCatalogWatch;
+        if (_catalogWatchSession != null) {
+          _catalogWatchClock.sample(_adClock.elapsedMilliseconds, _position.inMilliseconds,
+            active: active, speed: _playbackSpeed);
+        }
+        if (active && !_viewReportInFlight && _viewReportAttempts < 4 &&
             !DateTime.now().isBefore(_nextViewReport) &&
-            (_catalogWatchSession == null || _watchedSeconds >= 10)) {
+            (_catalogWatchSession == null || _catalogWatchClock.seconds >= 10)) {
           unawaited(_reportCatalogWatch(referral));
         }
         return;
       }
+      if (!_playing) return;
       if (_watchedSeconds < 10) _watchedSeconds++;
       if (_watchedSeconds >= 10 && !_viewReported &&
           !_viewReportInFlight && _viewReportAttempts < 4 &&
@@ -13796,6 +13823,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     Duration startPosition = Duration.zero,
     bool playWhenReady = true,
   }) async {
+    _catalogWatchClock.interrupt();
     _pendingStartPosition = startPosition;
     _pendingPlay = playWhenReady;
     unawaited(_mayaKeepAwake(false));
@@ -14496,16 +14524,24 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _resumeAdPosition = null;
     _resumeAdAttempt = null;
     _lastAdPosition = null;
+    _catalogWatchClock.interrupt();
     final end = _duration;
     final target =
         position < Duration.zero
             ? Duration.zero
             : (end > Duration.zero && position > end ? end : position);
-    await _directPlayer?.seekTo(target);
-    await _betterPlayerController?.seekTo(target);
+    _pendingSeeks++;
+    try {
+      await _directPlayer?.seekTo(target);
+      await _betterPlayerController?.seekTo(target);
+    } finally {
+      _pendingSeeks--;
+      _catalogWatchClock.interrupt();
+    }
   }
 
   void _setSpeed(double speed) {
+    _catalogWatchClock.interrupt();
     _directPlayer?.setPlaybackSpeed(speed);
     _betterPlayerController?.setSpeed(speed);
   }
