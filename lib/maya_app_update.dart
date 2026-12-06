@@ -81,12 +81,10 @@ class MayaAppUpdate {
       if (_loadRelease == null) {
         final installed = await _channel.invokeMethod<int>('installedBuild');
         if (_disposed || !context.mounted) return;
-        // Prefer a small patch to a fresh-download APK containing the same fix.
-        // A new native/major release without an explicit equivalence still wins.
-        if (release == null || (release.equivalentBuild == installed && release.equivalentPatch != null)) {
-          final handled = await _checkSmartPatch(context, equivalentPatch: release?.equivalentPatch);
-          if (handled || release == null || _disposed || !context.mounted) return;
-        }
+        // Always check for a compatible stable OTA patch before offering an APK.
+        final equivalent = release?.equivalentBuild == installed ? release?.equivalentPatch : null;
+        final handled = await _checkSmartPatch(context, equivalentPatch: equivalent);
+        if (handled || release == null || _disposed || !context.mounted) return;
       }
       if (release == null || _disposed || !context.mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
