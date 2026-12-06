@@ -998,12 +998,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if (!_valid || chat == null || _browseBusy) return;
     if (_resumedHistory) {
       setState(() {
-        _messages = _pendingPosts.values.toList();
+        _messages = _pendingPosts.values.toList()..sort((a,b)=>(b['id'] as int).compareTo(a['id'] as int));
+        _olderCursor = null;
+        _hasOlderMessages = false;
         _pendingPosts.clear();
         _resumedHistory = false;
         _unreadOnResume = 0;
       });
-      await _loadMessages({'id': chat, 'title': _chatTitle});
+      if (_chatScroll.hasClients) _chatScroll.jumpTo(0);
+      await _loadMessages(_activeChat, latest: true);
     } else if (_pendingPosts.isNotEmpty) {
       setState(() {
         final ids = _pendingPosts.keys.toSet();
@@ -1240,7 +1243,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       selectedIds: rows.map((row) => row['id'] as int).toList());
   }
 
-  Future<void> _loadMessages(Map<String,dynamic> chat, {bool older=false}) async {
+  Future<void> _loadMessages(Map<String,dynamic> chat, {bool older=false, bool latest=false}) async {
     if(!_valid||_browseBusy||_sending||chat['id'] is! int)return;
     final id=chat['id'] as int,previous=_chatId;
     final switching=previous!=id;
@@ -1257,7 +1260,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(older&&(_chatId!=id||!_hasOlderMessages))return;
     final cursor=older?(_olderCursor ?? (_messages.isEmpty ? 0 : _messages.last['id'])):0;
     if(cursor is! int)return;
-    final keepReading = !switching && !older &&
+    final keepReading = !switching && !older && !latest &&
         (_resumedHistory || (_chatScroll.hasClients && _chatScroll.offset > 24));
     widget.onChatVisibilityChanged?.call(true);
     setState((){_browseBusy=true;_loadingOlder=older;_chatId=id;_chatTitle=chat['title']?.toString()??'Chat';
@@ -1348,7 +1351,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           if (keepReading && newest is int && messageId > newest && !byId.containsKey(messageId)) {
             _pendingPosts.putIfAbsent(messageId, () => item);
           } else {
-            byId.putIfAbsent(messageId, () => item);
+            byId[messageId] = item;
           }
         }
         _messages = byId.values.toList()..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
@@ -1714,6 +1717,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           if(index>=0)setState(()=>_messages[index]=fresh);
         }
       }catch(_){}
+      if (_valid && _chatId == chat && text.isEmpty) {
+        final current = _messages.where((row)=>row['id']==id).firstOrNull;
+        if (current != null && (jsonEncode(current['content']) != initialContent || jsonEncode(current['reply_markup']) != initialMarkup)) {
+          _communityNotice('Bot message updated.');
+        }
+      }
     } catch (_) {
       if (!_valid || _chatId != chat) return;
       if (bot != null && newestBefore is int && _messages.any((post) {
@@ -1743,8 +1752,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       for(final row in rows)Padding(padding:const EdgeInsets.only(bottom:4),child:Row(children:[
         for(final button in row)Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:2),
           child:_MayaBotAction(
-            onPressed:button['supported']==true?()=>unawaited(_botButton(message,button)):null,
-            label:button['text']?.toString()??'Bot action'))),
+            onPressed:button['supported']==true&&!_callbackBusy.contains("${message['chat_id']}/${message['id']}/${button['type'] is Map ? button['type']['data'] : ''}")?()=>unawaited(_botButton(message,button)):null,
+            label:_callbackBusy.contains("${message['chat_id']}/${message['id']}/${button['type'] is Map ? button['type']['data'] : ''}")?'Working…':button['text']?.toString()??'Bot action'))),
       ])),
     ]));
   }
@@ -2183,7 +2192,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                 ])))));
         final messageId = message['id'] as int;
         return Column(key: _postKeys.putIfAbsent(messageId, GlobalKey.new),mainAxisSize:MainAxisSize.min,children:[post,
-          if(_communityAds&&index%5==4&&message['can_be_saved']==true) MayaAdSlot(key:ValueKey('telegram_feed_'+message['id'].toString()),placement:'Telegram community feed'),
+          if(_communityAds&&_selectedPosts.isEmpty&&_editingPost==null&&MayaTelegramUi.communityBannerIndex(index)&&message['can_be_saved']==true) MayaAdSlot(key:ValueKey('telegram_feed_'+message['id'].toString()),placement:'Telegram community feed'),
         ]);
       }))),
       ])),
@@ -2267,8 +2276,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       _videoTitle=filename.isNotEmpty?filename:caption.isNotEmpty?caption:widget.title;
       final duration = media['duration'];
       final seconds = duration is int && duration > 0 ? duration : 0;
-      // Use the same preview flow for authorized Telegram and Premiere videos.
-      const direct = false;
+      // Keep direct playback for short chat clips; longer clips share the Premiere preview.
+      final direct = _browse && !widget.videosOnly && seconds > 0 && seconds < 60;
       final image = direct ? null : _messageImage(typed);
       final posterFuture = image == null ? Future<String?>.value(null) : _cachedImage(image);
       final onlinePoster = direct ? null : widget.premierePoster?.call();

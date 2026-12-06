@@ -25,6 +25,9 @@ class MayaTelegramCountry {
   }
 }
 class MayaTelegramUi{
+  /// Include a banner in short eligible community feeds as well as longer feeds.
+  static bool communityBannerIndex(int index) => index >= 0 && index % 5 == 0;
+
   static Map<String,dynamic> attachmentContent(String mode,Map<String,dynamic> file,Map<String,dynamic> caption,{String? cover}) {
     if(!const {'photo','video','document'}.contains(mode))throw ArgumentError.value(mode);
     return {'@type':mode=='photo'?'inputMessagePhoto':mode=='video'?'inputMessageVideo':'inputMessageDocument',

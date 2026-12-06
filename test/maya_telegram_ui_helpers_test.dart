@@ -83,4 +83,11 @@ void main(){
       if(mode=='document')expect(result['disable_content_type_detection'],true);
     }
   });
+  test('community banner placement works with a one-post feed and repeats at five-post intervals', () {
+    expect(MayaTelegramUi.communityBannerIndex(0),isTrue);
+    expect(MayaTelegramUi.communityBannerIndex(1),isFalse);
+    expect(MayaTelegramUi.communityBannerIndex(5),isTrue);
+    expect(MayaTelegramUi.communityBannerIndex(10),isTrue);
+    expect(MayaTelegramUi.communityBannerIndex(-1),isFalse);
+  });
 }
