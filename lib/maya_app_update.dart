@@ -47,34 +47,22 @@ class MayaUpdateRelease {
 }
 
 class MayaAppUpdate {
+  MayaAppUpdate({Future<MayaUpdateRelease?> Function()? loadRelease,
+      Duration checkDelay = const Duration(seconds: 2)})
+      : _loadRelease = loadRelease, _checkDelay = checkDelay;
+
+  final Future<MayaUpdateRelease?> Function()? _loadRelease;
+  final Duration _checkDelay;
   bool _checking = false, _disposed = false;
   void dispose() => _disposed = true;
 
   Future<void> check(GlobalKey<NavigatorState> navigator) async {
-    if (!Platform.isAndroid || _disposed || _checking) return;
+    if ((_loadRelease == null && !Platform.isAndroid) || _disposed || _checking) return;
     _checking = true;
     try {
-      await Future<void>.delayed(const Duration(seconds: 2));
+      await Future<void>.delayed(_checkDelay);
       if (_disposed || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      final build = await _channel.invokeMethod<int>('installedBuild');
-      if (build == null) return;
-      final cache = Directory('${(await getTemporaryDirectory()).path}/maya_updates');
-      if (await cache.exists()) {
-        await for (final file in cache.list()) {
-          final m = RegExp(r'^maya-(\d+)\.apk(?:\.part)?$').firstMatch(file.uri.pathSegments.last);
-          if (file is File && m != null && int.parse(m[1]!) <= build) {
-            try { await file.delete(); } catch (_) {}
-          }
-        }
-      }
-      final response = await http.get(Uri.parse(_releaseApi), headers: {
-        'Accept': 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      }).timeout(const Duration(seconds: 12));
-      if (response.statusCode != 200) return;
-      final json = jsonDecode(response.body);
-      if (json is! Map<String, dynamic>) return;
-      final release = MayaUpdateRelease.parse(json, build);
+      final release = await (_loadRelease?.call() ?? _fetchRelease());
       final context = navigator.currentState?.overlay?.context;
       if (release == null || _disposed || context == null || !context.mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
@@ -89,6 +77,28 @@ class MayaAppUpdate {
     } finally {
       _checking = false;
     }
+  }
+
+  Future<MayaUpdateRelease?> _fetchRelease() async {
+      final build = await _channel.invokeMethod<int>('installedBuild');
+      if (build == null) return null;
+      final cache = Directory('${(await getTemporaryDirectory()).path}/maya_updates');
+      if (await cache.exists()) {
+        await for (final file in cache.list()) {
+          final m = RegExp(r'^maya-(\d+)\.apk(?:\.part)?$').firstMatch(file.uri.pathSegments.last);
+          if (file is File && m != null && int.parse(m[1]!) <= build) {
+            try { await file.delete(); } catch (_) {}
+          }
+        }
+      }
+      final response = await http.get(Uri.parse(_releaseApi), headers: {
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      }).timeout(const Duration(seconds: 12));
+      if (response.statusCode != 200) return null;
+      final json = jsonDecode(response.body);
+      if (json is! Map<String, dynamic>) return null;
+      return MayaUpdateRelease.parse(json, build);
   }
 }
 
@@ -105,9 +115,9 @@ class _MayaUpdateDialogState extends State<_MayaUpdateDialog> {
   String? status;
   http.Client? _client;
   MayaUpdateRelease get release => widget.release;
-  String get size => '${(release.bytes / 1048576).toStringAsFixed(1)} MB';
+  String get size => '${(release.bytes / 1000000).toStringAsFixed(1)} MB';
   String get progress => '${(100 * received / release.bytes).clamp(0, 100).toStringAsFixed(0)}%';
-  String get got => '${(received / 1048576).toStringAsFixed(1)} MB';
+  String get got => '${(received / 1000000).toStringAsFixed(1)} MB';
 
   @override
   void dispose() {

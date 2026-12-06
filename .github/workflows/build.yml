@@ -151,7 +151,7 @@ jobs:
             if updated!=original:path.write_text(updated)
         PYPLUGIN
         python3 tool/patch_player_tracks.py "$PLUGIN_PATH"
-    - name: Test cinema catalog, search and episodes
+    - name: Test cinema catalog, search, episodes and update dialog
       run: |
         node --test test/*_test.cjs
         flutter test test
@@ -584,7 +584,7 @@ jobs:
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
         sudo udevadm control --reload-rules
         sudo udevadm trigger --name-match=kvm
-    - name: Verify real Android audio language selection
+    - name: Verify Android playback, MayaGram native library and updater
       uses: reactivecircus/android-emulator-runner@v2
       timeout-minutes: 35
       with:
@@ -597,6 +597,7 @@ jobs:
           flutter test integration_test/cinema_pipeline_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
           flutter test integration_test/audio_tracks_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
           flutter test integration_test/source_audit_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
+          flutter test integration_test/update_native_test.dart -d emulator-5554
     - name: Build release APK
       env:
         MAYAJAAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -709,7 +710,8 @@ jobs:
           MayaJaal Android Release.
           Version: ${{ env.MAYAJAAL_BUILD_NAME }}
           Version Code: ${{ env.MAYAJAAL_BUILD_NUMBER }}
-          - Restore latest MayaGram and Premiere features with secure in-app updates.
+          - Correct APK size display and validate update dismissal, reopening and Android installer security.
+          - Verify the current MayaGram native library instead of using expired staging artifacts.
           Signed with the existing MayaJaal release key. Test playback, login, uploads and notifications on a real device before public distribution.
         draft: false
         prerelease: false
@@ -731,6 +733,6 @@ jobs:
 
         No new keystore was generated. If GitHub shows no job or steps at all, inspect the workflow run Summary/Annotations and Actions permissions/billing. In-job Gradle or Dart fixes cannot diagnose a job that never starts.
         SUMMARY
-    timeout-minutes: 60
+    timeout-minutes: 75
 
 

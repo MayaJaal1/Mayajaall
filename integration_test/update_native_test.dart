@@ -1,0 +1,40 @@
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('Android updater reports installed version and rejects corrupt APK', (tester) async {
+    await tester.runAsync(() async {
+      const channel = MethodChannel('mayajaal/app_update');
+      final build = (await channel.invokeMethod<int>('installedBuild'))!;
+      expect(build, greaterThan(0));
+      final dir = Directory('${(await getTemporaryDirectory()).path}/maya_updates');
+      await dir.create(recursive: true);
+      final file = File('${dir.path}/maya-${build + 1}.apk');
+      try {
+        await file.writeAsBytes([0, 1, 2, 3], flush: true);
+        await expectLater(
+          channel.invokeMethod<String>('install', {'path': file.path, 'build': build + 1}),
+          throwsA(isA<PlatformException>().having((e) => e.code, 'code', 'VERIFY')),
+        );
+      } finally {
+        if (await file.exists()) await file.delete();
+      }
+    });
+  });
+
+  testWidgets('current MayaGram TDLib plugin can load its Android native library', (tester) async {
+    await tester.runAsync(() async {
+      await TdPlugin.initialize();
+      final td = TdPlugin.instance;
+      final id = td.tdCreateClientId();
+      expect(id, greaterThan(0));
+      td.tdSend(id, '{"@type":"close"}');
+    });
+  });
+}
