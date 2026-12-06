@@ -71,7 +71,10 @@ class MayaAds {
     return 'Eligible to request ads';
   }
 
-  static Future<void> load() => _loading ??= _load();
+  static Future<void> load() {
+    if (_loaded || !available) return Future<void>.value();
+    return _loading ??= _load().whenComplete(() => _loading = null);
+  }
   static Future<void> _load() async {
     if (_loaded || !available) return;
     try {
@@ -81,7 +84,11 @@ class MayaAds {
       _loaded = true;
       _scheduleExpiry();
       if (_startPermitted || _inmobiPermitted) await _configure(true);
-    } catch (e) { debugPrint('MayaAds init: $e'); }
+    } catch (e) {
+      sdkStatus = 'Could not read advertising preferences. Retry Start.io connection.';
+      deliveryStatus.value = sdkStatus;
+      debugPrint('MayaAds init: $e');
+    }
     finally { changes.value++; }
   }
   static void _scheduleExpiry() {
@@ -406,18 +413,31 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     _record(message);
     setState(() => failed = true);
     _retry?.cancel();
-    if (!widget.retryAutomatically) return;
+    _scheduleRetry();
+  }
+  void _scheduleRetry() {
+    if (!mounted || !failed || !widget.retryAutomatically || (_retry?.isActive ?? false)) return;
     final delay = [60, 120, 240, 300][_attempt.clamp(0, 3).toInt()];
-    _attempt++;
     _retry = Timer(Duration(seconds: delay), () {
-      if (mounted && foreground && widget.active && MayaAds.canShow) {
+      _retry = null;
+      if (mounted && foreground && widget.active && MayaAds.canShow &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        _attempt++;
         setState(() => failed = false);
       }
+      // When an inactive route becomes visible, build() schedules another retry.
     });
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!mounted) return;
-    setState(() { foreground = state == AppLifecycleState.resumed; if (!foreground) { _forgetView(); _retry?.cancel(); } else { failed = false; } });
+    setState(() {
+      foreground = state == AppLifecycleState.resumed;
+      if (!foreground) { _forgetView(); _retry?.cancel(); }
+    });
+    if (foreground) {
+      unawaited(MayaAds.load());
+      if (failed) _scheduleRetry();
+    }
   }
   @override void didUpdateWidget(covariant MayaAdSlot oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -470,7 +490,15 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
       _forgetView(); return const SizedBox.shrink();
     }
     _blockedNote = null;
-    if (failed) { _forgetView(); return const SizedBox.shrink(); }
+    if (failed) {
+      _forgetView();
+      if (!(_retry?.isActive ?? false)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && foreground && widget.active && MayaAds.canShow) _scheduleRetry();
+        });
+      }
+      return const SizedBox.shrink();
+    }
     return LayoutBuilder(builder: (_, box) {
       if (box.maxWidth < (widget.nativeAd ? 260 : (widget.mrec || widget.cover) ? 300 : 320)) {
         final note = 'Insufficient width: ${box.maxWidth.toStringAsFixed(0)}dp; requires ${widget.nativeAd ? 260 : (widget.mrec || widget.cover) ? 300 : 320}dp';

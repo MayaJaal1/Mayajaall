@@ -2245,10 +2245,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                 ])))));
         final messageId = message['id'] as int;
         return Column(key: _postKeys.putIfAbsent(messageId, GlobalKey.new),mainAxisSize:MainAxisSize.min,children:[post,
-          if(_communityAds&&_selectedPosts.isEmpty&&_editingPost==null&&MayaTelegramUi.communityBannerIndex(index)&&message['can_be_saved']==true) MayaAdSlot(key:ValueKey('telegram_feed_'+message['id'].toString()),placement:'Telegram community feed'),
+          if(_communityAds&&_selectedPosts.isEmpty&&_editingPost==null&&index>0&&MayaTelegramUi.communityBannerIndex(index)&&message['can_be_saved']==true) MayaAdSlot(key:ValueKey('telegram_feed_'+message['id'].toString()),placement:'Telegram community feed'),
         ]);
       }))),
       ])),
+      if (_communityAds && _chatId != null && _selectedPosts.isEmpty && _editingPost == null &&
+          MediaQuery.viewInsetsOf(context).bottom == 0 && displayed.isNotEmpty &&
+          displayed.first['can_be_saved'] == true)
+        MayaAdSlot(key: ValueKey('telegram_community_banner_$_chatId'), placement: 'MayaGram community bottom banner'),
       if (_chatId != null && (_pendingPosts.isNotEmpty || _resumedHistory))
         TextButton(onPressed: _browseBusy ? null : () => unawaited(_jumpToLatest()),
           style: TextButton.styleFrom(backgroundColor: AppThemes.kCardBg, foregroundColor: AppThemes.kGreen,padding: const EdgeInsets.symmetric(horizontal:18,vertical:10),shape:const StadiumBorder()),
