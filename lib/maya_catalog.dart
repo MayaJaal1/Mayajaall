@@ -1786,11 +1786,24 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   };
   final task = () async {
     try {
-      final page = await MayaCatalogRepository.shared.page(query: query.title, kind: kind)
-          .timeout(const Duration(seconds: 12));
-      final match=mayaPremierePosterUrl(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
-        .map((item)=> <String,dynamic>{'title':item.title,'year':item.year,'poster':item.poster}),row);
+      final candidates = <Map<String,dynamic>>[];
+      final queries = <String>{query.title, if(query.year.isNotEmpty) '${query.title} ${query.year}'};
+      for(final term in queries) {
+        try {
+          final page = await MayaCatalogRepository.shared.page(query: term, kind: kind)
+              .timeout(const Duration(seconds: 12));
+          candidates.addAll(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
+            .map((item)=> <String,dynamic>{'title':item.title,'year':item.year,'poster':item.poster}));
+        } catch (_) {}
+      }
+      final match=mayaPremierePosterUrl(candidates,row);
       if(match!=null)return match;
+      if(kind!=MayaCatalogKind.all) {
+        final page=await MayaCatalogRepository.shared.page(query:query.title,kind:MayaCatalogKind.all)
+          .timeout(const Duration(seconds:12));
+        return mayaPremierePosterUrl(page.items.where((item)=>item.kind==kind)
+          .map((item)=><String,dynamic>{'title':item.title,'year':item.year,'poster':item.poster}),row);
+      }
     } catch (_) {}
     return null;
   }();
@@ -1814,13 +1827,14 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.uid != widget.uid || oldWidget.id != widget.id ||
         oldWidget.version != widget.version || oldWidget.ownerPreview != widget.ownerPreview || oldWidget.row['category'] != widget.row['category'] ||
+        oldWidget.row['thumbnailAvailable'] != widget.row['thumbnailAvailable'] ||
         mayaPremiereArtworkQuery(oldWidget.row) != mayaPremiereArtworkQuery(widget.row)) {
       _image = _fetch();
       _poster = _premiereMatchingPoster(widget.row);
     }
   }
   Future<Uint8List?> _fetch() {
-    if (widget.row['thumbnailAvailable'] != true) return Future.value(null);
+    // Try authenticated thumbnail even when catalog metadata is stale.
     final uid=widget.uid;
     return _mayaPremiereThumbnails.load(
       uid:uid,id:widget.id,version:widget.version,ownerPreview:widget.ownerPreview,
