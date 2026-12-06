@@ -828,23 +828,22 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
                                 await Future<void>.delayed(const Duration(milliseconds: 300));
                                 if (!sheet.mounted || generation != searchGeneration || !_valid || _chatId != id) return;
                                 try {
+                                  final contacts = _telegramContactIds(term, limit: 20);
                                   final results = await Future.wait([
                                     lookup('searchChats', {'query': term, 'limit': 30}),
                                     lookup('searchChatsOnServer', {'query': term, 'limit': 30}),
-                                    lookup('searchContacts', {'query': term, 'limit': 20}),
                                   ]);
+                                  final users = await contacts;
                                   if (!sheet.mounted || generation != searchGeneration || !_valid || _chatId != id) return;
                                   final chatIds = <int>{
-                                    for (final result in results.take(2))
+                                    for (final result in results)
                                       if (result['chat_ids'] is List) ...(result['chat_ids'] as List).whereType<int>(),
                                   };
-                                  final users = results.last['user_ids'];
                                   final rows = await Future.wait([
                                     for (final target in chatIds.take(40))
                                       if (!chats.containsKey(target)) lookup('getChat', {'chat_id': target}),
-                                    if (users is List)
-                                      for (final user in users.whereType<int>())
-                                        lookup('createPrivateChat', {'user_id': user, 'force': true}),
+                                    for (final user in users)
+                                      lookup('createPrivateChat', {'user_id': user, 'force': true}),
                                   ]);
                                   if (!sheet.mounted || generation != searchGeneration || !_valid || _chatId != id) return;
                                   update(() {

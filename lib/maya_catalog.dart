@@ -742,24 +742,37 @@ Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
   await _mayaCatalogShareSheet(context, uri, 'MayaJaal Cinema');
 }
 
+Future<http.Response> _mayaCatalogRequest(
+  User user, Future<http.Response> Function(String token) send,
+) async {
+  void checkAccount() {
+    if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
+      throw const FormatException('Your MayaJaal account changed. Reopen this page.');
+    }
+  }
+  Future<http.Response> request(bool refresh) async {
+    checkAccount();
+    final token = await user.getIdToken(refresh);
+    checkAccount();
+    if (token == null || token.isEmpty) {
+      throw const FormatException('Sign in to MayaJaal to create a share link.');
+    }
+    final response = await send(token);
+    checkAccount();
+    return response;
+  }
+  final response = await request(false);
+  return response.statusCode == 401 ? await request(true) : response;
+}
+
 Future<({Uri url, bool eligible})> mayaCreateCatalogReferral(Uri source) async {
   final user = FirebaseAuth.instance.currentUser;
   if (user == null) throw const FormatException('Sign in to MayaJaal to create a share link.');
-  Future<http.Response> request({bool refresh = false}) async {
-    final token = await user.getIdToken(refresh);
-    if (token == null || token.isEmpty || FirebaseAuth.instance.currentUser?.uid != user.uid) {
-      throw const FormatException('Sign in to MayaJaal to create a share link.');
-    }
-    return http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
+  final response = await _mayaCatalogRequest(user, (token) =>
+    http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
       headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json',
         'X-Maya-Catalog-Rewards': '1'},
-      body: jsonEncode({'source': source.toString()})).timeout(const Duration(seconds: 15));
-  }
-  var response = await request();
-  if (response.statusCode == 401) response = await request(refresh: true);
-  if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
-    throw const FormatException('Your MayaJaal account changed. Open the share menu again.');
-  }
+      body: jsonEncode({'source': source.toString()})).timeout(const Duration(seconds: 15)));
   switch (response.statusCode) {
     case 401:
       throw const FormatException('MayaJaal could not verify your login. Sign in again and retry.');
@@ -1178,10 +1191,10 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
   try {
     final user=FirebaseAuth.instance.currentUser;
     if(user==null||user.uid!=uid)return;
-    final token=await user.getIdToken();
-    if(token==null)return;
     final endpoint=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'playback':row['id'] as String});
-    final response=await http.get(endpoint,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:18));
+    final response=await _mayaCatalogRequest(user, (token) =>
+      http.get(endpoint,headers:{'Authorization':'Bearer $token','Accept':'application/json'})
+        .timeout(const Duration(seconds:18)));
     if(!context.mounted||FirebaseAuth.instance.currentUser?.uid!=uid)return;
     if(response.statusCode!=200||response.bodyBytes.length>16384)throw StateError('Source unavailable');
     final data=jsonDecode(response.body);

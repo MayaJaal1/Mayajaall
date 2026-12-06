@@ -33,6 +33,18 @@ void main(){
     expect(MayaTelegramUi.contactPhone('98765 43210 ext 5', '+91'), isNull);
     expect(MayaTelegramUi.contactPhone('98765', '+91'), isNull);
   });
+  test('contact sync uses Telegram matches alongside local contact names', () {
+    final contacts = [
+      {'first_name': 'One', 'phone_number': '+919800000001'},
+      {'first_name': 'Unregistered', 'phone_number': '+919800000002'},
+      {'first_name': 'Duplicate', 'phone_number': '+919800000003'},
+      {'first_name': 'Four', 'phone_number': '+919800000004'},
+    ];
+    expect(MayaTelegramUi.importedContactNames(contacts, [10, 0, 10, 40]), {
+      10: 'One', 40: 'Four',
+    });
+    expect(MayaTelegramUi.importedContactNames(contacts, [40]), isEmpty);
+  });
   test('post links accept Telegram single-view URLs and reject other destinations', () {
     expect(
       MayaTelegramUi.postLink(Uri.parse('https://telegram.me/channelname/42?single')),

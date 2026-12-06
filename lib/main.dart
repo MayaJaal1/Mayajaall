@@ -8620,16 +8620,16 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
   Future<({Uri uri, String? referral})> _resolve() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw const HttpException('Sign in required.');
-    final token = await user.getIdToken();
-    if (token == null || token.isEmpty) throw const HttpException('Sign in required.');
+    Future<http.Response> get(Uri uri) => _mayaCatalogRequest(user, (token) =>
+      http.get(uri, headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'})
+        .timeout(const Duration(seconds: 20)));
     var referral = widget.id;
     final alias = widget.alias;
     if (alias != null) {
-      final lookup = await http.get(
+      final lookup = await get(
         Uri.parse('$kBackendBaseUrl/api/catalog-share/alias/${alias.pathSegments.last}')
             .replace(queryParameters: {'t': alias.queryParameters['t']}),
-        headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'},
-      ).timeout(const Duration(seconds: 20));
+      );
       if (lookup.statusCode != 200) throw const HttpException('Referral unavailable.');
       final result = jsonDecode(lookup.body);
       final id = result is Map ? result['referral'] : null;
@@ -8638,11 +8638,9 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
       }
       referral = id;
     }
-    final response = await http.get(Uri.parse('$kBackendBaseUrl/api/catalog-share/$referral'),
-      headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'})
-      .timeout(const Duration(seconds: 20));
-    if (FirebaseAuth.instance.currentUser?.uid != user.uid ||
-        response.statusCode != 200) throw const HttpException('Referral unavailable.');
+    if (referral == null) throw const HttpException('Invalid referral.');
+    final response = await get(Uri.parse('$kBackendBaseUrl/api/catalog-share/$referral'));
+    if (response.statusCode != 200) throw const HttpException('Referral unavailable.');
     final data = jsonDecode(response.body);
     if (data is! Map || data['success'] != true) throw const HttpException('Referral unavailable.');
     final raw = data['playbackUrl'];

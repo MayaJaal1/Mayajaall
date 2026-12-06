@@ -280,13 +280,7 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
   }
   Future<void> _addTelegramContacts(int id) async {
     Future<List<Map<String, dynamic>>> findPeople(String query) async {
-      final found = <int>{};
-      try {
-        final result = await _td.request('searchContacts', {'query': query, 'limit': 80},
-          const Duration(seconds: 5));
-        final ids = result['user_ids'];
-        if (ids is List) found.addAll(ids.whereType<int>());
-      } catch (_) {}
+      final found = (await _telegramContactIds(query, limit: 80)).toSet();
       if (_valid && RegExp(r'^[A-Za-z][A-Za-z0-9_]{3,31}$').hasMatch(query)) {
         try {
           final chat = await _td.request('searchPublicChat', {'username': query},

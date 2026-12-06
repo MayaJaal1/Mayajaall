@@ -57,6 +57,7 @@ class _TdSession {
   final _commands = Completer<SendPort>();
   final _pending = <int, Completer<Map<String, dynamic>>>{};
   final _playingFiles = <int, int>{};
+  final syncedContactNames = <int, String>{};
   final authUpdates = StreamController<String>.broadcast();
   final messageUpdates = StreamController<Map<String,dynamic>>.broadcast();
   final closed = Completer<void>();
@@ -101,6 +102,7 @@ class _TdSession {
 
   void _auth(String value, [Map? details]) {
     auth = value;
+    if (value != 'authorizationStateReady') syncedContactNames.clear();
     if (details != null) {
       deliveryHint = MayaTelegramUi.otpHint(details);
       final terms = details['terms_of_service'];
@@ -778,12 +780,30 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
 
   bool _syncingContacts = false;
 
+  Future<List<int>> _telegramContactIds(String query, {required int limit}) async {
+    final session = _td;
+    final found = <int>{};
+    try {
+      final result = await session.request('searchContacts', {'query': query, 'limit': limit},
+        const Duration(seconds: 5));
+      final ids = result['user_ids'];
+      if (ids is List) found.addAll(ids.whereType<int>().where((id) => id > 0));
+    } catch (_) {}
+    if (!_valid || !identical(session, _td) || session.auth != 'authorizationStateReady') return [];
+    final term = query.toLowerCase();
+    for (final contact in session.syncedContactNames.entries) {
+      if (contact.value.toLowerCase().contains(term)) found.add(contact.key);
+    }
+    return found.take(limit).toList();
+  }
+
   Future<bool> _syncTelegramContacts() async {
     if (!_valid || _syncingContacts) return false;
     if (!await _communityConfirm('Sync contacts?',
         'Send your saved names and phone numbers to Telegram to find contacts.') ||
         !_valid || _syncingContacts || _state != 'authorizationStateReady') return false;
     setState(() => _syncingContacts = true);
+    final session = _td;
     try {
       final permission = await Permission.contacts.request();
       if (!_valid) return false;
@@ -793,7 +813,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       }
       final rows = await const MethodChannel('mayajaal/telegram_device')
           .invokeListMethod<Map>('contacts') ?? [];
-      final me = await _td.request('getMe', const {}, const Duration(seconds: 4));
+      if (!_valid || !identical(session, _td) || session.auth != 'authorizationStateReady') return false;
+      final me = await session.request('getMe', const {}, const Duration(seconds: 4));
       final ownNumber = '+${(me['phone_number'] ?? '').toString().replaceAll(RegExp(r'\D'), '')}';
       final codes = _countries.where((country) => ownNumber.startsWith(country.dial)).toList()
         ..sort((a, b) => b.dial.length.compareTo(a.dial.length));
@@ -802,7 +823,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       for (final row in rows) {
         final number = MayaTelegramUi.contactPhone(row['number']?.toString() ?? '', dial);
         if (number == null || number == ownNumber) continue;
-        final name = row['name']?.toString().trim() ?? '';
+        final name = String.fromCharCodes((row['name']?.toString().trim() ?? '').runes.take(64));
         contactsByNumber.putIfAbsent(number, () => {
           '@type': 'importedContact',
           'phone_number': number,
@@ -811,20 +832,21 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         });
       }
       final contacts = contactsByNumber.values.toList();
-      final matched = <int>{};
-      for (var i = 0; i < contacts.length && _valid; i += 500) {
-        final result = await _td.request('importContacts', {
-          'contacts': contacts.sublist(i, min(i + 500, contacts.length)),
-        });
-        final ids = result['user_ids'];
-        if (ids is List) matched.addAll(ids.whereType<int>().where((id) => id > 0));
+      final matched = <int, String>{};
+      for (var i = 0; i < contacts.length; i += 500) {
+        if (!_valid || !identical(session, _td) || session.auth != 'authorizationStateReady') return false;
+        final batch = contacts.sublist(i, min(i + 500, contacts.length));
+        final result = await session.request('importContacts', {'contacts': batch});
+        matched.addAll(MayaTelegramUi.importedContactNames(batch, result['user_ids']));
       }
-      if (_valid) {
-        _communityNotice(contacts.isEmpty ? 'No phone contacts with valid numbers.' :
-          matched.isEmpty ? 'Telegram found no matching contacts.' :
-          'Telegram found ${matched.length} matching contacts.');
-      }
-      return _valid;
+      if (!_valid || !identical(session, _td) || session.auth != 'authorizationStateReady') return false;
+      session.syncedContactNames
+        ..clear()
+        ..addAll(matched);
+      _communityNotice(contacts.isEmpty ? 'No phone contacts with valid numbers.' :
+        matched.isEmpty ? 'Telegram found no matching contacts.' :
+        'Telegram found ${matched.length} matching contacts.');
+      return true;
     } catch (_) {
       if (_valid) _communityNotice('Contact sync could not finish. Try again.');
       return false;
@@ -1737,23 +1759,20 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           if (exact?['id'] == id) return exact;
           try{return await _td.request('getChat',{'chat_id':id},const Duration(seconds:8));}catch(_){return null;}
         }));
-        final contacts = <Map<String, dynamic>>[];
-        try {
-          final result = await _td.request('searchContacts', {'query': term, 'limit': 20}, const Duration(seconds: 5));
-          final ids = result['user_ids'];
-          if (ids is List) {
-            final people = await Future.wait(ids.whereType<int>().where((id) => !found.contains(id)).map((id) async {
-              try {
-                final user = await _td.request('getUser', {'user_id': id}, const Duration(seconds: 3));
-                return <String, dynamic>{'id': id, 'title':
-                  [user['first_name'], user['last_name']].whereType<String>().join(' '),
-                  'maya_contact_user': id};
-              } catch (_) { return null; }
-            }));
-            contacts.addAll(people.whereType<Map<String, dynamic>>());
-          }
-        } catch (_) {}
-        if(_valid&&generation==_searchGeneration)setState(()=>_searchResults=[...results.whereType<Map<String,dynamic>>(), ...contacts]);
+        final ids = await _telegramContactIds(term, limit: 20);
+        if (!_valid || generation != _searchGeneration) return;
+        final people = await Future.wait(ids.where((id) => !found.contains(id)).map((id) async {
+          try {
+            final user = await _td.request('getUser', {'user_id': id}, const Duration(seconds: 3));
+            return <String, dynamic>{'id': id, 'title':
+              [user['first_name'], user['last_name']].whereType<String>().join(' '),
+              'maya_contact_user': id};
+          } catch (_) { return null; }
+        }));
+        if(_valid&&generation==_searchGeneration)setState(()=>_searchResults=[
+          ...results.whereType<Map<String,dynamic>>(),
+          ...people.whereType<Map<String,dynamic>>(),
+        ]);
       }finally{if(_valid&&generation==_searchGeneration)setState(()=>_searching=false);}
     });
   }

@@ -39,6 +39,21 @@ class MayaTelegramUi{
     return phone(digits, dial);
   }
 
+  static Map<int, String> importedContactNames(
+    List<Map<String, dynamic>> contacts, Object? userIds,
+  ) {
+    if (userIds is! List || userIds.length != contacts.length) return {};
+    final names = <int, String>{};
+    for (var i = 0; i < contacts.length; i++) {
+      final id = userIds[i];
+      final name = contacts[i]['first_name'];
+      if (id is int && id > 0 && name is String && name.isNotEmpty) {
+        names.putIfAbsent(id, () => name);
+      }
+    }
+    return names;
+  }
+
   static String? premierePostId(int chatId, int messageId) {
     final channel = chatId.toString();
     if (!RegExp(r'^-100[1-9]\d{4,15}$').hasMatch(channel) || messageId <= 0 ||
