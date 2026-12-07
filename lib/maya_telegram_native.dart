@@ -1921,7 +1921,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     ]));
   }
   List<Uri> _messageLinks(Map<String,dynamic> message)=>MayaTelegramUi.links(message);
+  bool _openingPostLink=false;
   Future<void> _openPostLink(Uri link)async{
+    if(!_valid||_openingPostLink)return;
+    _openingPostLink=true;
+    try{await _openPostLinkOnce(link);}
+    finally{_openingPostLink=false;}
+  }
+  Future<void> _openPostLinkOnce(Uri link)async{
     if(!_valid)return;
     // TeraBox share links are frequently posted without HTTPS or with HTTP.
     if (link.scheme == 'http' && !link.hasPort && link.userInfo.isEmpty) {
@@ -2331,9 +2338,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             margin:const EdgeInsets.symmetric(horizontal:10,vertical:5),
             child:Material(color:outgoing?Color.alphaBlend(AppThemes.kGreen.withValues(alpha:.07),AppThemes.kCardBg):AppThemes.kCardBg,
               borderRadius:BorderRadius.circular(14),clipBehavior:Clip.antiAlias,
-              child:InkWell(onLongPress:widget.videosOnly?null:()=>_toggleSelectedPost(message['id'] as int),
+              // Selection belongs to the post; ordinary taps belong to the media or link.
+              // No whole-card InkWell: a caption link must not flash or activate the post.
+              child:GestureDetector(behavior:HitTestBehavior.opaque,
+                onLongPress:widget.videosOnly?null:()=>_toggleSelectedPost(message['id'] as int),
                 onTap:_selectedPosts.isNotEmpty && message['id'] is int
-                  ? () => _toggleSelectedPost(message['id'] as int) : playable&&!_downloading?()=>unawaited(_openVideo(message)):!video&&image!=null?()=>unawaited(_viewImage(image)):null,
+                  ? () => _toggleSelectedPost(message['id'] as int) : null,
                 child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
                   if(_selectedPosts.contains(message['id'])) const Padding(padding: EdgeInsets.all(8),
                     child: Icon(Icons.check_circle, color: AppThemes.kGreen)),
@@ -2342,7 +2352,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                     if (!widget.videosOnly && _selectedPosts.isEmpty) IconButton(tooltip:'Post actions',visualDensity:VisualDensity.compact,icon:const Icon(Icons.more_horiz_rounded,size:20),onPressed:()=>unawaited(_messageOptions(message))),
                   ])),
                   if (image != null || video)
-                    Center(child: Stack(alignment: Alignment.center, children: [
+                    Center(child: InkWell(
+                      onTap:_selectedPosts.isNotEmpty?null:playable&&!_opening&&!_downloading
+                        ?()=>unawaited(_openVideo(message))
+                        :!video&&image!=null?()=>unawaited(_viewImage(image)):null,
+                      child: Stack(alignment: Alignment.center, children: [
                       _image(image, _inlineThumbnail(message, const SizedBox(height: 112,
                         child: Center(child: Icon(Icons.image_outlined, size: 32)))),
                         width: mediaWidth,
@@ -2357,14 +2371,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                           }
                         } : null,
                         icon: const Icon(Icons.play_arrow_rounded, size: 30)),
-                    ])),
+                    ]))),
                   Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                     if (document is Map) ListTile(
                       dense: true, contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.insert_drive_file_outlined, color: AppThemes.kGreen),
                       title: Text(document['file_name']?.toString() ?? 'Document'),
                     ),
-                    if((text.isNotEmpty||(image==null && document==null)||video) && !(message['content'] is Map && message['content']['@type'] == 'messagePoll'))_MayaInlinePostText(message:message,fallback:mediaLabel,onLink:(link)=>unawaited(_openPostLink(link))),
+                    if((text.isNotEmpty||(image==null && document==null)||video) && !(message['content'] is Map && message['content']['@type'] == 'messagePoll'))_MayaInlinePostText(message:message,fallback:mediaLabel,onLink:_selectedPosts.isEmpty?(link)=>unawaited(_openPostLink(link)):null),
                     _pollPost(message),
                     _botKeyboard(message),
                     if(video)Row(children:[
@@ -2918,7 +2932,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
 class _MayaInlinePostText extends StatefulWidget {
   final Map<String,dynamic> message;
   final String fallback;
-  final ValueChanged<Uri> onLink;
+  final ValueChanged<Uri>? onLink;
   const _MayaInlinePostText({required this.message,required this.fallback,required this.onLink});
   @override State<_MayaInlinePostText> createState()=>_MayaInlinePostTextState();
 }
@@ -2965,9 +2979,18 @@ class _MayaInlinePostTextState extends State<_MayaInlinePostText>{
       final link=links[start]!;
       if(start<cursor)continue;
       if(start>cursor)spans.add(TextSpan(text:text.substring(cursor,start)));
-      final tap=TapGestureRecognizer()..onTap=()=>widget.onLink(link.value);
-      _recognizers.add(tap);
-      spans.add(TextSpan(text:text.substring(start,link.key),style:const TextStyle(color:AppThemes.kGreen,decoration:TextDecoration.underline,fontWeight:FontWeight.w600),recognizer:tap));
+      TapGestureRecognizer? tap;
+      if(widget.onLink!=null){
+        tap=TapGestureRecognizer()..onTap=(){
+          final open=widget.onLink;
+          if(open!=null){
+            unawaited(HapticFeedback.selectionClick());
+            open(link.value);
+          }
+        };
+        _recognizers.add(tap);
+      }
+      spans.add(TextSpan(text:text.substring(start,link.key),style:const TextStyle(color:AppThemes.kGreen,decoration:TextDecoration.underline,fontWeight:FontWeight.w600),recognizer:tap,mouseCursor:tap!=null?SystemMouseCursors.click:null));
       cursor=link.key;
     }
     if(cursor<text.length)spans.add(TextSpan(text:text.substring(cursor)));
