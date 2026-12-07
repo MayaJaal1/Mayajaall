@@ -12724,6 +12724,10 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final MayaCinemaSession? preparedPlayback;
   final String? preferredAudio;
   final String? catalogReferral;
+  final String premiereInitialId;
+  final List<Map<String,dynamic>> premiereEditions;
+  final Future<Uri> Function(String)? resolvePremiereEdition;
+  final Future<void> Function(String)? retainPremiereEdition;
 
   const NativeVideoPlayerScreen({
     super.key,
@@ -12747,6 +12751,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.preparedPlayback,
     this.preferredAudio,
     this.catalogReferral,
+    this.premiereInitialId='',this.premiereEditions=const [],this.resolvePremiereEdition,this.retainPremiereEdition,
   });
 
   @override
@@ -12832,6 +12837,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   String? _qualityUrl;
   List<MayaPlaybackVariant> _activeVariants = [];
   bool _qualityChanging = false;
+  bool _premiereChanging=false;
+  late String _premiereEditionId=widget.premiereInitialId;
   Timer? _positionTicker;
   bool _screenLocked = false;
   bool _recordedPlayback = false;
@@ -14320,7 +14327,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                           if (_nextEpisode!=null) _control(Icons.skip_next_rounded,'Next episode',()=>_playNextEpisode()),
                           if (_cinema && _nextLookup) _control(Icons.playlist_play_rounded,'Episodes',_showEpisodes),
                           _control(Icons.translate_rounded, cinemaText('audio'),
-                            () => mayaShowPlaybackLanguages(context, _betterPlayerController,onAudioChanged:(code){_chosenAudio=code;if(!widget.privateTelegram)unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));})),
+                            _showPremiereAudioOrTracks),
                           Expanded(
                             child: Text(
                               _displayQuality,
@@ -15108,7 +15115,76 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     );
   }
 
+  Map<String,dynamic> get _premiereEdition => widget.premiereEditions.firstWhere((e)=>e['id']==_premiereEditionId,orElse:()=> <String,dynamic>{});
+  List<String> _premiereLanguages(Map<String,dynamic> row)=>(row['languages'] as List? ?? const []).whereType<String>().toList();
+  String _premiereLanguageLabel(Map<String,dynamic> row){
+    final names=_premiereLanguages(row);
+    return names.isNotEmpty?names.join(' / '):row['multiAudio']==true?'Multi audio · unspecified':'Audio language unspecified';
+  }
+  String _premiereQualityLabel(Map<String,dynamic> row)=>(row['quality']?.toString()??'').isNotEmpty?row['quality'].toString():'Original';
+  void _showActualAudioTracks()=>mayaShowPlaybackLanguages(context,_betterPlayerController,onAudioChanged:(code){
+    _chosenAudio=code;if(!widget.privateTelegram)unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));
+  });
+  void _showPremiereAudioOrTracks(){
+    if(widget.resolvePremiereEdition==null||widget.premiereEditions.length<2){_showActualAudioTracks();return;}
+    _showPremiereEditionMenu(language:true);
+  }
+  void _showPremiereEditionMenu({required bool language}){
+    if(_premiereChanging||_qualityChanging)return;
+    final current=_premiereEdition;
+    final names=_premiereLanguages(current);
+    final sameLanguage=widget.premiereEditions.where((row){
+      final langs=_premiereLanguages(row);
+      return names.isEmpty?langs.isEmpty:langs.any(names.contains);
+    }).toList();
+    final rows=language?widget.premiereEditions:sameLanguage.isNotEmpty?sameLanguage:widget.premiereEditions;
+    final ordered=[...rows]..sort((a,b){
+      if(language){
+        final sameA=_premiereQualityLabel(a)==_premiereQualityLabel(current)?0:1;
+        final sameB=_premiereQualityLabel(b)==_premiereQualityLabel(current)?0:1;
+        if(sameA!=sameB)return sameA-sameB;
+      }
+      int q(Map<String,dynamic> r)=>int.tryParse(RegExp(r'\d+').firstMatch(_premiereQualityLabel(r))?.group(0)??'')??0;
+      return q(b).compareTo(q(a));
+    });
+    showModalBottomSheet<void>(context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,builder:(sheet)=>SafeArea(child:ConstrainedBox(
+      constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(sheet).height*.7),child:ListView(shrinkWrap:true,children:[
+        ListTile(title:Text(language?'Available language editions':'Available source qualities'),subtitle:const Text('Separate source files · language labels from Telegram captions')),
+        if(language)ListTile(leading:const Icon(Icons.audiotrack),title:const Text('Audio tracks in current video'),onTap:(){Navigator.pop(sheet);_showActualAudioTracks();}),
+        for(final row in ordered)ListTile(
+          title:Text(language?_premiereLanguageLabel(row):_premiereQualityLabel(row)),
+          subtitle:Text('${language?_premiereQualityLabel(row):_premiereLanguageLabel(row)} · ${((row['size'] as num? ?? 0)/1048576).toStringAsFixed(0)} MiB'),
+          trailing:row['id']==_premiereEditionId?const Icon(Icons.check,color:AppThemes.kGreen):null,
+          onTap:(){Navigator.pop(sheet);unawaited(_switchPremiereEdition(row));}),
+      ]))));
+  }
+  Future<void> _switchPremiereEdition(Map<String,dynamic> row)async{
+    final id=row['id']?.toString()??'',resolve=widget.resolvePremiereEdition;
+    if(id.isEmpty||id==_premiereEditionId||resolve==null||_premiereChanging||_qualityChanging)return;
+    final oldId=_premiereEditionId;
+    _premiereChanging=true;
+    try{
+      final uri=await resolve(id);
+      if(!mounted)return;
+      final oldDuration=_sourceDuration;
+      final seconds=row['duration'];
+      // Use the selected file duration rather than the previous encode.
+      if(seconds is num&&seconds>0)_sourceDuration=Duration(seconds:seconds.toInt());
+      await _switchQuality(MayaPlaybackVariant(_premiereQualityLabel(row),uri));
+      if(!mounted)return;
+      if(_qualityUrl==uri.toString()&&_isInitialized&&!_hasError){
+        setState(()=>_premiereEditionId=id);
+        await widget.retainPremiereEdition?.call(id);
+      }else{
+        _sourceDuration=oldDuration;
+        await widget.retainPremiereEdition?.call(oldId);
+      }
+    }catch(_){if(mounted){_showFeedback('Selected edition unavailable; previous video retained');await widget.retainPremiereEdition?.call(oldId);}}
+    finally{_premiereChanging=false;}
+  }
+
   void _showQualityDialog() {
+    if(widget.resolvePremiereEdition!=null&&widget.premiereEditions.length>1){_showPremiereEditionMenu(language:false);return;}
     final variants = _activeVariants;
     showModalBottomSheet<void>(
       context: context,

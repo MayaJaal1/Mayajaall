@@ -1176,7 +1176,51 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
 }
 
 
+Future<void> _mayaOpenPremiereGroup(BuildContext context, Map<String,dynamic> row,String uid) async {
+  try {
+    final user=FirebaseAuth.instance.currentUser;
+    if(user==null||user.uid!=uid)return;
+    final editions=<Map<String,dynamic>>[],seen=<String>{};
+    var page=1;
+    while(true){
+      final endpoint=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'editionGroup':row['premiereGroup'].toString(),'page':'$page'});
+      final response=await _mayaCatalogRequest(user,(token)=>http.get(endpoint,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:18)));
+      if(!context.mounted||FirebaseAuth.instance.currentUser?.uid!=uid)return;
+      if(response.statusCode!=200||response.bodyBytes.length>512*1024)throw StateError('Editions unavailable');
+      final data=jsonDecode(response.body);
+      if(data is! Map||data['success']!=true||data['items'] is! List)throw StateError('Invalid editions');
+      editions.addAll((data['items'] as List).whereType<Map>().where((x)=>x['premiereGroup']==row['premiereGroup']&&x['playbackAvailable']==true&&x['id'] is String&&!_premiereRowDeleted(uid,x)&&seen.add(x['id'] as String)).map((x)=>Map<String,dynamic>.from(x)));
+      final next=data['nextPage'];
+      if(next is! int||next<=page)break;
+      page=next;
+    }
+    if(editions.isEmpty)throw StateError('No available editions');
+    final episodes=<String,List<Map<String,dynamic>>>{};
+    for(final item in editions){episodes.putIfAbsent(item['editionEpisode']?.toString()??item['id'].toString(),()=>[]).add(item);}
+    List<Map<String,dynamic>>? choices=episodes.values.first;
+    if(episodes.length>1||const {'series','anime'}.contains(row['category'])){
+      choices=await showModalBottomSheet<List<Map<String,dynamic>>>(context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,builder:(sheet)=>SafeArea(child:ConstrainedBox(
+        constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(sheet).height*.75),
+        child:ListView(shrinkWrap:true,children:[
+          ListTile(title:Text(row['title'].toString(),style:const TextStyle(fontWeight:FontWeight.bold)),subtitle:Text('${episodes.length} available episode groups')),
+          for(final group in episodes.values)ListTile(
+            leading:const Icon(Icons.play_circle_outline,color:AppThemes.kGreen),
+            title:Text(group.first['episodeStart'] is int?'Season ${group.first['season']??'—'} · Episode ${group.first['episodeStart']}${group.first['combined']==true?'–${group.first['episodeEnd']}':''}':group.first['title'].toString()),
+            subtitle:Text('${group.length} source editions'),
+            onTap:()=>Navigator.pop(sheet,group)),
+        ]),
+      )));
+    }
+    if(choices==null||!context.mounted||FirebaseAuth.instance.currentUser?.uid!=uid)return;
+    final selected=choices.first;
+    await _mayaOpenVerifiedPremiere(context,{...selected,'_editionSelected':true,'editions':choices},uid);
+  }catch(_){
+    if(context.mounted&&FirebaseAuth.instance.currentUser?.uid==uid)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Available editions could not be loaded. Refresh and retry.')));
+  }
+}
+
 Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic> row, String uid) async {
+  if(row['premiereGroup'] is String&&row['_editionSelected']!=true&&row['draft']!=true){await _mayaOpenPremiereGroup(context,row,uid);return;}
   if(FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,row))return;
   if(row['draft']==true){
     final link=Uri.tryParse(row['messageUrl']?.toString()??'');
@@ -1206,6 +1250,8 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
         title:row['title']?.toString()??'Telegram',videosOnly:true,premiereAds:true,
         premierePoster: () => _premiereMatchingPoster(row),
         premiereQuality: row['quality']?.toString() ?? '',
+        premiereInitialId:row['id'] as String,
+        premiereEditions:(row['editions'] as List? ?? const []).whereType<Map>().map((x)=>Map<String,dynamic>.from(x)).toList(),
         shareVideo:(context) => _mayaCatalogShareSheet(context,
           Uri.https('www.mayajaal.online', '/premiere/${row['id']}'), row['title']?.toString() ?? 'MayaJaal Premiere',
           telegramPost: message))));
@@ -1357,7 +1403,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       await _loadPremiereDeletions(user!.uid);
       Future<http.Response> request(bool owner)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{
         'category':_category,'q':_search.text.trim(),'page':'$page',
-        if(owner)'view':'owner' else 'ready':'1',if(!owner)'sort':'release',
+        if(owner)'view':'owner' else 'ready':'1',if(!owner)'sort':'release',if(!owner)'grouped':'1',
       }),headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
       // Everyone starts with the same public, reviewed catalog. Owner preview is explicit.
       final response=await request(_ownerPreview);
@@ -1439,6 +1485,11 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   }
 
   String _details(Map<String, dynamic> row) {
+    if(row['premiereGroup'] is String){
+      final qualities=(row['qualities'] as List? ?? const []).join(' / ');
+      final languages=(row['languages'] as List? ?? const []).join(' / ');
+      return [if(const {'series','anime'}.contains(row['category']))'${row['episodeCount']??1} episodes',if(qualities.isNotEmpty)qualities,if(languages.isNotEmpty)languages].join(' · ');
+    }
     final bytes = row['size'];
     final size = bytes is num && bytes > 0
         ? (bytes / (1024 * 1024)).toStringAsFixed(1) + ' MiB' : '';
@@ -1664,7 +1715,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       int? page=1;
       for(var attempt=0;attempt<4&&page!=null&&rows.length<12;attempt++){
         final current=page;
-        final response=await getPage({'category':'all','page':'$current','ready':'1','sort':'release'});
+        final response=await getPage({'category':'all','page':'$current','ready':'1','sort':'release','grouped':'1'});
         if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
         if(response.statusCode==401||response.statusCode==403){setState(()=>_items=[]);return;}
         if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
@@ -1924,7 +1975,7 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
     final token=await user?.getIdToken();
     if(token==null||user?.uid!=_uid)return [];
     await _loadPremiereDeletions(user!.uid);
-    final uri=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'q':widget.query,'category':'all','page':'1','ready':'1','sort':'release'});
+    final uri=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'q':widget.query,'category':'all','page':'1','ready':'1','sort':'release','grouped':'1'});
     final response=await http.get(uri,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
     if(_auth?.currentUser?.uid!=_uid||response.statusCode!=200||response.bodyBytes.length>512*1024)return [];
     final data=jsonDecode(response.body);

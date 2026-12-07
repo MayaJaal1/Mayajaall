@@ -17,6 +17,7 @@ import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
 import 'package:path_provider/path_provider.dart';
 import 'main.dart' show NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, MayaDownload, MayaDownloadsScreen, MayaPublicDownloads, mayaTelegramLinkScreen, mayaTelegramCanOpenLink, mayaTelegramPostsDeleted, mayaCreateCatalogReferral;
 import 'maya_ads.dart';
+import 'maya_media_choices.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
@@ -282,12 +283,13 @@ class MayaTelegramNativeScreen extends StatefulWidget {
   final bool videosOnly, groupsOnly, premiereAds;
   final String? catalogReferral;
   final Future<String?> Function()? premierePoster;
-  final String premiereQuality;
+  final String premiereQuality, premiereInitialId;
+  final List<Map<String,dynamic>> premiereEditions;
   final Future<void> Function(BuildContext)? shareVideo;
   final VoidCallback? onExit;
   final ValueChanged<bool>? onChatVisibilityChanged;
   const MayaTelegramNativeScreen({super.key, this.messageUrl='',
-    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.premierePoster,this.premiereQuality = '',this.shareVideo,this.onExit,this.onChatVisibilityChanged});
+    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.premierePoster,this.premiereQuality = '',this.premiereInitialId='',this.premiereEditions=const [],this.shareVideo,this.onExit,this.onChatVisibilityChanged});
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
@@ -334,6 +336,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   StreamSubscription<Map<String,dynamic>>? _messageSub;
   StreamSubscription<User?>? _userSub;
   _TelegramRangeStream? _range;
+  final _editionRanges=<String,_TelegramRangeStream>{};
+  final _editionUrls=<String,Uri>{};
   String _state='',_status='Connecting to Telegram…';
   final _search=TextEditingController();
   List<Map<String,dynamic>> _chats=[],_messages=[];
@@ -1542,6 +1546,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _range = null;
     if (_valid) setState(() { _opening = false; _status = ''; });
     await range?.close();
+    await _closeEditionRanges();
   }
   Future<Map<String,dynamic>> _formatted(String text)async{
     try{
@@ -2325,6 +2330,40 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       ]))),
     ]);
   }
+  Future<void> _closeEditionRanges({String? keep}) async {
+    final ids=_editionRanges.keys.where((id)=>id!=keep).toList();
+    for(final id in ids){final range=_editionRanges.remove(id);_editionUrls.remove(id);await range?.close();}
+  }
+  Future<Uri> _resolvePremiereEdition(String id) async {
+    if(!_valid||FirebaseAuth.instance.currentUser?.uid!=widget.uid||!widget.premiereEditions.any((x)=>x['id']==id))throw StateError('Edition unavailable');
+    final cached=_editionUrls[id];if(cached!=null)return cached;
+    final generation=_videoOpenGeneration;
+    final user=FirebaseAuth.instance.currentUser;
+    final token=await user?.getIdToken();
+    if(token==null||!_valid||generation!=_videoOpenGeneration)throw StateError('Session closed');
+    final response=await http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'playback':id}),
+      headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:18));
+    if(response.statusCode!=200||response.bodyBytes.length>16384)throw StateError('Edition unavailable');
+    final data=jsonDecode(response.body);
+    final link=data is Map&&data['success']==true&&data['playbackMode']=='telegram'?Uri.tryParse(data['messageUrl']?.toString()??''):null;
+    if(link==null||link.scheme!='https'||link.host!='t.me'||link.hasPort||link.userInfo.isNotEmpty||link.hasQuery||link.hasFragment||!RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$').hasMatch(link.path))throw StateError('Invalid edition');
+    if(!_valid||generation!=_videoOpenGeneration)throw StateError('Session closed');
+    final info=await _td.request('getMessageLinkInfo',{'url':link.toString()},const Duration(seconds:12));
+    if(!_valid||generation!=_videoOpenGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
+    final message=info['message'];
+    if(message is! Map||message['can_be_saved']!=true)throw StateError('Media access unavailable');
+    final typed=Map<String,dynamic>.from(message);
+    final media=_videoMedia(typed),file=_videoFile(typed);
+    if(media==null||file is! Map||file['id'] is! int||file['size'] is! int||(file['size'] as int)<=0)throw StateError('Invalid video');
+    final declared=media['mime_type']?.toString()??'',name=media['file_name']?.toString().toLowerCase()??'';
+    final mime=declared.startsWith('video/')?declared:name.endsWith('.mkv')?'video/x-matroska':name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':'video/mp4';
+    final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
+    try{
+      final url=await range.start();
+      if(!_valid||generation!=_videoOpenGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
+      _editionRanges[id]=range;_editionUrls[id]=url;return url;
+    }catch(_){await range.close();rethrow;}
+  }
   Future<Map<String,dynamic>> _resolvePremiereMessage() async {
     // Use only the viewer's existing Telegram permissions; no join requests.
     final info=await _td.request('getMessageLinkInfo',{'url':widget.messageUrl}, const Duration(seconds: 12));
@@ -2372,6 +2411,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         const Duration(seconds: 5)).then<void>((_) {}, onError: (Object _) {}));
       final url=await range.start();
       if (!_valid || !identical(_range, range)) return;
+      if(widget.premiereInitialId.isNotEmpty){_editionRanges[widget.premiereInitialId]=range;_editionUrls[widget.premiereInitialId]=url;}
       final title = _videoTitle.trim().isNotEmpty ? _videoTitle.trim() : widget.title;
       final sourceChat = typed['chat_id'];
       final sourceMessage = typed['id'];
@@ -2385,6 +2425,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         catalogReferral: widget.catalogReferral, onTelegramShare: share,
         telegramAdsAllowed: _communityAds || widget.premiereAds,
         sourceDuration: Duration(seconds: seconds),
+        premiereInitialId:widget.premiereInitialId,premiereEditions:widget.premiereEditions,
+        resolvePremiereEdition:widget.premiereEditions.length>1?_resolvePremiereEdition:null,
+        retainPremiereEdition:(id)=>_closeEditionRanges(keep:id),
       );
       await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) {
         if (direct) return player;
@@ -2435,6 +2478,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _input.dispose();_lastName.dispose();_search.dispose();_compose.dispose();
     unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());unawaited(_messageSub?.cancel());
     unawaited(_range?.close());
+    unawaited(_closeEditionRanges());
     _releaseSession();
     super.dispose();
   }
