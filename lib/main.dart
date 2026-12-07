@@ -1069,19 +1069,25 @@ Widget buildMediaThumbnail(
 // ═══════════════════════════════════════════════════════════════════════════════
 class TeraBoxResolver {
   static const endpoint = String.fromEnvironment('MAYAJAAL_TERABOX_RESOLVER');
+  static const hosts = {'terabox.com','1024terabox.com','freeterabox.com',
+    'teraboxapp.com','terabox.club','terabox.link','1024tera.com','terabox.app',
+    '4funbox.com','mirrobox.com','nephobox.com','terabox.fun','teraboxlink.com',
+    'terasharelink.com','teraboxshare.com','terasharefile.com','terafileshare.com',
+    'momerybox.com','tibibox.com'};
+  static const queryPaths = {'/sharing/link','/s','/wap/share/filelist',
+    '/chinese/sharing/link'};
 
   static bool isTeraBoxLink(String url) {
     final uri = Uri.tryParse(url);
     if (uri == null || !const {'https','http'}.contains(uri.scheme) ||
         uri.userInfo.isNotEmpty || uri.hasPort) return false;
     final host = uri.host.toLowerCase();
-    const hosts = {'terabox.com','1024terabox.com','freeterabox.com',
-      'teraboxapp.com','terabox.club','terabox.link','1024tera.com',
-      'terabox.app','4funbox.com','mirrobox.com','nephobox.com'};
     if (!hosts.any((h) => host == h || host == 'www.$h')) return false;
-    return RegExp(r'^/s/[A-Za-z0-9_-]+/?$').hasMatch(uri.path) ||
-      (const {'/sharing/link','/s'}.contains(uri.path) &&
-        RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(uri.queryParameters['surl'] ?? ''));
+    final path = uri.path.replaceFirst(RegExp(r'/$'), '');
+    return RegExp(r'^/s/[A-Za-z0-9_-]{1,200}$').hasMatch(path) ||
+      (queryPaths.contains(path) &&
+        uri.queryParametersAll['surl']?.length == 1 &&
+        RegExp(r'^[A-Za-z0-9_-]{1,200}$').hasMatch(uri.queryParameters['surl'] ?? ''));
   }
 
   static Future<Map<String, String>> resolve(String teraboxUrl) async {
@@ -1090,7 +1096,7 @@ class TeraBoxResolver {
       if (api == null || api.scheme != 'https' || api.host.isEmpty) {
         return {
           'success': 'false',
-          'error': 'TeraBox playback is temporarily unavailable.',
+          'error': 'TeraBox resolver is not configured in this app build.',
         };
       }
       if (!isTeraBoxLink(teraboxUrl)) {
@@ -5304,15 +5310,7 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
           ..loadRequest(Uri.parse(widget.initialUrl));
   }
 
-  static const _teraBoxHosts = {
-    'terabox.com',
-    '1024terabox.com',
-    'freeterabox.com',
-    'teraboxapp.com',
-    'terabox.club',
-    'terabox.link',
-    '1024tera.com', 'terabox.app', '4funbox.com', 'mirrobox.com', 'nephobox.com',
-  };
+  static const _teraBoxHosts = TeraBoxResolver.hosts;
 
   static final _telegramLinkHandler = '''
     (() => {
@@ -5326,8 +5324,8 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
         const url = new URL(anchor.href, location.href);
         if (!['https:', 'http:'].includes(url.protocol)) return;
         if (!hosts.some(host => url.hostname === host ||
-            url.hostname.endsWith('.' + host))) return;
-        if (!url.pathname.startsWith('/s/')) return;
+            url.hostname === 'www.' + host)) return;
+        if (!url.pathname.startsWith('/s/') && !url.searchParams.has('surl')) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         MayaJaalTelegramLink.postMessage(url.href);
@@ -5337,16 +5335,7 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
 
   bool _openTeraBoxLink(String url) {
     final uri = Uri.tryParse(url);
-    if (!mounted ||
-        uri == null ||
-        (uri.scheme != 'https' && uri.scheme != 'http') ||
-        uri.userInfo.isNotEmpty ||
-        uri.pathSegments.length < 2 ||
-        uri.pathSegments.first != 's' ||
-        uri.pathSegments[1].isEmpty ||
-        !_teraBoxHosts.any(
-          (host) => uri.host == host || uri.host.endsWith('.$host'),
-        )) {
+    if (!mounted || uri == null || !TeraBoxResolver.isTeraBoxLink(url)) {
       return false;
     }
     if (!_openingTeraBox) _playTeraBoxLink(uri);
@@ -8116,7 +8105,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     } else {
       final source = Uri.tryParse(widget.targetUrl);
       if (source == null || !_isMayaVideoLink(source)) {
-        _resolveError = 'This source is not supported for direct playback. Use a supported video share link.';
+        final host = source?.host ?? '';
+        _resolveError = host.isEmpty
+          ? 'Invalid video link. Copy the complete share URL.'
+          : 'Direct playback is not supported for $host. Copy the original video share link.';
         _startCountdown();
         return;
       }
@@ -10097,7 +10089,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
       match.group(0)!.replaceFirst(RegExp(r'[.,;!?)]+$'), ''),
     );
     if (uri == null) return;
-    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri)) {
+    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri) || TeraBoxResolver.isTeraBoxLink(uri.toString())) {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => _mayaLinkScreen(uri.toString())),
       );
