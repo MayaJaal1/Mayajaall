@@ -73,4 +73,18 @@ void main(){
     expect(mayaPremiereArtworkQuery({'title':'2012','year':'2009'}).title,'2012');
     expect(mayaPremiereArtworkQuery({'title':'नया.सफर.2026.720p.mkv'}).title,'नया सफर');
   });
+  test('language and bracketed line tags do not become part of the poster title',(){
+    for(final language in ['Japanese (Line)','Marathi','Korean [Dubbed]','Hindi (Clean)']){
+      final row={'title':'Godzilla Minus Zero (2026) $language HDTC 1080p x264 AAC'};
+      final q=mayaPremiereArtworkQuery(row);
+      expect(q.title,'Godzilla Minus Zero');
+      expect(q.year,'2026');
+      expect(mayaPremierePosterUrl([
+        {'title':'Godzilla Minus Zero','year':'2023','poster':'https://image.tmdb.org/t/p/w500/wrong.jpg'},
+        {'title':'Godzilla Minus Zero','year':'2026','poster':'https://image.tmdb.org/t/p/w500/right.jpg'}
+      ],row),'https://image.tmdb.org/t/p/w780/right.jpg');
+    }
+    expect(mayaPremiereArtworkQuery({'title':'Gondhal (2026) Hindi HDTC 1080p x264 AVC AAC CineVood'}).title,'Gondhal');
+  });
+
 }

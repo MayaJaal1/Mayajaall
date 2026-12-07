@@ -1787,23 +1787,31 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   final task = () async {
     try {
       final candidates = <Map<String,dynamic>>[];
-      final queries = <String>{query.title, if(query.year.isNotEmpty) '${query.title} ${query.year}'};
-      for(final term in queries) {
+      void collect(MayaCatalogPage page) {
+        candidates.addAll(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
+          .map((item)=> <String,dynamic>{'title':item.title,'year':item.year,'poster':item.poster}));
+      }
+      Future<String?> search(String term,MayaCatalogKind scope) async {
         try {
-          final page = await MayaCatalogRepository.shared.page(query: term, kind: kind)
-              .timeout(const Duration(seconds: 12));
-          candidates.addAll(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
-            .map((item)=> <String,dynamic>{'title':item.title,'year':item.year,'poster':item.poster}));
+          await for(final page in MayaCatalogRepository.shared.watchPage(query:term,kind:scope)
+              .timeout(const Duration(seconds:15))) {
+            collect(page);
+            // A known year can be matched immediately, without waiting for
+            // unrelated slow providers. Unknown years need the complete set.
+            final match=mayaPremierePosterUrl(candidates,row);
+            if(query.year.isNotEmpty&&match!=null)return match;
+          }
         } catch (_) {}
+        return mayaPremierePosterUrl(candidates,row);
       }
-      final match=mayaPremierePosterUrl(candidates,row);
-      if(match!=null)return match;
-      if(kind!=MayaCatalogKind.all) {
-        final page=await MayaCatalogRepository.shared.page(query:query.title,kind:MayaCatalogKind.all)
-          .timeout(const Duration(seconds:12));
-        return mayaPremierePosterUrl(page.items.where((item)=>item.kind==kind)
-          .map((item)=><String,dynamic>{'title':item.title,'year':item.year,'poster':item.poster}),row);
+      final words=query.title.split(RegExp(r'\s+')).where((s)=>s.isNotEmpty).toList();
+      final terms=<String>{query.title,if(query.year.isNotEmpty) '${query.title} ${query.year}',
+        if(words.length>2) words.take(2).join(' ')};
+      for(final term in terms){
+        final match=await search(term,kind);
+        if(match!=null)return match;
       }
+      if(kind!=MayaCatalogKind.all)return await search(query.title,MayaCatalogKind.all);
     } catch (_) {}
     return null;
   }();
@@ -1816,11 +1824,32 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
 class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
   late Future<Uint8List?> _image;
   late Future<String?> _poster;
+  Timer? _retry;
+  int _attempt=0;
+  int _requestGeneration=0;
+  void _reload({bool reset=false}) {
+    _retry?.cancel();
+    if(reset)_attempt=0;
+    final generation=++_requestGeneration;
+    _image=_fetch();
+    _poster=_premiereMatchingPoster(widget.row);
+    final image=_image,poster=_poster;
+    unawaited(() async {
+      final data=await image;
+      final url=await poster;
+      if(!mounted||generation!=_requestGeneration||data!=null||url!=null||_attempt>=2)return;
+      _retry=Timer(Duration(seconds: _attempt==0?8:30),(){
+        if(!mounted||generation!=_requestGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)return;
+        setState((){_attempt++;_reload();});
+      });
+    }());
+  }
+  @override
+  void dispose(){_retry?.cancel();_requestGeneration++;super.dispose();}
   @override
   void initState() {
     super.initState();
-    _image = _fetch();
-    _poster = _premiereMatchingPoster(widget.row);
+    _reload(reset:true);
   }
   @override
   void didUpdateWidget(covariant _MayaOwnerCatalogThumb oldWidget) {
@@ -1829,8 +1858,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
         oldWidget.version != widget.version || oldWidget.ownerPreview != widget.ownerPreview || oldWidget.row['category'] != widget.row['category'] ||
         oldWidget.row['thumbnailAvailable'] != widget.row['thumbnailAvailable'] ||
         mayaPremiereArtworkQuery(oldWidget.row) != mayaPremiereArtworkQuery(widget.row)) {
-      _image = _fetch();
-      _poster = _premiereMatchingPoster(widget.row);
+      _reload(reset:true);
     }
   }
   Future<Uint8List?> _fetch() {
@@ -1849,11 +1877,11 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
     width: widget.width, height: widget.height,
     child: ClipRRect(
       borderRadius: BorderRadius.circular(8),
-      child: FutureBuilder<String?>(future: _poster, builder: (context, poster) {
+      child: FutureBuilder<String?>(key:ValueKey(_poster),future: _poster, builder: (context, poster) {
         if(FirebaseAuth.instance.currentUser?.uid != widget.uid) {
           return const Center(child: Icon(Icons.movie_outlined));
         }
-        Widget fallback() => FutureBuilder<Uint8List?>(future:_image,builder:(context,snapshot){
+        Widget fallback() => FutureBuilder<Uint8List?>(key:ValueKey(_image),future:_image,builder:(context,snapshot){
           if(FirebaseAuth.instance.currentUser?.uid != widget.uid)return const SizedBox.shrink();
           final data=snapshot.data;
           if(data==null)return const Center(child:Icon(Icons.movie_outlined,color:Colors.white38));
@@ -1863,7 +1891,11 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
         final online=poster.data;
         // Internet artwork wins even when Telegram supplies valid thumbnail bytes.
         if(online!=null)return Image.network(online,fit:widget.fit,gaplessPlayback:false,
-          errorBuilder:(_,__,___)=>fallback());
+          errorBuilder:(_,__,___){
+            final smaller=online.replaceFirst('/t/p/w780/','/t/p/w500/');
+            return Image.network(smaller,fit:widget.fit,gaplessPlayback:false,
+              errorBuilder:(_,__,___)=>fallback());
+          });
         return fallback();
       }),
     ),
