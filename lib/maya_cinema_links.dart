@@ -63,7 +63,7 @@ class MayaCinemaLinkResolver {
         if (binary || format == 'hls') continue;
         final text = utf8.decode(bytes, allowMalformed: true);
         final document = html.parse(text);
-        if (document.querySelector('input[name="g-recaptcha-response"],input[name="h-captcha-response"],form[action*="login"],#captcha,.cf-turnstile,.g-recaptcha,.h-captcha,[data-sitekey]') != null ||
+        if (document.querySelector('input[type="password"],input[name="g-recaptcha-response"],input[name="h-captcha-response"],form[action*="login"],#captcha,.cf-turnstile,.g-recaptcha,.h-captcha,[data-sitekey]') != null ||
             RegExp(r'verify you are human|access denied|password required', caseSensitive: false).hasMatch(document.querySelector('title')?.text ?? '')) continue;
         if (uri.host == 'files.indi-share.com') {
           for (final form in document.querySelectorAll('form[action]')) {
@@ -150,5 +150,20 @@ class MayaCinemaLinkResolver {
     final data = jsonDecode(utf8.decode(bytes));
     return data is Map && data['status'] == 'success' && data['url'] is String
       ? MayaCatalogProviders.publicMediaUri(data['url'] as String, page) : null;
+  }
+}
+
+
+/// Public OpenFile share pages, not login pages or unrelated lookalike hosts.
+/// Resolve only the media or download URLs advertised by the public page.
+class MayaOpenFileResolver {
+  static bool isShareUri(Uri? uri) =>
+      uri != null && MayaCinemaMedia.publicHttps(uri) &&
+      const {'openfile.one', 'www.openfile.one'}.contains(uri.host) &&
+      !uri.hasFragment && RegExp(r'^/s/[A-Za-z0-9_-]{8,128}/?$').hasMatch(uri.path);
+
+  static Future<MayaCinemaMedia?> resolve(Uri uri, {http.Client? client}) async {
+    if (!isShareUri(uri)) return null;
+    return MayaCinemaLinkResolver.resolve([uri], source: uri, client: client);
   }
 }

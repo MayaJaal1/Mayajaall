@@ -4458,7 +4458,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   String _buildUrlFromLink(Uri uri) {
     final referralId = _mayaCatalogShareId(uri);
     if (referralId != null) return '$kBackendBaseUrl/cinema-share/$referralId';
-    if (MayaCatalogSource.isWatchUri(uri)) return uri.toString();
+    if (MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri)) return uri.toString();
     final channelId = _mayaChannelId(uri);
     if (channelId != null) return '$kBackendBaseUrl/channel/$channelId';
     String videoId = '';
@@ -5617,7 +5617,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             break;
           }
           if (uri != null &&
-              (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri))) {
+              (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri))) {
             _openedShare=true;
             Navigator.of(context).push<void>(
               MaterialPageRoute(
@@ -7991,6 +7991,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _rawId = '';
   String _token = '';
   bool _isTeraBox = false;
+  bool _isOpenFile = false;
+  MayaCinemaMedia? _openFileMedia;
   bool _isCinema = false;
   MayaCinemaSession? _previewCinema;
   bool _previewHandedOff = false;
@@ -8068,6 +8070,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       return;
     }
     _isTeraBox = TeraBoxResolver.isTeraBoxLink(widget.targetUrl);
+    _isOpenFile = MayaOpenFileResolver.isShareUri(Uri.tryParse(widget.targetUrl));
 
     _isCinema = MayaCatalogSource.isWatchUri(Uri.tryParse(widget.targetUrl));
     if (_isCinema) {
@@ -8078,6 +8081,12 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'',exclusive:true);
       unawaited(_loadCinemaPreview());
       unawaited(_loadPreparedCinemaFacts(_previewCinema!));
+    } else if (_isOpenFile) {
+      _rawId = 'openfile_${Uri.parse(widget.targetUrl).pathSegments[1]}';
+      if (widget.initialTitle.isEmpty) _videoTitle = 'OpenFile Video';
+      _uploaderName = 'OpenFile';
+      _startCountdown();
+      unawaited(_prepareOpenFile());
     } else if (_isTeraBox) {
       _rawId = 'terabox_stream_${DateTime.now().millisecondsSinceEpoch}';
       _videoTitle = 'TeraBox Video';
@@ -8097,6 +8106,29 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       _startCountdown();
       _secureInit();
     }
+  }
+
+  Future<void> _prepareOpenFile() async {
+    if (!mounted) return;
+    setState(() { _isResolving = true; _resolveError = ''; });
+    MayaCinemaMedia? media;
+    try {
+      if (await SecurityGuard.validateSession()) {
+        media = await MayaOpenFileResolver.resolve(Uri.parse(widget.targetUrl));
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    final result = media;
+    setState(() {
+      _isResolving = false;
+      _openFileMedia = result;
+      if (result == null) {
+        _resolveError = 'OpenFile did not provide a public playable video. Reopen the link to retry.';
+        return;
+      }
+      _streamUrl = result.url.toString();
+      if (result.fileSizeBytes > 0) _videoSize = VideoMetaResolver.formatSize(result.fileSizeBytes);
+    });
   }
 
   Future<void> _secureInitForTeraBox() async {
@@ -8448,7 +8480,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       }
       return;
     }
-    if (!_isTeraBox && _streamUrl.isEmpty) {
+    if (!_isTeraBox && !_isOpenFile && _streamUrl.isEmpty) {
       _loadingPlayback = true;
       try {
         if (await SecurityGuard.validateSession()) {
@@ -8493,6 +8525,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             builder:
                 (_) => NativeVideoPlayerScreen(
                   videoUrl: _streamUrl,
+                  playbackHeaders: _openFileMedia?.headers ?? const {},
+                  playbackFormat: _openFileMedia?.format ?? '',
                   title: _videoTitle,
                   uploader: _uploaderName,
                   sourcePageUrl: widget.targetUrl,
@@ -8740,7 +8774,7 @@ bool mayaTelegramCanOpenLink(Uri target) {
   if(target.scheme!='https'||target.userInfo.isNotEmpty||target.port!=443)return false;
   return _mayaCatalogShareId(target)!=null||_mayaChannelId(target)!=null||
     ((target.host=='mayajaal.online'||target.host=='www.mayajaal.online')&&target.path.startsWith('/v/'))||
-    MayaCatalogSource.isWatchUri(target)||TeraBoxResolver.isTeraBoxLink(target.toString());
+    MayaCatalogSource.isWatchUri(target)||MayaOpenFileResolver.isShareUri(target)||TeraBoxResolver.isTeraBoxLink(target.toString());
 }
 Widget mayaTelegramLinkScreen(String target) => _mayaLinkScreen(target);
 
@@ -10028,7 +10062,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
       match.group(0)!.replaceFirst(RegExp(r'[.,;!?)]+$'), ''),
     );
     if (uri == null) return;
-    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri)) {
+    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri)) {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => _mayaLinkScreen(uri.toString())),
       );
@@ -12992,6 +13026,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   int _quarterTurns = 0;
   bool get _social => _isSocialLink(widget.sourcePageUrl);
+  bool get _openFile => MayaOpenFileResolver.isShareUri(Uri.tryParse(widget.sourcePageUrl));
   bool get _cinema => MayaCatalogSource.isWatchUri(Uri.tryParse(widget.sourcePageUrl));
   late Map<String, String> _playbackHeaders = Map.of(widget.playbackHeaders);
   late String _playbackFormat = widget.playbackFormat;
@@ -13186,7 +13221,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     );
     if (widget.privateTelegram) {
       unawaited(_loadRelatedVideos());
-    } else if (!_social && !_channelVideo && !_cinema) {
+    } else if (!_social && !_channelVideo && !_cinema && !_openFile) {
       _startStatsListeners();
       _fetchOwner().then((_) => _loadRelatedVideos());
       _fetchVideoMeta();
@@ -13393,7 +13428,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       'title': widget.title,
       'uploader': widget.uploader,
       'thumbnail': widget.thumbnailUrl,
-      'streamUrl': _cinema ? '' : (_qualityUrl ?? widget.videoUrl),
+      'streamUrl': (_cinema || _openFile) ? '' : (_qualityUrl ?? widget.videoUrl),
       'time': DateTime.now().toIso8601String(),
     });
     unawaited(_loadRelatedVideos());
@@ -13460,7 +13495,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
 
   Future<void> _reportViewToBackend() async {
-    if (widget.privateTelegram || _social || _channelVideo || _cinema || _viewReported || _viewReportInFlight ||
+    if (widget.privateTelegram || _social || _channelVideo || _cinema || _openFile || _viewReported || _viewReportInFlight ||
         _viewReportAttempts >= 4) return;
     if (DateTime.now().isBefore(_nextViewReport)) return;
     _viewReportInFlight = true;
@@ -13572,7 +13607,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (widget.privateTelegram && referral == null) return;
     _watchTimer?.cancel();
     _watchTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted || (referral == null && (_social || _channelVideo || _cinema))) return;
+      if (!mounted || (referral == null && (_social || _channelVideo || _cinema || _openFile))) return;
       if (referral != null) {
         if (_viewReported) return;
         final active = _canMeasureCatalogWatch;
@@ -14033,6 +14068,20 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       }
     }
     final sourcePage = Uri.tryParse(widget.sourcePageUrl);
+    if (_openFile && (refreshLink || realVideoUrl.isEmpty)) {
+      MayaCinemaMedia? media;
+      try { media = await MayaOpenFileResolver.resolve(sourcePage!); } catch (_) {}
+      if (!mounted || attempt != _playbackAttempt) return;
+      if (media == null) {
+        setState(() { _hasError = true; _streamError = 'OpenFile video unavailable. Retry the public share link.'; });
+        return;
+      }
+      realVideoUrl = media.url.toString();
+      _qualityUrl = realVideoUrl;
+      _playbackHeaders = Map.of(media.headers);
+      _playbackFormat = media.format;
+      if (media.fileSizeBytes > 0) _videoSize = VideoMetaResolver.formatSize(media.fileSizeBytes);
+    }
     if (refreshLink && sourcePage != null && _isMayaVideoLink(sourcePage)) {
       try {
         realVideoUrl = (await _refreshPlaybackLink(sourcePage)).toString();
@@ -14887,6 +14936,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       }
       return;
     }
+    if (_openFile) {
+      await Share.share(widget.sourcePageUrl);
+      return;
+    }
     if (!_social && !_cinema) await FirebaseService.recordShare(widget.videoId);
     if (!mounted) return;
 
@@ -15090,7 +15143,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       return;
     }
     final url = _mediaLink(_qualityUrl ?? widget.videoUrl);
-    if (url == null || url.path.endsWith('.m3u8')) {
+    if (url == null || url.path.endsWith('.m3u8') || (_openFile && !const {'mp4', 'mkv', 'webm'}.contains(_playbackFormat))) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('This source does not provide a downloadable file.'),
@@ -15110,6 +15163,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         url,
         widget.title,
         thumbnail: widget.thumbnailUrl,
+        headers: _openFile ? _playbackHeaders : const {},
+        verifiedFormat: _openFile ? _playbackFormat : '',
       ),
     );
     await Navigator.of(

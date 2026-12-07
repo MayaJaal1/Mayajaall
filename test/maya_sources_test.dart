@@ -171,6 +171,37 @@ void main() {
     expect(result?.headers.containsKey('Cookie'),isFalse);
     expect(result?.headers.toString(),isNot(contains('issued_token')));
   });
+  test('OpenFile supports public share IDs and rejects lookalike hosts', () {
+    for (final url in ['https://openfile.one/s/8c10fea43000423fad1d3152acafbc09',
+      'https://www.openfile.one/s/anotherShare123/']) {
+      expect(MayaOpenFileResolver.isShareUri(Uri.parse(url)), isTrue);
+    }
+    for (final url in ['https://openfile.one.evil.test/s/abcdefgh',
+      'https://openfile.one/login', 'http://openfile.one/s/abcdefgh',
+      'https://u:p@openfile.one/s/abcdefgh']) {
+      expect(MayaOpenFileResolver.isShareUri(Uri.parse(url)), isFalse);
+    }
+  });
+  test('OpenFile follows public advertised media and validates actual bytes', () async {
+    final source = Uri.https('openfile.one', '/s/abcdefgh1234');
+    final client = MockClient((request) async {
+      if (request.url == source) return page('<video><source src="https://cdn.example.com/file"></video>');
+      expect(request.url.host, 'cdn.example.com');
+      expect(request.headers['referer'], source.toString());
+      return http.Response.bytes(mediaBytes, 200, headers: {'content-type':'video/mp4','content-length':'12'});
+    });
+    final media = await MayaOpenFileResolver.resolve(source, client: client);
+    expect(media?.format, 'mp4');
+    expect(media?.url.host, 'cdn.example.com');
+  });
+  test('OpenFile does not follow links on password-protected pages', () async {
+    final source = Uri.https('openfile.one', '/s/abcdefgh1234');
+    final client = MockClient((request) async {
+      expect(request.url, source);
+      return page('<input type="password"><a download href="/file.mp4">Download</a>');
+    });
+    expect(await MayaOpenFileResolver.resolve(source, client: client), isNull);
+  });
   test('Matroska without a filename is recognized by its EBML document type', () {
     final bytes = [0x1a,0x45,0xdf,0xa3,0x42,0x82,0x88,...ascii.encode('matroska')];
     expect(MayaCinemaProbe.formatForBytes(bytes,uri:Uri.https('cdn.example.com','/file')),'mkv');
