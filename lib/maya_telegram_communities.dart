@@ -78,7 +78,7 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
               const SizedBox(height:12),
               TextField(enabled:!creating&&!uncertain,minLines:4,maxLines:6,maxLength:255,onChanged:(text)=>description=text,
                 decoration:const InputDecoration(labelText:'Description (optional)',alignLabelWithHint:true)),
-              Text('Created directly in your Telegram account. You can add a public username, photo and members from Manage after creation.',
+              Text('Private by default. Created directly in your Telegram account. Add a public username only if you choose to make it public. Photo and members are available in Manage.',
                 style:const TextStyle(color:Colors.white60,height:1.4)),
               if(creating)const Padding(padding:EdgeInsets.only(top:18),child:LinearProgressIndicator()),
               if(error.isNotEmpty)Padding(padding:const EdgeInsets.only(top:16),
@@ -91,7 +91,7 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
       final id=created['id'] as int;
       _ownedChannels[id]=true;
       setState((){
-        _search.clear();_searchResults=[];_chatFilter='All';
+        _search.clear();_searchResults=[];_chatFilter='All';_chatListOffset=0;
         _chats=[created!,..._chats.where((chat)=>chat['id']!=id)];
       });
       _communityNotice(channel?'Channel created on Telegram.':'Group created on Telegram.');

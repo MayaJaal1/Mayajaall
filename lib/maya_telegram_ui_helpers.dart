@@ -25,6 +25,13 @@ class MayaTelegramCountry {
   }
 }
 class MayaTelegramUi{
+  static List<String> recentSearches(Iterable<String> previous,String query){
+    final clean=query.trim();
+    if(clean.length<2)return previous.take(20).toList();
+    final value=clean.length>120?clean.substring(0,120):clean;
+    return [value,...previous.where((v)=>v.toLowerCase()!=value.toLowerCase())].take(20).toList();
+  }
+
   static Map<String,dynamic> createCommunityFields({
     required String title,required String description,required bool channel,
   }){

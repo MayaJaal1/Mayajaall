@@ -1,6 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_telegram_ui_helpers.dart';
 void main(){
+  test('recent searches are unique, ordered and bounded',(){
+    expect(MayaTelegramUi.recentSearches(['Movies','News'],' movies '),['movies','News']);
+    expect(MayaTelegramUi.recentSearches(List.generate(25,(i)=>'Search '+i.toString()),'new').length,20);
+    expect(MayaTelegramUi.recentSearches(['News'],' '),['News']);
+  });
   test('Telegram creation request includes the full native schema',(){
     final channel=MayaTelegramUi.createCommunityFields(title:' My channel ',description:' About ',channel:true);
     expect(channel,{'title':'My channel','description':'About','is_channel':true,
