@@ -1076,7 +1076,8 @@ class TeraBoxResolver {
         uri.userInfo.isNotEmpty || uri.hasPort) return false;
     final host = uri.host.toLowerCase();
     const hosts = {'terabox.com','1024terabox.com','freeterabox.com',
-      'teraboxapp.com','terabox.club','terabox.link'};
+      'teraboxapp.com','terabox.club','terabox.link','1024tera.com',
+      'terabox.app','4funbox.com','mirrobox.com','nephobox.com'};
     if (!hosts.any((h) => host == h || host == 'www.$h')) return false;
     return RegExp(r'^/s/[A-Za-z0-9_-]+/?$').hasMatch(uri.path) ||
       (const {'/sharing/link','/s'}.contains(uri.path) &&
@@ -5310,6 +5311,7 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
     'teraboxapp.com',
     'terabox.club',
     'terabox.link',
+    '1024tera.com', 'terabox.app', '4funbox.com', 'mirrobox.com', 'nephobox.com',
   };
 
   static final _telegramLinkHandler = '''
@@ -8112,6 +8114,12 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       _startCountdown();
       _secureInitForTeraBox();
     } else {
+      final source = Uri.tryParse(widget.targetUrl);
+      if (source == null || !_isMayaVideoLink(source)) {
+        _resolveError = 'This source is not supported for direct playback. Use a supported video share link.';
+        _startCountdown();
+        return;
+      }
       try {
         final uri = Uri.parse(widget.targetUrl);
         _rawId = uri.pathSegments.isNotEmpty ? uri.pathSegments.last : 'stream';
@@ -8198,13 +8206,16 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         } else {
           _resolveError =
               result['error'] ??
-              'Could not load this TeraBox video. Try again later.';
+              'TeraBox did not return a playable URL. Retry or check the original link.';
         }
       });
     }
   }
 
   Future<void> _secureInit() async {
+    if (!mounted || _isResolving) return;
+    setState(() { _isResolving = true; _resolveError = ''; });
+    try {
     final cachedThumb = await WatchHistory.getCachedThumbnail(widget.targetUrl);
     if (mounted) {
       setState(() {
@@ -8223,7 +8234,17 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       return;
     }
 
-    _fetchStreamMetadata();
+    await _fetchStreamMetadata();
+    } catch (_) {
+      if (mounted) setState(() => _resolveError = 'Video details could not be loaded. Retry.');
+    } finally {
+      if (mounted) setState(() {
+        _isResolving = false;
+        if (_streamUrl.isEmpty && _resolveError.isEmpty) {
+          _resolveError = 'The server did not provide a playable video URL. Retry or check the original link.';
+        }
+      });
+    }
   }
 
   Future<void> _loadPreparedCinemaFacts(MayaCinemaSession session) async {
@@ -8297,22 +8318,21 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   Future<void> _fetchStreamMetadata() async {
     bool apiSuccess = false;
     try {
-      final apiUrl =
-          _token.isNotEmpty
-              ? '$kBackendBaseUrl/api/stream-info/$_rawId?t=$_token'
-              : '$kBackendBaseUrl/api/stream-info/$_rawId';
+      final path = '/api/stream-info/${Uri.encodeComponent(_rawId)}';
+      final apiUrl = Uri.parse('$kBackendBaseUrl$path').replace(
+        queryParameters: _token.isEmpty ? null : {'t': _token});
 
       final deviceId = await DeviceIdHelper.get();
       final headers = SecurityGuard.signedHeaders(
         method: 'GET',
-        path: '/api/stream-info/$_rawId',
+        path: path,
         body: '',
         deviceId: deviceId,
         uid: MayaJaalAccount.cachedUid,
       );
 
       final res = await http
-          .get(Uri.parse(apiUrl), headers: headers)
+          .get(apiUrl, headers: headers)
           .timeout(const Duration(seconds: 12));
 
       if (res.statusCode == 200) {
@@ -8328,7 +8348,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               kBackendBaseUrl,
             );
           }
-          if (newUrl.isEmpty) {
+          final mediaUri = Uri.tryParse(newUrl);
+          if (mediaUri == null || mediaUri.scheme != 'https' || mediaUri.host.isEmpty || mediaUri.userInfo.isNotEmpty) {
             newUrl = '';
           }
 
@@ -8364,7 +8385,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           }
 
           await _saveStreamUrlToCache(_streamUrl);
-          apiSuccess = true;
+          apiSuccess = newUrl.isNotEmpty;
 
           if (VideoNameResolver.isBadTitle(_videoTitle, _rawId)) {
             final real = await VideoNameResolver.resolve(_rawId);
@@ -8496,15 +8517,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       }
       return;
     }
-    if (!_isTeraBox && !_isOpenFile && _streamUrl.isEmpty) {
-      _loadingPlayback = true;
-      try {
-        if (await SecurityGuard.validateSession()) {
-          await _fetchStreamMetadata();
-        }
-      } finally {
-        _loadingPlayback = false;
-      }
+    if (_isResolving) return;
+    if (_streamUrl.isEmpty && !_isTeraBox && !_isOpenFile &&
+        _isMayaVideoLink(Uri.tryParse(widget.targetUrl) ?? Uri())) {
+      await _secureInit();
       if (!mounted) return;
     }
     if (_resolveError.isNotEmpty) {
@@ -8587,7 +8603,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   @override
   Widget build(BuildContext context) {
-    final canPlay=_isReadyToPlay&&(_isCinema||(!_isResolving&&_resolveError.isEmpty));
+    final canPlay=_isReadyToPlay&&(_isCinema||widget.localTelegramPlayer!=null||(!_isResolving&&_resolveError.isEmpty&&_streamUrl.isNotEmpty));
     return Scaffold(
       backgroundColor:AppThemes.kBg,
       appBar:AppBar(title:const MayaBrandTitle(section:'Preview'),actions:[
@@ -8653,8 +8669,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           const SizedBox(height:12),
           if(widget.localTelegramPlayer==null||widget.localTelegramPlayer!.telegramAdsAllowed) const MayaAdSlot(key:ValueKey('waiting_above_play')),
           const SizedBox(height:8),
-          if (_isOpenFile && _resolveError.isNotEmpty)
-             OutlinedButton.icon(onPressed: _prepareOpenFile, icon: const Icon(Icons.refresh), label: const Text('RETRY OPENFILE')),
+          if (_resolveError.isNotEmpty && !_isResolving &&
+               (_isOpenFile || _isTeraBox || _isMayaVideoLink(Uri.tryParse(widget.targetUrl) ?? Uri())))
+             OutlinedButton.icon(onPressed: _isOpenFile ? _prepareOpenFile : _isTeraBox ? _secureInitForTeraBox : _secureInit, icon: const Icon(Icons.refresh), label: const Text('RETRY VIDEO')),
           Text(canPlay?'Tap Play on the preview to watch.':_resolveError.isNotEmpty?'Video unavailable.':_isResolving?'Loading video details…':'Preparing your video…',
             textAlign:TextAlign.center,style:const TextStyle(color:Colors.white60,fontSize:12)),
           const SizedBox(height:12),
@@ -14131,7 +14148,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
     final stream = Uri.parse(realVideoUrl);
     final isTeraBox = TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl);
-    final isHls = _playbackFormat == 'hls' || isTeraBox || stream.path.toLowerCase().endsWith('.m3u8');
+    final isHls = _playbackFormat.toLowerCase() == 'hls' || stream.path.toLowerCase().endsWith('.m3u8') ||
+      (isTeraBox && _playbackFormat.isEmpty && !stream.path.toLowerCase().endsWith('.mp4'));
     final headers = <String, String>{
       if (isTeraBox) ...{
         'User-Agent':
