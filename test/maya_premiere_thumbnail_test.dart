@@ -6,6 +6,18 @@ import 'package:http/testing.dart';
 import 'package:mayajaal/maya_premiere_thumbnail.dart';
 
 void main(){
+  test('Maatrubhumi uploads collapse on an older server and retain source ids',(){
+    final rows=[
+      <String,dynamic>{'id':'a','category':'movies','title':'Maatrubhumi.2026.1080p.HDTC.Hindi-Clean.x264-HDHUB4u.Ag','quality':'1080p'},
+      <String,dynamic>{'id':'b','category':'movies','title':'MaatruBhumi (2026) Hindi HDTC 480p x264 AAC CineVood','quality':'480p'},
+      <String,dynamic>{'id':'c','category':'movies','title':'MaatruBhumi (2026) Hindi HDTC 720p x265 HEVC AAC CineVood','quality':'720p'},
+    ];
+    final grouped=mayaPremiereGroupRows(rows);
+    expect(grouped.length,1);
+    expect(grouped.single['editionCount'],3);
+    expect(mayaPremiereGroupRows([grouped.single,rows.last]).single['editionCount'],3);
+    expect(mayaPremiereGroupRows([...rows,{'id':'d','category':'movies','title':'Maatrubhumi (2025) Hindi 720p'}]).length,2);
+  });
   final jpeg=Uint8List.fromList([255,216,255,224,0,1,255,217]);
   test('binary JPEG responses work and simultaneous cards share one request',()async{
     var calls=0;

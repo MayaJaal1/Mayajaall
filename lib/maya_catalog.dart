@@ -1181,8 +1181,12 @@ Future<void> _mayaOpenPremiereGroup(BuildContext context, Map<String,dynamic> ro
     final user=FirebaseAuth.instance.currentUser;
     if(user==null||user.uid!=uid)return;
     final editions=<Map<String,dynamic>>[],seen=<String>{};
+    final local=row['_localEditions'];
+    if(local is List){
+      editions.addAll(local.whereType<Map>().map((x)=>Map<String,dynamic>.from(x)).where((x)=>!_premiereRowDeleted(uid,x)));
+    }
     var page=1;
-    while(true){
+    while(local is! List){
       final endpoint=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'editionGroup':row['premiereGroup'].toString(),'page':'$page'});
       final response=await _mayaCatalogRequest(user,(token)=>http.get(endpoint,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:18)));
       if(!context.mounted||FirebaseAuth.instance.currentUser?.uid!=uid)return;
@@ -1220,7 +1224,7 @@ Future<void> _mayaOpenPremiereGroup(BuildContext context, Map<String,dynamic> ro
 }
 
 Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic> row, String uid) async {
-  if(row['premiereGroup'] is String&&row['_editionSelected']!=true&&row['draft']!=true){await _mayaOpenPremiereGroup(context,row,uid);return;}
+  if((row['premiereGroup'] is String||row['_localEditions'] is List)&&row['_editionSelected']!=true&&row['draft']!=true){await _mayaOpenPremiereGroup(context,row,uid);return;}
   if(FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,row))return;
   if(row['draft']==true){
     final link=Uri.tryParse(row['messageUrl']?.toString()??'');
@@ -1445,8 +1449,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       setState(() {
         _ownerAvailable = data['ownerPreviewAvailable'] == true;
         if (!more) _rows.clear();
-        final ids = _rows.map((row) => row['id']).toSet();
-        _rows.addAll(rows.where((row) => ids.add(row['id'])));
+        final combined=mayaPremiereGroupRows([..._rows,...rows]);
+        _rows..clear()..addAll(combined);
         final next = data['nextPage'];
         _nextPage = next is int && next > page ? next : null;
         _loading = false;
@@ -1716,7 +1720,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       final seen=<String>{};
       final rows=<Map<String,dynamic>>[];
       int? page=1;
-      for(var attempt=0;attempt<4&&page!=null&&rows.length<12;attempt++){
+      for(var attempt=0;attempt<12&&page!=null&&mayaPremiereGroupRows(rows).length<12;attempt++){
         final current=page;
         final response=await getPage({'category':'all','page':'$current','ready':'1','sort':'release','grouped':'1'});
         if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
@@ -1729,7 +1733,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
         page=next is int&&next>current?next:null;
       }
       if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
-      setState(()=>_items=rows.where((row)=>!_premiereRowDeleted(uid,row)).take(12).toList());
+      setState(()=>_items=mayaPremiereGroupRows(rows.where((row)=>!_premiereRowDeleted(uid,row))).take(12).toList());
     }catch(_){}finally{if(generation==_generation)_busy=false;}
   }
   void _open([Map<String,dynamic>? row]){
@@ -1984,7 +1988,7 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
     final data=jsonDecode(response.body);
     if(data is! Map||data['success']!=true||data['ownerPreview']==true||data['items'] is! List)return [];
     final ids=<String>{};
-    return (data['items'] as List).whereType<Map>().where((r)=>!_premiereRowDeleted(_uid,r)&&r['draft']!=true&&r['playbackAvailable']==true&&r['id'] is String&&r['title'] is String&&ids.add(r['id'] as String)).map(_premiereDisplayRow).toList();
+    return mayaPremiereGroupRows((data['items'] as List).whereType<Map>().where((r)=>!_premiereRowDeleted(_uid,r)&&r['draft']!=true&&r['playbackAvailable']==true&&r['id'] is String&&r['title'] is String&&ids.add(r['id'] as String)).map(_premiereDisplayRow));
   }
   @override Widget build(BuildContext context)=>FutureBuilder<List<Map<String,dynamic>>>(future:_results,builder:(ctx,snapshot){
     if(_uid==null||_auth?.currentUser?.uid!=_uid)return const SizedBox.shrink();

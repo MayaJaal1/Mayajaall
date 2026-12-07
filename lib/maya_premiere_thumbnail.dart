@@ -145,3 +145,53 @@ String? mayaPremierePosterUrl(Iterable<Map<String,dynamic>> candidates, Map<Stri
   if(target.year.isEmpty&&matches.map((v)=>v.year).toSet().length>1)return null;
   return matches.isEmpty?null:matches.first.url;
 }
+
+
+// Compatibility with catalog servers that still return individual uploads.
+String mayaPremiereGroupKey(Map row) {
+  final remote=row['premiereGroup'];
+  if(remote is String&&remote.isNotEmpty)return 'server:'+remote;
+  final category=row['category']?.toString()??'';
+  final q=mayaPremiereArtworkQuery(Map<String,dynamic>.from(row));
+  final key=mayaPremiereArtworkKey(q.title);
+  if(key.length>=3&&q.year.isNotEmpty&&const {'movies','series','anime'}.contains(category)){
+    return 'local:'+category+':'+key+':'+q.year;
+  }
+  return 'id:'+row['id'].toString();
+}
+
+List<Map<String,dynamic>> mayaPremiereGroupRows(Iterable<Map<String,dynamic>> rows) {
+  final groups=<String,List<Map<String,dynamic>>>{};
+  for(final row in rows){
+    final key=mayaPremiereGroupKey(row);
+    final members=groups.putIfAbsent(key,()=>[]);
+    if(row['_localEditions'] is List){
+      members.addAll((row['_localEditions'] as List).whereType<Map>().map((m)=>Map<String,dynamic>.from(m)));
+    }else{
+      members.add(row);
+    }
+  }
+  final result=<Map<String,dynamic>>[];
+  for(final entry in groups.entries){
+    final ids=<String>{};
+    final members=entry.value.where((m)=>ids.add(m['id'].toString())).toList();
+    if(members.isEmpty)continue;
+    if(!entry.key.startsWith('local:')||members.first['draft']==true){result.addAll(members.first['draft']==true?members:[members.first]);continue;}
+    final primary=members.firstWhere((m)=>m['thumbnailAvailable']==true,orElse:()=>members.first);
+    final query=mayaPremiereArtworkQuery(primary);
+    final editions=members.map((m){
+      final label=m['title']?.toString()??'';
+      final langs=RegExp(r'\b(Hindi|English|Tamil|Telugu|Malayalam|Kannada|Japanese|Korean|Chinese|Marathi|Bengali|Punjabi|Gujarati|Spanish|French|Russian|Arabic)\b',caseSensitive:false)
+        .allMatches(label.replaceAll('_',' ')).map((x){final v=x.group(0)!.toLowerCase();return v[0].toUpperCase()+v.substring(1);}).toSet().toList();
+      final series=const {'series','anime'}.contains(m['category']);
+      final episode=m['episodeStart'];
+      final ep=series?(episode is int?(m['season']??'-').toString()+':'+episode.toString()+':'+(m['episodeEnd']??episode).toString():'single:'+m['id'].toString()):'movie';
+      return <String,dynamic>{...m,'languages':m['languages']??langs,'editionEpisode':ep};
+    }).toList();
+    result.add({...primary,'title':query.title,'year':int.tryParse(query.year),'seriesTitle':null,
+      '_localEditions':editions,'editionCount':editions.length,
+      'languages':editions.expand((m)=>(m['languages'] as List? ?? const []).whereType<String>()).toSet().toList(),
+      'qualities':editions.map((m)=>m['quality']?.toString()??'').where((v)=>v.isNotEmpty).toSet().toList()});
+  }
+  return result;
+}
