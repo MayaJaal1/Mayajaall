@@ -2541,7 +2541,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             })),
             Padding(padding:const EdgeInsets.all(10),child:Row(children:[
               Expanded(child:TextField(controller:input,maxLength:1000,decoration:const InputDecoration(hintText:'Write a comment',counterText:''))),
-              IconButton(icon:const Icon(Icons.send,color:AppThemes.kGreen),onPressed:sending?null:()async{
+              IconButton(icon:const Icon(Icons.send_rounded,color:AppThemes.kGreen),onPressed:sending?null:()async{
                 final text=input.text.trim();if(text.isEmpty||!valid())return;
                 update(()=>sending=true);
                 try{
@@ -2881,7 +2881,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             if (_state == 'authorizationStateWaitCode' || _state == 'authorizationStateWaitEmailCode') ...[
               if (smsOtp || telegramOtp)
                 Padding(padding: const EdgeInsets.only(top: 14), child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  Icon(smsOtp ? Icons.sms_outlined : Icons.send_rounded, color: AppThemes.kGreen),
+                  Icon(smsOtp ? Icons.chat_bubble_outline : Icons.send_rounded, color: AppThemes.kGreen),
                   const SizedBox(width: 8),
                   Flexible(child: Text(smsOtp ? (hindi ? 'OTP मोबाइल SMS पर भेजा गया है' : 'Code sent by SMS') : (hindi ? 'OTP Telegram ऐप में भेजा गया है' : 'Code sent to Telegram'), style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white))),
                 ])),
@@ -2890,7 +2890,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                 const SizedBox(height: 12),
                 SizedBox(width: double.infinity, child: OutlinedButton.icon(
                   onPressed: _busy || _resendSeconds > 0 ? null : _resendCode,
-                  icon: const Icon(Icons.sms_outlined),
+                  icon: const Icon(Icons.chat_bubble_outline),
                   label: Text(_resendSeconds > 0 ? (hindi ? 'SMS के लिए ${_resendSeconds}s रुकें' : 'SMS available in ${_resendSeconds}s') : (hindi ? 'SMS से OTP मँगाएँ' : 'Send code by SMS')),
                 )),
               ] else if (_td.resendAvailable)
