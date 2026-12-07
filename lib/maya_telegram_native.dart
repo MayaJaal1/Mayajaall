@@ -1923,6 +1923,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   List<Uri> _messageLinks(Map<String,dynamic> message)=>MayaTelegramUi.links(message);
   Future<void> _openPostLink(Uri link)async{
     if(!_valid)return;
+    // TeraBox share links are frequently posted without HTTPS or with HTTP.
+    if (link.scheme == 'http' && !link.hasPort && link.userInfo.isEmpty) {
+      final secure = link.replace(scheme: 'https');
+      if (mayaTelegramCanOpenLink(secure)) link = secure;
+    }
     if(mayaTelegramCanOpenLink(link)){
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>mayaTelegramLinkScreen(link.toString())));
       return;
@@ -2931,7 +2936,9 @@ class _MayaInlinePostTextState extends State<_MayaInlinePostText>{
     final links=<int,MapEntry<int,Uri>>{};
     void add(int start,int end,String raw){
       if(start<0||end<=start||end>text.length)return;
-      final value=raw.startsWith('@')?'https://t.me/'+raw.substring(1):raw.startsWith('www.')||raw.startsWith('t.me/')?'https://'+raw:raw;
+      final lower=raw.toLowerCase();
+      final bare=RegExp(r'^(?:www\.|t\.me/|(?:terabox\.com|1024terabox\.com|freeterabox\.com|teraboxapp\.com|terabox\.club|terabox\.link)/)').hasMatch(lower);
+      final value=raw.startsWith('@')?'https://t.me/'+raw.substring(1):bare?'https://'+raw:raw;
       final uri=Uri.tryParse(value);
       if(uri==null||!const ['https','http'].contains(uri.scheme)||uri.host.isEmpty||uri.userInfo.isNotEmpty)return;
       if(links.entries.any((e)=>start<e.value.key&&end>e.key))return;
@@ -2948,7 +2955,7 @@ class _MayaInlinePostTextState extends State<_MayaInlinePostText>{
         if(kind=='textEntityTypeUrl'||kind=='textEntityTypeMention')add(start,end,text.substring(start,end));
       }
     }
-    for(final match in RegExp(r'(?:https?://|www\.|t\.me/)[^\s<>"]+|@[A-Za-z][A-Za-z0-9_]{3,31}',caseSensitive:false).allMatches(text)){
+    for(final match in RegExp(r'(?:https?://|www\.|t\.me/|\b(?:terabox\.com|1024terabox\.com|freeterabox\.com|teraboxapp\.com|terabox\.club|terabox\.link)/)[^\s<>"]+|@[A-Za-z][A-Za-z0-9_]{3,31}',caseSensitive:false).allMatches(text)){
       final raw=match.group(0)!.replaceFirst(RegExp(r'[.,!;:)\]}]+$'),'');
       add(match.start,match.start+raw.length,raw);
     }
@@ -2960,7 +2967,7 @@ class _MayaInlinePostTextState extends State<_MayaInlinePostText>{
       if(start>cursor)spans.add(TextSpan(text:text.substring(cursor,start)));
       final tap=TapGestureRecognizer()..onTap=()=>widget.onLink(link.value);
       _recognizers.add(tap);
-      spans.add(TextSpan(text:text.substring(start,link.key),style:const TextStyle(color:AppThemes.kGreen,decoration:TextDecoration.underline),recognizer:tap));
+      spans.add(TextSpan(text:text.substring(start,link.key),style:const TextStyle(color:AppThemes.kGreen,decoration:TextDecoration.underline,fontWeight:FontWeight.w600),recognizer:tap));
       cursor=link.key;
     }
     if(cursor<text.length)spans.add(TextSpan(text:text.substring(cursor)));
