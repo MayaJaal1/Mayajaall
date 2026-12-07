@@ -68,6 +68,7 @@ class _TdSession {
   bool _disposed = false;
   String auth = '';
   String deliveryHint = '';
+  bool smsCodeExpected = false;
   DateTime? resendAfter;
   bool resendAvailable = false;
   Map? registrationTerms;
@@ -105,10 +106,15 @@ class _TdSession {
 
   void _auth(String value, [Map? details]) {
     auth = value;
+    if (value != 'authorizationStateWaitCode') smsCodeExpected = false;
     if (value != 'authorizationStateReady') syncedContactNames.clear();
     if (details != null) {
       deliveryHint = MayaTelegramUi.otpHint(details);
       final info = details['code_info'];
+      final codeType = info is Map ? info['type'] : null;
+      smsCodeExpected = value == 'authorizationStateWaitCode' &&
+          codeType is Map &&
+          const ['authenticationCodeTypeSms', 'authenticationCodeTypeSmsWord', 'authenticationCodeTypeSmsPhrase', 'authenticationCodeTypeFirebaseAndroid', 'authenticationCodeTypeFirebaseIos'].contains(codeType['@type']);
       resendAvailable = value == 'authorizationStateWaitEmailCode' ||
           (value == 'authorizationStateWaitCode' && info is Map && info['next_type'] is Map);
       final seconds = info is Map && info['timeout'] is int ? info['timeout'] as int : 0;
@@ -2714,6 +2720,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   }
   @override Widget build(BuildContext context){
     final phone=_state=='authorizationStateWaitPhoneNumber';
+    final smsOtp = _state == 'authorizationStateWaitCode' && _td.smsCodeExpected;
     final password=_state=='authorizationStateWaitPassword';
     final email=_state=='authorizationStateWaitEmailAddress';
     final registration = _state == 'authorizationStateWaitRegistration';
@@ -2820,12 +2827,16 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                 child: Row(children: [Text(_country.flag, style: const TextStyle(fontSize: 24)), const SizedBox(width: 12), Expanded(child: Text(_country.name)), Text(_country.dial, style: const TextStyle(color: Colors.white70)), const SizedBox(width: 8), const Icon(Icons.keyboard_arrow_down_rounded)]))),
               const SizedBox(height: 14),
             ],
-             TextField(controller:_input,enabled:!_busy,obscureText:password,
+             AutofillGroup(
+               key: ValueKey('maya-auth-$_state-$smsOtp'),
+               onDisposeAction: AutofillContextAction.cancel,
+               child: TextField(controller:_input,enabled:!_busy,obscureText:password,
+               autofocus:smsOtp, enableIMEPersonalizedLearning:false,
               maxLength: registration ? 64 : null,
-              autocorrect:false,enableSuggestions:false,autofillHints:phone?const [AutofillHints.telephoneNumber]:_state=='authorizationStateWaitCode'?const [AutofillHints.oneTimeCode]:null,
+              autocorrect:false,enableSuggestions:smsOtp,autofillHints:phone?const [AutofillHints.telephoneNumber]:smsOtp?const [AutofillHints.oneTimeCode]:null,
               textCapitalization: registration ? TextCapitalization.words : TextCapitalization.none,
-              keyboardType:phone?TextInputType.phone:email?TextInputType.emailAddress:registration?TextInputType.name:password?TextInputType.text:TextInputType.number,
-              decoration:InputDecoration(prefixText:phone?_country.dial+' ':null,labelText:phone?'Mobile number':password?'Telegram two-step password':email?'Telegram email address':registration?'First name':'Telegram verification code')),
+              keyboardType:phone?TextInputType.phone:email?TextInputType.emailAddress:registration?TextInputType.name:password?TextInputType.text:smsOtp?TextInputType.text:TextInputType.number,
+              decoration:InputDecoration(prefixText:phone?_country.dial+' ':null,labelText:phone?'Mobile number':password?'Telegram two-step password':email?'Telegram email address':registration?'First name':'Telegram verification code'))),
             if (phone) TextButton.icon(
               onPressed: _busy ? null : _chooseTelegramPhone,
               icon: const Icon(Icons.sim_card_outlined),
@@ -2857,7 +2868,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             )),
             if (phone) const Padding(padding: EdgeInsets.only(top: 12), child: Text('New here? Use the same Continue button. If your number is not registered, account setup will open after verification.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
             if (_state == 'authorizationStateWaitCode' || _state == 'authorizationStateWaitEmailCode') ...[
-              Padding(padding: const EdgeInsets.only(top: 12), child: Text(_td.deliveryHint.isEmpty ? 'Check the delivery method shown by Telegram, then enter the code here.' : _td.deliveryHint, textAlign: TextAlign.center)),
+              Padding(padding: const EdgeInsets.only(top: 12), child: Text(smsOtp ? 'Telegram is sending an SMS. Tap the verification code suggested by your keyboard or Android autofill, then tap Verify and continue. If no suggestion appears, enter the SMS code manually.' : _td.deliveryHint.isEmpty ? 'Check the delivery method shown by Telegram, then enter the code here.' : _td.deliveryHint, textAlign: TextAlign.center)),
               if (_td.resendAvailable)
                 TextButton.icon(onPressed: _busy || _resendSeconds > 0 ? null : _resendCode,
                   icon: const Icon(Icons.refresh_rounded, size: 18),
