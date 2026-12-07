@@ -117,35 +117,7 @@ String mayaPremiereArtworkKey(String title) =>
   // A title consisting of a year (e.g. 2012) is still a title.
   final before=release==null?'':name.substring(0,release.start).replaceAll(RegExp(r'[^\p{L}\p{N}]',unicode:true),'');
   final suffix=release!=null&&before.isNotEmpty&&(!hasYear||release.group(1)==explicit)
-    && RegExp(r'^[\s()._\[\]–—-]*(?:(?:Hindi|English|Tamil|Telugu|Malayalam|Kannada|Japanese|Korean|Chinese|Mandarin|Cantonese|Bengali|Marathi|Punjabi|Gujarati|Odia|Urdu|Bhojpuri|Assamese|Spanish|French|German|Russian|Arabic|Thai|Indonesian|Italian|Portuguese|Turkish|Vietnamese|Dual[ ._-]*Audio|Multi[ ._-]*Audio|Original|Dubbed|Clean|Line|Audio|Subbed|ESub|HC[ ._-]*ESub)(?:[\s()._\[\]–—-]*))*.hasMatch(name.substring(release.end));
-  final year=hasYear?explicit:suffix?release.group(1)!:'';
-  if(suffix)name=name.substring(0,release.start);
-  name=name.replaceAll(RegExp(r'[._]+'),' ')
-    .replaceFirst(RegExp(r'[\s(\[–—-]+$'),'').replaceAll(RegExp(r'\s+'),' ').trim();
-  return (title:name,year:year);
-}
-
-
-String? mayaPremierePosterUrl(Iterable<Map<String,dynamic>> candidates, Map<String,dynamic> row) {
-  final target=mayaPremiereArtworkQuery(row);
-  final name=mayaPremiereArtworkKey(target.title);
-  if(name.length<3)return null;
-  final matches=<({String year,String url})>[];
-  for(final candidate in candidates){
-    final query=mayaPremiereArtworkQuery(candidate);
-    if(mayaPremiereArtworkKey(query.title)!=name)continue;
-    if(target.year.isNotEmpty&&query.year!=target.year)continue;
-    final uri=Uri.tryParse(candidate['poster']?.toString()??'');
-    if(uri==null||uri.scheme!='https'||uri.host!='image.tmdb.org'||uri.port!=443||
-       uri.userInfo.isNotEmpty||uri.hasQuery||uri.hasFragment||
-       !RegExp(r'^/t/p/(?:w\d+|original)/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp)$').hasMatch(uri.path))continue;
-    matches.add((year:query.year,url:uri.replace(path:uri.path.replaceFirst(RegExp(r'/t/p/[^/]+/'),'/t/p/w780/')).toString()));
-  }
-  // Missing year must not select the wrong remake or a similarly named title.
-  if(target.year.isEmpty&&matches.map((v)=>v.year).toSet().length>1)return null;
-  return matches.isEmpty?null:matches.first.url;
-}
-,caseSensitive:false).hasMatch(name.substring(release.end));
+    && RegExp(r'^[\s()._\[\]–—-]*(?:(?:Hindi|English|Tamil|Telugu|Malayalam|Kannada|Japanese|Korean|Chinese|Mandarin|Cantonese|Bengali|Marathi|Punjabi|Gujarati|Odia|Urdu|Bhojpuri|Assamese|Spanish|French|German|Russian|Arabic|Thai|Indonesian|Italian|Portuguese|Turkish|Vietnamese|Dual[ ._-]*Audio|Multi[ ._-]*Audio|Original|Dubbed|Clean|Line|Audio|Subbed|ESub|HC[ ._-]*ESub)(?:[\s()._\[\]–—-]*))*$',caseSensitive:false).hasMatch(name.substring(release.end));
   final year=hasYear?explicit:suffix?release.group(1)!:'';
   if(suffix)name=name.substring(0,release.start);
   name=name.replaceAll(RegExp(r'[._]+'),' ')
