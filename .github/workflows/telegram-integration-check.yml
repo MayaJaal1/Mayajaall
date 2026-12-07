@@ -46,9 +46,14 @@ jobs:
               'Verify Android playback, MayaGram native library and updater',
           ]:
               assert steps.get(name)=='success', f'Required check failed or missing: {name}'
-          if steps.get('Mark staging patch built')!='success':
+          assert steps.get('Build release APK')=='success', 'Release build or OTA publication failed'
+          if steps.get('Record patch track and target')=='success':
+              for name in ['Verify and stage APK','Upload APK artifact']:
+                  assert steps.get(name)=='skipped', f'Unexpected APK artifact state for OTA: {name}'
+              print('OTA build and patch publication checks passed; no standalone APK expected.')
+          else:
               for name in ['Verify and stage APK','Upload APK artifact']:
                   assert steps.get(name)=='success', f'Required APK check failed or missing: {name}'
           print(f"Verified actual current application checks for {run['head_sha']}")
           PY
-          echo "Current app Android integration tests and APK checks passed. Real Telegram login and physical-device installation still require device testing." >> "$GITHUB_STEP_SUMMARY"
+          echo "Current app Android integration tests and applicable APK or OTA checks passed. Real Telegram login and physical-device installation still require device testing." >> "$GITHUB_STEP_SUMMARY"
