@@ -1311,6 +1311,8 @@ bool _premiereWasDeleted(String? uid, Object? id) =>
     _premiereDeletedIds[uid]?.contains(id) ?? false;
 
 bool _premiereRowDeleted(String? uid, Map row) {
+  // A title group can have other surviving files even if its poster source is deleted.
+  if(row['editionCount'] is int && (row['editionCount'] as int)>1)return false;
   if (_premiereWasDeleted(uid,row['id'])) return true;
   final link=Uri.tryParse(row['messageUrl']?.toString()??'');
   if (link==null||link.scheme!='https'||link.host!='t.me'||link.pathSegments.length!=3||link.pathSegments.first!='c')return false;
@@ -1370,6 +1372,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     if (_rows.any((row) => _premiereRowDeleted(_catalogUid,row))) {
       setState(() => _rows.removeWhere((row) => _premiereRowDeleted(_catalogUid,row)));
     }
+    if(mounted&&!_loading&&_rows.any((row)=>row['editionCount'] is int&&_premiereWasDeleted(_catalogUid,row['id'])))unawaited(_load(quiet:true));
   }
 
   @override
@@ -1721,7 +1724,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
         if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
         final data=jsonDecode(response.body);
         if(data is! Map||data['success']!=true||data['items'] is! List||data['ownerPreview']==true)return;
-        rows.addAll((data['items'] as List).whereType<Map>().where((row)=>!_premiereWasDeleted(uid, row['id'])&&row['draft']!=true&&row['playbackAvailable']==true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String)).map(_premiereDisplayRow));
+        rows.addAll((data['items'] as List).whereType<Map>().where((row)=>!_premiereRowDeleted(uid,row)&&row['draft']!=true&&row['playbackAvailable']==true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String)).map(_premiereDisplayRow));
         final next=data['nextPage'];
         page=next is int&&next>current?next:null;
       }
@@ -1738,8 +1741,8 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
     Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const _MayaTelegramCinemaCatalog()));
   }
   void _removeDeleted() {
-    if (_items.any((row) => _premiereWasDeleted(_uid, row['id']))) {
-      setState(() => _items.removeWhere((row) => _premiereWasDeleted(_uid, row['id'])));
+    if (_items.any((row) => _premiereRowDeleted(_uid,row))) {
+      setState(() => _items.removeWhere((row) => _premiereRowDeleted(_uid,row)));
     }
   }
   @override void dispose(){_premiereDeletions.removeListener(_removeDeleted);_generation++;_motion?.cancel();_refresh?.cancel();unawaited(_auth?.cancel());_scroll.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
@@ -1981,7 +1984,7 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
     final data=jsonDecode(response.body);
     if(data is! Map||data['success']!=true||data['ownerPreview']==true||data['items'] is! List)return [];
     final ids=<String>{};
-    return (data['items'] as List).whereType<Map>().where((r)=>!_premiereWasDeleted(_uid, r['id'])&&r['draft']!=true&&r['playbackAvailable']==true&&r['id'] is String&&r['title'] is String&&ids.add(r['id'] as String)).map(_premiereDisplayRow).toList();
+    return (data['items'] as List).whereType<Map>().where((r)=>!_premiereRowDeleted(_uid,r)&&r['draft']!=true&&r['playbackAvailable']==true&&r['id'] is String&&r['title'] is String&&ids.add(r['id'] as String)).map(_premiereDisplayRow).toList();
   }
   @override Widget build(BuildContext context)=>FutureBuilder<List<Map<String,dynamic>>>(future:_results,builder:(ctx,snapshot){
     if(_uid==null||_auth?.currentUser?.uid!=_uid)return const SizedBox.shrink();

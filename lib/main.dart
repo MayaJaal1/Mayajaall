@@ -15133,18 +15133,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if(_premiereChanging||_qualityChanging)return;
     final current=_premiereEdition;
     final names=_premiereLanguages(current);
-    final sameLanguage=widget.premiereEditions.where((row){
+    bool sameLanguage(Map<String,dynamic> row){
       final langs=_premiereLanguages(row);
       return names.isEmpty?langs.isEmpty:langs.any(names.contains);
-    }).toList();
-    final rows=language?widget.premiereEditions:sameLanguage.isNotEmpty?sameLanguage:widget.premiereEditions;
-    final ordered=[...rows]..sort((a,b){
+    }
+    final ordered=[...widget.premiereEditions]..sort((a,b){
+      if(!language&&sameLanguage(a)!=sameLanguage(b))return sameLanguage(a)?-1:1;
       if(language){
         final sameA=_premiereQualityLabel(a)==_premiereQualityLabel(current)?0:1;
         final sameB=_premiereQualityLabel(b)==_premiereQualityLabel(current)?0:1;
         if(sameA!=sameB)return sameA-sameB;
       }
-      int q(Map<String,dynamic> r)=>int.tryParse(RegExp(r'\d+').firstMatch(_premiereQualityLabel(r))?.group(0)??'')??0;
+      int q(Map<String,dynamic> r){final label=_premiereQualityLabel(r).toLowerCase();return label=='4k'?2160:label=='8k'?4320:int.tryParse(RegExp(r'\d+').firstMatch(label)?.group(0)??'')??0;}
       return q(b).compareTo(q(a));
     });
     showModalBottomSheet<void>(context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,builder:(sheet)=>SafeArea(child:ConstrainedBox(
@@ -15161,12 +15161,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _switchPremiereEdition(Map<String,dynamic> row)async{
     final id=row['id']?.toString()??'',resolve=widget.resolvePremiereEdition;
     if(id.isEmpty||id==_premiereEditionId||resolve==null||_premiereChanging||_qualityChanging)return;
-    final oldId=_premiereEditionId;
+    final oldId=_premiereEditionId,oldUrl=_qualityUrl,oldLabel=_selectedQuality,oldDuration=_sourceDuration;
+    final oldPosition=_position,oldPlaying=_playing;
     _premiereChanging=true;
     try{
       final uri=await resolve(id);
       if(!mounted)return;
-      final oldDuration=_sourceDuration;
       final seconds=row['duration'];
       // Use the selected file duration rather than the previous encode.
       if(seconds is num&&seconds>0)_sourceDuration=Duration(seconds:seconds.toInt());
@@ -15179,7 +15179,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _sourceDuration=oldDuration;
         await widget.retainPremiereEdition?.call(oldId);
       }
-    }catch(_){if(mounted){_showFeedback('Selected edition unavailable; previous video retained');await widget.retainPremiereEdition?.call(oldId);}}
+    }catch(_){if(mounted){
+      _sourceDuration=oldDuration;
+      if(_qualityUrl!=oldUrl){_qualityUrl=oldUrl;_selectedQuality=oldLabel;try{await _initVideo(startPosition:oldPosition,playWhenReady:oldPlaying);}catch(_){}}
+      if(mounted)_showFeedback('Selected edition unavailable; previous video retained');
+      await widget.retainPremiereEdition?.call(oldId);
+    }}
     finally{_premiereChanging=false;}
   }
 

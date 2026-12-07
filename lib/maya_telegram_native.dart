@@ -17,7 +17,6 @@ import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
 import 'package:path_provider/path_provider.dart';
 import 'main.dart' show NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, MayaDownload, MayaDownloadsScreen, MayaPublicDownloads, mayaTelegramLinkScreen, mayaTelegramCanOpenLink, mayaTelegramPostsDeleted, mayaCreateCatalogReferral;
 import 'maya_ads.dart';
-import 'maya_media_choices.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
@@ -585,6 +584,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(user?.uid!=widget.uid){
         _stopped=true;
         unawaited(_range?.close());
+        unawaited(_closeEditionRanges());
         if(mounted)setState(()=>_status='MayaJaal account changed. Close this screen.');
       }
     });
