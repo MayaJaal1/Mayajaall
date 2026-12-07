@@ -149,12 +149,16 @@ String? mayaPremierePosterUrl(Iterable<Map<String,dynamic>> candidates, Map<Stri
 
 // Compatibility with catalog servers that still return individual uploads.
 String mayaPremiereGroupKey(Map row) {
+  final local=row['_localEditions'];
+  if(local is List && local.isNotEmpty && local.first is Map) return mayaPremiereGroupKey(local.first as Map);
   final remote=row['premiereGroup'];
   if(remote is String&&remote.isNotEmpty)return 'server:'+remote;
   final category=row['category']?.toString()??'';
   final q=mayaPremiereArtworkQuery(Map<String,dynamic>.from(row));
   final key=mayaPremiereArtworkKey(q.title);
-  if(key.length>=3&&q.year.isNotEmpty&&const {'movies','series','anime'}.contains(category)){
+  final explicitSeries=const {'series','anime'}.contains(category)&&
+      (row['seriesTitle']?.toString().trim().isNotEmpty??false);
+  if(key.length>=3&&(q.year.isNotEmpty||explicitSeries)&&const {'movies','series','anime'}.contains(category)){
     return 'local:'+category+':'+key+':'+q.year;
   }
   return 'id:'+row['id'].toString();
@@ -190,6 +194,7 @@ List<Map<String,dynamic>> mayaPremiereGroupRows(Iterable<Map<String,dynamic>> ro
     }).toList();
     result.add({...primary,'title':query.title,'year':int.tryParse(query.year),'seriesTitle':null,
       '_localEditions':editions,'editionCount':editions.length,
+      'episodeCount':editions.map((m)=>m['editionEpisode']).toSet().length,
       'languages':editions.expand((m)=>(m['languages'] as List? ?? const []).whereType<String>()).toSet().toList(),
       'qualities':editions.map((m)=>m['quality']?.toString()??'').where((v)=>v.isNotEmpty).toSet().toList()});
   }
