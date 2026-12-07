@@ -8850,7 +8850,11649 @@ bool _isMayaCatalogAlias(Uri uri) =>
     const {'mayajaal.online', 'www.mayajaal.online'}.contains(uri.host) &&
     !uri.hasFragment && RegExp(r'^/v/[a-f0-9]{8}$').hasMatch(uri.path) &&
     uri.queryParametersAll.length == 1 && uri.queryParametersAll['t']?.length == 1 &&
-    RegExp(r'^9999999999\.[a-f0-9]{32}$').hasMatch(uri.queryParameters['t'] ?? '');
+    RegExp(r'^(?:9999999999\.[a-f0-9]{32}|8[0-9]{9}\.[a-f0-9]{6})
+
+Widget _mayaLinkScreen(String target) {
+  final uri = Uri.tryParse(target);
+  final referralId = _mayaCatalogShareId(uri);
+  if (referralId != null) return _MayaCatalogReferralEntry(id: referralId);
+  if (uri != null && _isMayaCatalogAlias(uri)) {
+    return _MayaCatalogReferralEntry(alias: uri);
+  }
+  final telegramUid = FirebaseAuth.instance.currentUser?.uid;
+  final post = MayaTelegramUi.postLink(uri);
+  if (post != null && telegramUid != null) {
+    return MayaTelegramNativeScreen(uid: telegramUid, messageUrl: post.toString(),
+        title: 'Telegram video', videosOnly: true);
+  }
+  if (MayaCatalogSource.isWatchUri(uri)) {
+    return MayaCatalogDetailScreen(source: uri!);
+  }
+  final id = uri == null ? null : _mayaChannelId(uri);
+  return id == null
+      ? StreamPreviewScreen(targetUrl: target)
+      : MayaChannelPage(channel: ChannelScreen.channels.child(id));
+}
+
+class MayaChannelsApi {
+  static Uri uri(String path, [Map<String, String>? query]) {
+    final community = MayaCommunityApi.uri('');
+    return community.replace(
+      path:
+          community.path.replaceFirst(RegExp(r'/community$'), '/channels') +
+          path,
+      queryParameters: query,
+    );
+  }
+
+  static Future<Map<String, dynamic>> request(
+    String path, {
+    String method = 'GET',
+    Map<String, dynamic>? body,
+    Map<String, String>? query,
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw const HttpException('Sign in to open channels.');
+    Future<http.Response> send(bool refresh) async {
+      final token = await user.getIdToken(refresh);
+      final client = http.Client();
+      try {
+        final req = http.Request(method, uri(path, query))
+          ..headers.addAll({
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          });
+        if (body != null) req.body = jsonEncode(body);
+        return await http.Response.fromStream(
+          await client.send(req).timeout(const Duration(seconds: 25)),
+        ).timeout(const Duration(seconds: 25));
+      } finally {
+        client.close();
+      }
+    }
+
+    var response = await send(false);
+    if (response.statusCode == 401) response = await send(true);
+    Map<String, dynamic> data = {};
+    try {
+      data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+    } catch (_) {}
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw HttpException(
+        data['detail'] is String
+            ? data['detail']
+            : response.statusCode == 404
+            ? 'Install the updated channels service on your VPS first.'
+            : 'Channel service HTTP ${response.statusCode}. Please retry.',
+      );
+    }
+    return data;
+  }
+
+  static Future<void> upload(
+    String id, {
+    bool avatar = false,
+    String? filePath,
+    String? fileName,
+    String text = '',
+  }) async {
+    final result =
+        filePath != null
+            ? null
+            : await _PermissionQueue.run(
+              () => FilePicker.platform.pickFiles(
+                type: avatar ? FileType.image : FileType.custom,
+                allowedExtensions:
+                    avatar
+                        ? null
+                        : const [
+                          'jpg',
+                          'jpeg',
+                          'png',
+                          'webp',
+                          'gif',
+                          'mp4',
+                          'mov',
+                          'mkv',
+                          'webm',
+                          'pdf',
+                          'doc',
+                          'docx',
+                          'xls',
+                          'xlsx',
+                          'ppt',
+                          'pptx',
+                          'txt',
+                          'csv',
+                          'zip',
+                        ],
+              ),
+            );
+    final selectedPath = filePath ?? result?.files.single.path;
+    if (selectedPath == null) return;
+    final selectedName =
+        fileName ?? result?.files.single.name ?? selectedPath.split('/').last;
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw const HttpException('Sign in again.');
+    final token = await user.getIdToken();
+    final req =
+        http.MultipartRequest('POST', uri('/${Uri.encodeComponent(id)}/upload'))
+          ..headers['Authorization'] = 'Bearer $token'
+          ..fields['purpose'] = avatar ? 'avatar' : 'post'
+          ..fields['text'] = text
+          ..files.add(
+            await http.MultipartFile.fromPath(
+              'file',
+              selectedPath,
+              filename: selectedName,
+            ),
+          );
+    final client = http.Client();
+    try {
+      final streamed = await client
+          .send(req)
+          .timeout(const Duration(minutes: 10));
+      final response = await http.Response.fromStream(
+        streamed,
+      ).timeout(const Duration(minutes: 2));
+      if (response.statusCode != 200) {
+        String message = 'Upload HTTP ${response.statusCode}';
+        try {
+          final data = jsonDecode(response.body);
+          if (data is Map && data['detail'] is String) message = data['detail'];
+        } catch (_) {}
+        throw HttpException(message);
+      }
+    } finally {
+      client.close();
+    }
+  }
+}
+
+class ChannelScreen extends StatefulWidget {
+  const ChannelScreen({super.key});
+  static DatabaseReference get channels =>
+      FirebaseDatabase.instance.ref('publicChannels');
+  static Map<String, Object?> fields(Object? value) =>
+      value is Map
+          ? value.map((key, value) => MapEntry(key.toString(), value))
+          : {};
+  static String normalizedName(String value) =>
+      value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+  @override
+  State<ChannelScreen> createState() => _ChannelScreenState();
+}
+
+class _ChannelScreenState extends State<ChannelScreen> {
+  final _search = TextEditingController();
+  Timer? _debounce;
+  List<Map<String, dynamic>> _channels = [];
+  bool _mine = false, _loading = true, _importing = false;
+  String _error = '';
+  int _generation = 0;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final generation = ++_generation;
+    try {
+      final data = await MayaChannelsApi.request(
+        '',
+        query: {'q': _search.text.trim(), 'scope': _mine ? 'mine' : 'all'},
+      );
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _channels =
+            (data['channels'] as List? ?? [])
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList();
+        _error = '';
+        _loading = false;
+      });
+    } catch (e) {
+      if (mounted && generation == _generation)
+        setState(() {
+          _error = _channelError(e);
+          _loading = false;
+        });
+    }
+  }
+
+  Future<void> _open(String id) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder:
+            (_) => MayaChannelPage(channel: ChannelScreen.channels.child(id)),
+      ),
+    );
+    if (mounted) await _load();
+  }
+
+  Future<void> _create() async {
+    var name = '', handle = '', description = '';
+    var private = false;
+    final result = await _mayaOpenEditor<Map<String, dynamic>>(
+      context: context,
+      builder:
+          (dialog) => StatefulBuilder(
+            builder:
+                (c, update) => _MayaEditorPage(
+                  title: const Text('Create your channel'),
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextField(
+                          maxLength: 80,
+                          decoration: const InputDecoration(
+                            labelText: 'Channel name',
+                          ),
+                          onChanged: (v) => name = v.trim(),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Private channel'),
+                          subtitle: Text(
+                            private
+                                ? 'Only invited members can discover and read posts.'
+                                : 'Anyone can discover this channel.',
+                          ),
+                          value: private,
+                          onChanged: (v) => update(() => private = v),
+                        ),
+                        if (!private)
+                          TextField(
+                            maxLength: 33,
+                            decoration: const InputDecoration(
+                              labelText: 'Public username',
+                              hintText: '@my_channel',
+                            ),
+                            onChanged: (v) => handle = v.trim(),
+                          ),
+                        TextField(
+                          maxLength: 1000,
+                          maxLines: 3,
+                          decoration: const InputDecoration(
+                            labelText: 'Description',
+                          ),
+                          onChanged: (v) => description = v.trim(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed:
+                          () => Navigator.pop(dialog, {
+                            'name': name,
+                            'username': handle,
+                            'description': description,
+                            'visibility': private ? 'private' : 'public',
+                            'display_name':
+                                FirebaseAuth
+                                    .instance
+                                    .currentUser
+                                    ?.displayName ??
+                                '',
+                          }),
+                      child: const Text('Create'),
+                    ),
+                  ],
+                ),
+          ),
+    );
+    if (result == null) return;
+    try {
+      final data = await MayaChannelsApi.request(
+        '',
+        method: 'POST',
+        body: result,
+      );
+      if (mounted) await _open('${data['id']}');
+    } catch (e) {
+      if (mounted) _channelNotice(context, e);
+    }
+  }
+
+  Future<void> _import() async {
+    if (_importing) return;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder:
+          (c) => AlertDialog(
+            title: const Text('Move your existing channels?'),
+            content: const Text(
+              'Your owned Firebase channels and text posts will move to the new service. A server backup is retained. Use the updated app after migration. Existing public media links cannot become private retroactively.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('Import my channels'),
+              ),
+            ],
+          ),
+    );
+    if (yes != true || !mounted) return;
+    setState(() => _importing = true);
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      final rows = await ChannelScreen.channels.get();
+      var count = 0;
+      for (final entry in rows.children) {
+        if (ChannelScreen.fields(entry.value)['ownerUid'] != uid) continue;
+        await MayaChannelsApi.request(
+          '/legacy/import/${entry.key}',
+          method: 'POST',
+        );
+        count++;
+      }
+      if (mounted) {
+        _channelNotice(context, 'Imported $count channels');
+        await _load();
+      }
+    } catch (e) {
+      if (mounted) _channelNotice(context, e);
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _debounce?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: Theme.of(context).copyWith(
+      textTheme: Theme.of(context).textTheme.apply(fontFamily: 'Roboto'),
+    ),
+    child: Scaffold(
+      backgroundColor: AppThemes.kBg,
+      appBar: AppBar(
+        title: const Text(
+          'Channels',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Create channel',
+            onPressed: _create,
+            icon: const Icon(Icons.add_circle_outline),
+          ),
+          PopupMenuButton<String>(
+            onSelected: (value) {
+              if (value == 'saved') {
+                Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder:
+                        (_) => MayaChannelLibrary(
+                          saved: true,
+                          onOpen: (p) => _open('${p['channel_id']}'),
+                        ),
+                  ),
+                );
+              } else {
+                _import();
+              }
+            },
+            itemBuilder:
+                (_) => [
+                  const PopupMenuItem(
+                    value: 'saved',
+                    child: Text('Saved channel posts'),
+                  ),
+                  PopupMenuItem(
+                    value: 'import',
+                    enabled: !_importing,
+                    child: Text(
+                      _importing ? 'Importing…' : 'Import my existing channels',
+                    ),
+                  ),
+                ],
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: TextField(
+              controller: _search,
+              decoration: InputDecoration(
+                hintText: 'Search @username or exact channel name',
+                prefixIcon: const Icon(Icons.search),
+                filled: true,
+                fillColor: AppThemes.kCardBg,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+              onChanged: (_) {
+                _debounce?.cancel();
+                _debounce = Timer(const Duration(milliseconds: 400), _load);
+              },
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: const Text('Discover'),
+                  selected: !_mine,
+                  onSelected: (_) {
+                    setState(() {
+                      _mine = false;
+                      _loading = true;
+                    });
+                    _load();
+                  },
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('Following & owned'),
+                  selected: _mine,
+                  onSelected: (_) {
+                    setState(() {
+                      _mine = true;
+                      _loading = true;
+                    });
+                    _load();
+                  },
+                ),
+              ],
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.all(12),
+            child: Text(
+              'Public channels ranked by followers · Private channels stay out of search',
+              style: TextStyle(fontSize: 11, color: Colors.white54),
+            ),
+          ),
+          Expanded(
+            child:
+                _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : RefreshIndicator(
+                      onRefresh: _load,
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          if (_error.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                children: [
+                                  Text(_error),
+                                  TextButton(
+                                    onPressed: _load,
+                                    child: const Text('Retry'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (_channels.isEmpty && _error.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.all(32),
+                              child: Text(
+                                'No channels here yet. Create one or join with an invitation.',
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                          for (final c in _channels)
+                            ListTile(
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 6,
+                              ),
+                              leading: _channelAvatar(c['photo']),
+                              title: Text(
+                                '${c['name']}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                c['visibility'] == 'private'
+                                    ? 'Private · ${c['followers']} members'
+                                    : '@${c['username']} · ${c['followers']} followers',
+                              ),
+                              trailing: Icon(
+                                c['owner'] == true
+                                    ? Icons.verified_user_outlined
+                                    : Icons.chevron_right,
+                                color: _mayaMint,
+                              ),
+                              onTap: () => _open('${c['id']}'),
+                            ),
+                        ],
+                      ),
+                    ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+String _channelError(Object error) =>
+    error is HttpException
+        ? error.message
+        : error is TimeoutException
+        ? 'The channel service took too long. Please retry.'
+        : 'Could not complete this channel action. Please retry.';
+void _channelNotice(BuildContext context, Object error) =>
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(error is String ? error : _channelError(error),maxLines:3,overflow:TextOverflow.ellipsis),
+        behavior:SnackBarBehavior.floating,backgroundColor:const Color(0xFF21332B),
+        shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16)),
+        margin:const EdgeInsets.all(14)),
+    );
+Future<String?> _channelInput(
+  BuildContext context,
+  String title,
+  String label, {
+  required int limit,
+}) async {
+  final controller = TextEditingController();
+  final value = await _mayaOpenEditor<String>(
+    context: context,
+    builder:
+        (c) => _MayaEditorPage(
+          title: Text(title),
+          content: TextField(
+            controller: controller,
+            maxLength: limit,
+            maxLines: limit > 200 ? 4 : 1,
+            decoration: InputDecoration(labelText: label),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (controller.text.trim().isNotEmpty)
+                  Navigator.pop(c, controller.text.trim());
+              },
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+  );
+  // The dialog route may still animate after its Future completes.
+  Future<void>.delayed(const Duration(milliseconds: 400), controller.dispose);
+  return value;
+}
+
+Widget _channelAvatar(Object? raw) {
+  final photo = raw?.toString() ?? '';
+  return CircleAvatar(
+    radius: 23,
+    backgroundColor: _mayaMint.withOpacity(.10),
+    foregroundImage: photo.isEmpty ? null : NetworkImage(photo),
+    onForegroundImageError: photo.isEmpty ? null : (_, __) {},
+    child: const Icon(Icons.campaign_outlined, color: _mayaMint),
+  );
+}
+
+class MayaChannelPage extends StatefulWidget {
+  const MayaChannelPage({super.key, required this.channel, this.initialPostId});
+  final DatabaseReference channel;
+  final String? initialPostId;
+  @override
+  State<MayaChannelPage> createState() => _MayaChannelPageState();
+}
+
+class _MayaChannelPageState extends State<MayaChannelPage>
+    with WidgetsBindingObserver {
+  late String _id = widget.channel.key!;
+  Map<String, dynamic> _channel = {};
+  List<Map<String, dynamic>> _posts = [];
+  final _search = TextEditingController();
+  final _draft = TextEditingController();
+  final _draftFocus = FocusNode();
+  String? _draftPath, _draftName;
+  bool _choosingAttachment = false;
+
+  String _error = '';
+  String? _next;
+  bool _loading = true,
+      _busy = false,
+      _paging = false,
+      _expanded = false,
+      _foreground = true;
+  int _generation = 0;
+  Timer? _poll, _debounce;
+  final _viewed = <String>{};
+  final _postMutations = <String>{};
+  Map<String, dynamic>? _invitation;
+  bool get _owner => _channel['owner'] == true;
+  String get _path => '/${Uri.encodeComponent(_id)}';
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_load());
+    unawaited(_recoverCamera());
+    _poll = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted &&
+          _foreground &&
+          (ModalRoute.of(context)?.isCurrent ?? true) &&
+          !_busy &&
+          !_paging &&
+          !_expanded)
+        unawaited(_load(quiet: true));
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) unawaited(_load(quiet: true));
+  }
+
+  Future<void> _load({bool quiet = false, bool more = false}) async {
+    if (more && (_next == null || _paging)) return;
+    if (!quiet && !more) _expanded = false;
+    final generation = ++_generation;
+    if (more && mounted)
+      setState(() {
+        _paging = true;
+        _expanded = true;
+      });
+    try {
+      if (_id.startsWith('join_')) {
+        final invite = await MayaChannelsApi.request(
+          '/invites/${Uri.encodeComponent(_id.substring(5))}',
+        );
+        if (invite['joined'] != true) {
+          if (mounted && generation == _generation)
+            setState(() {
+              _invitation = invite;
+              _loading = false;
+              _error = '';
+            });
+          return;
+        }
+        _id = '${invite['id']}';
+      }
+      final results = await Future.wait([
+        MayaChannelsApi.request(_path),
+        MayaChannelsApi.request(
+          '$_path/posts',
+          query: {'q': _search.text.trim(), if (more) 'before': _next!},
+        ),
+      ]);
+      if (!mounted || generation != _generation) return;
+      final rows =
+          (results[1]['posts'] as List? ?? [])
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+      final target = widget.initialPostId;
+      if (target != null && !more && _search.text.trim().isEmpty) {
+        final index = rows.indexWhere((p) => p['id'] == target);
+        if (index >= 0) { final p = rows.removeAt(index); rows.insert(0,p); }
+        else {
+          try { final p = await MayaChannelsApi.request('$_path/posts/${Uri.encodeComponent(target)}');
+            rows.insert(0,p);
+          } catch (_) { if (!quiet && mounted) _channelNotice(context,'This post is no longer available.'); }
+        }
+      }
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _channel = results[0];
+        _posts =
+            more
+                ? [
+                  ..._posts,
+                  ...rows.where((r) => !_posts.any((p) => p['id'] == r['id'])),
+                ]
+                : rows;
+        _next = results[1]['next_before']?.toString();
+        _loading = false;
+        _error = '';
+        _paging = false;
+      });
+    } catch (e) {
+      if (mounted && generation == _generation)
+        setState(() {
+          if (!quiet || _channel.isEmpty) _error = _channelError(e);
+          _loading = false;
+          _paging = false;
+        });
+    }
+  }
+
+  Future<void> _action(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+      if (mounted) await _load(quiet: true);
+    } catch (e) {
+      if (mounted) _channelNotice(context, e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _follow(bool follow) => _action(() async {
+    await MayaChannelsApi.request(
+      '$_path/follow',
+      method: 'POST',
+      body: {
+        'following': follow,
+        'display_name': FirebaseAuth.instance.currentUser?.displayName ?? '',
+      },
+    );
+    if (!follow && _channel['visibility'] == 'private' && mounted) {
+      Navigator.of(context).pop();
+    }
+  });
+  Future<void> _join() => _action(() async {
+    final result = await MayaChannelsApi.request(
+      '/invites/${Uri.encodeComponent(_id.substring(5))}/join',
+      method: 'POST',
+      body: {
+        'display_name': FirebaseAuth.instance.currentUser?.displayName ?? '',
+      },
+    );
+    _id = '${result['id']}';
+    _invitation = null;
+  });
+  Future<void> _edit() async {
+    var name = '${_channel['name'] ?? ''}',
+        handle = '${_channel['username'] ?? ''}',
+        description = '${_channel['description'] ?? ''}';
+    var private = _channel['visibility'] == 'private',
+        sharing = _channel['sharing'] == true,
+        memberPosts = _channel['member_posts'] == true;
+    var days = (_channel['expiry_days'] as num?)?.toInt() ?? 0;
+    final values = await _mayaOpenEditor<Map<String, dynamic>>(
+      context: context,
+      builder:
+          (dialog) => StatefulBuilder(
+            builder:
+                (c, update) => _MayaEditorPage(
+                  title: const Text('Channel settings'),
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextFormField(
+                          initialValue: name,
+                          maxLength: 80,
+                          decoration: const InputDecoration(
+                            labelText: 'Channel name',
+                          ),
+                          onChanged: (v) => name = v.trim(),
+                        ),
+                        TextFormField(
+                          initialValue: description,
+                          maxLength: 1000,
+                          maxLines: 3,
+                          decoration: const InputDecoration(
+                            labelText: 'Description',
+                          ),
+                          onChanged: (v) => description = v.trim(),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Private channel'),
+                          subtitle: const Text(
+                            'Existing members keep access. New members need an invite.',
+                          ),
+                          value: private,
+                          onChanged: (v) => update(() => private = v),
+                        ),
+                        if (!private)
+                          TextFormField(
+                            initialValue: handle,
+                            maxLength: 33,
+                            decoration: const InputDecoration(
+                              labelText: '@username',
+                              hintText: '@my_channel',
+                            ),
+                            onChanged: (v) => handle = v.trim(),
+                          ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Allow sharing & forwarding'),
+                          value: sharing,
+                          onChanged: (v) => update(() => sharing = v),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Allow member posts'),
+                          subtitle: const Text(
+                            'Members can publish images, videos, documents and text.',
+                          ),
+                          value: memberPosts,
+                          onChanged: (v) => update(() => memberPosts = v),
+                        ),
+                        DropdownButtonFormField<int>(
+                          value: days,
+                          decoration: const InputDecoration(
+                            labelText: 'Auto-delete posts',
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 0, child: Text('Off')),
+                            DropdownMenuItem(
+                              value: 1,
+                              child: Text('After 1 day'),
+                            ),
+                            DropdownMenuItem(
+                              value: 7,
+                              child: Text('After 7 days'),
+                            ),
+                            DropdownMenuItem(
+                              value: 30,
+                              child: Text('After 30 days'),
+                            ),
+                          ],
+                          onChanged: (v) => update(() => days = v ?? 0),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8),
+                          child: Text(
+                            'Changing auto-delete applies to existing posts by their original date. Expired posts are removed permanently.',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.white60,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed:
+                          () => Navigator.pop(dialog, {
+                            'name': name,
+                            'description': description,
+                            'username': handle,
+                            'visibility': private ? 'private' : 'public',
+                            'sharing': sharing,
+                            'member_posts': memberPosts,
+                            'expiry_days': days,
+                          }),
+                      child: const Text('Save'),
+                    ),
+                  ],
+                ),
+          ),
+    );
+    if (values != null)
+      await _action(() async {
+        await MayaChannelsApi.request(_path, method: 'PATCH', body: values);
+      });
+  }
+
+  Future<void> _publish() async {
+    if (_busy || (_draft.text.trim().isEmpty && _draftPath == null)) return;
+    final message = _draft.text.trim();
+    if (message.length > 5000) {
+      _channelNotice(context, 'Keep the message under 5,000 characters.');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      if (_draftPath != null) {
+        await MayaChannelsApi.upload(
+          _id,
+          filePath: _draftPath,
+          fileName: _draftName,
+          text: message,
+        );
+      } else {
+        await MayaChannelsApi.request(
+          '$_path/posts',
+          method: 'POST',
+          body: {'text': message},
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _draft.clear();
+        _draftPath = _draftName = null;
+      });
+      _draftFocus.unfocus();
+      await _load(quiet: true);
+    } catch (e) {
+      if (mounted) _channelNotice(context, e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _upload({bool avatar = false}) async {
+    if (avatar) {
+      await _action(() async {
+        await MayaChannelsApi.upload(_id, avatar: true);
+      });
+    } else {
+      await _attachments();
+    }
+  }
+
+  Future<void> _recoverCamera() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final result = await ImagePicker().retrieveLostData();
+      final files = result.files;
+      if (mounted && files != null && files.isNotEmpty && _draftPath == null) {
+        setState(() {
+          _draftPath = files.first.path;
+          _draftName = files.first.name;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _attachments() async {
+    if (_busy || _choosingAttachment) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder:
+          (sheet) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.camera_alt_outlined),
+                  title: const Text('Camera'),
+                  onTap: () => Navigator.pop(sheet, 'camera'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.photo_library_outlined),
+                  title: const Text('Photos & videos'),
+                  onTap: () => Navigator.pop(sheet, 'media'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.description_outlined),
+                  title: const Text('Files'),
+                  onTap: () => Navigator.pop(sheet, 'file'),
+                ),
+              ],
+            ),
+          ),
+    );
+    if (choice == null || !mounted) return;
+    _choosingAttachment = true;
+    try {
+      String? path, name;
+      if (choice == 'camera') {
+        final file = await _PermissionQueue.run(
+          () => ImagePicker().pickImage(source: ImageSource.camera),
+        );
+        path = file?.path;
+        name = file?.name;
+      } else {
+        final result = await _PermissionQueue.run(
+          () => FilePicker.platform.pickFiles(
+            type: FileType.custom,
+            allowedExtensions:
+                choice == 'media'
+                    ? const [
+                      'jpg',
+                      'jpeg',
+                      'png',
+                      'webp',
+                      'gif',
+                      'mp4',
+                      'mov',
+                      'mkv',
+                      'webm',
+                    ]
+                    : const [
+                      'pdf',
+                      'txt',
+                      'csv',
+                      'doc',
+                      'docx',
+                      'xls',
+                      'xlsx',
+                      'ppt',
+                      'pptx',
+                      'zip',
+                    ],
+          ),
+        );
+        path = result?.files.single.path;
+        name = result?.files.single.name;
+      }
+      if (!mounted || path == null) return;
+      if (await File(path).length() > 512 * 1024 * 1024) {
+        if (mounted) _channelNotice(context, 'Choose a file under 512 MB.');
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _draftPath = path;
+        _draftName = name;
+      });
+      _draftFocus.requestFocus();
+    } catch (e) {
+      if (mounted) _channelNotice(context, e);
+    } finally {
+      _choosingAttachment = false;
+    }
+  }
+
+  Widget _composer() {
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final image =
+        _draftPath != null &&
+        RegExp(
+          r'\.(jpg|jpeg|png|webp|gif)$',
+          caseSensitive: false,
+        ).hasMatch(_draftPath!);
+    final video = _draftPath != null &&
+        RegExp(r'\.(mp4|mov|mkv|webm|m4v)$', caseSensitive: false)
+            .hasMatch(_draftPath!);
+    return Padding(
+      padding: EdgeInsets.only(bottom: keyboard),
+      child: SafeArea(
+        top: false,
+        child: Material(
+          color: AppThemes.kBg,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_busy) const LinearProgressIndicator(minHeight: 2),
+                if (_draftPath != null)
+                  Container(
+                    margin: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+                    padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+                    decoration: BoxDecoration(color: AppThemes.kCardBg, borderRadius: BorderRadius.circular(14),border: Border.all(color: AppThemes.kBorder)),
+                    child: Row(
+                      children: [
+                        if (image)
+                          SizedBox(
+                            width: 64,
+                            height: 64,
+                            child: Image.file(
+                              File(_draftPath!),
+                              fit: BoxFit.contain,
+                            ),
+                          )
+                        else
+                          Icon(video ? Icons.movie_outlined : Icons.insert_drive_file_outlined, size:36,color:_mayaMint),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                            Text(_draftName ?? 'Attachment',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w600)),
+                            const SizedBox(height:3),
+                            Text(video?'Video · add a caption':image?'Photo · add a caption':'File · add a caption',style:const TextStyle(fontSize:12,color:Colors.white60)),
+                          ]),
+                        ),
+                        IconButton(
+                          tooltip: 'Remove attachment',
+                          onPressed:
+                              _busy
+                                  ? null
+                                  : () => setState(() {
+                                    _draftPath = _draftName = null;
+                                  }),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
+                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    IconButton(
+                      tooltip: 'Add attachment',
+                      onPressed: _busy ? null : _attachments,
+                      icon: const Icon(Icons.attach_file_rounded, size: 24),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _draft,
+                        focusNode: _draftFocus,
+                        enabled: !_busy,
+                        minLines: 1,
+                        maxLines: 5,
+                        maxLength: 5000,
+                        keyboardType: TextInputType.multiline,
+                        textInputAction: TextInputAction.newline,
+                        textCapitalization: TextCapitalization.sentences,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          hintText: _draftPath == null ? 'Message or link…' : 'Add a caption…',
+                          counterText: '',
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: EdgeInsets.symmetric(
+                            vertical: 13,
+                            horizontal: 8,
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton.filled(
+                      tooltip: 'Post update',
+                      onPressed:
+                          _busy ||
+                                  (_draft.text.trim().isEmpty &&
+                                      _draftPath == null)
+                              ? null
+                              : _publish,
+                      icon: const Icon(Icons.send_rounded,size:20),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _preference(String key, bool value) => _action(() async {
+    await MayaChannelsApi.request(
+      '$_path/preferences',
+      method: 'PATCH',
+      body: {key: value},
+    );
+  });
+  Future<void> _report() async {
+    final text = await _channelInput(
+      context,
+      'Report channel',
+      'What is the problem?',
+      limit: 2000,
+    );
+    if (text != null)
+      await _action(() async {
+        await MayaChannelsApi.request(
+          '$_path/report',
+          method: 'POST',
+          body: {'reason': text},
+        );
+        if (mounted) _channelNotice(context, 'Report received.');
+      });
+  }
+
+  Future<void> _members() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => MayaChannelMembers(channelId: _id)),
+    );
+    if (mounted) await _load(quiet: true);
+  }
+
+  bool _attachmentAdBusy = false;
+
+  Future<void> _openMedia(Map<String, dynamic> p) async {
+    final url = _mediaLink('${p['media'] ?? ''}');
+    if (url == null) return;
+    if (p['kind'] == 'image') {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder:
+              (_) => Scaffold(
+                appBar: AppBar(title: Text('${p['filename'] ?? 'Image'}')),
+                body: Center(
+                  child: InteractiveViewer(
+                    child: Image.network(
+                      url.toString(),
+                      errorBuilder:
+                          (_, __, ___) => const Text(
+                            'Reopen the channel to refresh this image.',
+                          ),
+                    ),
+                  ),
+                ),
+              ),
+        ),
+      );
+    } else if (p['kind'] == 'video') {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder:
+              (_) => NativeVideoPlayerScreen(
+                videoUrl: url.toString(),
+                title: '${p['text'] ?? p['filename'] ?? 'Video'}',
+                uploader: '${_channel['name']}',
+                sourcePageUrl: '$kBackendBaseUrl/channel/$_id?post=${p['id']}',
+                channelId: _id,
+                channelPostId: '${p['id']}',
+                videoId: '${p['id']}',
+                thumbnailUrl: '${p['thumbnail'] ?? ''}',
+              ),
+        ),
+      );
+      if (mounted) unawaited(MayaAds.afterVideo(context));
+    } else {
+      if (_attachmentAdBusy) return;
+      _attachmentAdBusy = true;
+      try {
+        await MayaAds.videoTransition(context, placement: 'before channel attachment download');
+        if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+        unawaited(
+          MayaDownloads.start(
+            FirebaseAuth.instance.currentUser?.uid ?? 'guest',
+            url,
+            '${p['filename'] ?? 'Channel attachment'}',
+            thumbnail: '${p['thumbnail'] ?? ''}',
+          ),
+        );
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(builder: (_) => const MayaDownloadsScreen()),
+        );
+      } finally {
+        _attachmentAdBusy = false;
+      }
+    }
+  }
+
+  Future<void> _openLink(String text) async {
+    final match = RegExp(r'https://[^\s<>]+').firstMatch(text);
+    if (match == null) return;
+    final uri = _mediaLink(
+      match.group(0)!.replaceFirst(RegExp(r'[.,;!?)]+$'), ''),
+    );
+    if (uri == null) return;
+    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri) || TeraBoxResolver.isTeraBoxLink(uri.toString())) {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => _mayaLinkScreen(uri.toString())),
+      );
+    } else if (_isSocialLink(uri.toString()) || _fileExtension(uri) != null) {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => MayaSocialMediaScreen(source: uri)),
+      );
+    } else {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  Future<void> _postAction(
+    Map<String, dynamic> post,
+    String action, {
+    int? value,
+  }) async {
+    if (action == 'share') {
+      await Share.share('${post['text'] ?? ''}\n${_channel['link']}');
+      return;
+    }
+    if (action == 'translate') {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder:
+            (c) => AlertDialog(
+              title: const Text('Translate this message?'),
+              content: const Text(
+                'This opens Google Translate and sends this message text to Google.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(c, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(c, true),
+                  child: const Text('Translate'),
+                ),
+              ],
+            ),
+      );
+      if (yes == true)
+        await launchUrl(
+          Uri.https('translate.google.com', '/', {
+            'sl': 'auto',
+            'tl': Localizations.localeOf(context).languageCode,
+            'text': '${post['text'] ?? ''}',
+          }),
+          mode: LaunchMode.externalApplication,
+        );
+      return;
+    }
+    if (action == 'forward') {
+      final mine = await MayaChannelsApi.request('', query: {'scope': 'mine'});
+      if (!mounted) return;
+      final choices =
+          (mine['channels'] as List? ?? [])
+              .whereType<Map>()
+              .where((c) => c['can_post'] == true && c['id'] != _id)
+              .toList();
+      final target = await showModalBottomSheet<String>(
+        context: context,
+        builder:
+            (sheet) => SafeArea(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  const ListTile(title: Text('Forward to a channel')),
+                  for (final c in choices)
+                    ListTile(
+                      title: Text('${c['name']}'),
+                      onTap: () => Navigator.pop(sheet, '${c['id']}'),
+                    ),
+                  if (choices.isEmpty)
+                    const ListTile(
+                      title: Text('No other channels you can publish to.'),
+                    ),
+                ],
+              ),
+            ),
+      );
+      if (target != null)
+        await _action(() async {
+          await MayaChannelsApi.request(
+            '$_path/posts/${post['id']}/action',
+            method: 'POST',
+            body: {'action': 'forward', 'target': target},
+          );
+        });
+      return;
+    }
+    if (action == 'delete') {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder:
+            (c) => AlertDialog(
+              title: const Text('Delete this post?'),
+              content: const Text(
+                'The post and unreferenced uploaded file will be removed from the channel.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(c, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(c, true),
+                  child: const Text('Delete'),
+                ),
+              ],
+            ),
+      );
+      if (yes != true) return;
+    }
+    if (action == 'view') {
+      if (!_viewed.add('${post['id']}')) return;
+      try {
+        final data = await MayaChannelsApi.request(
+          '$_path/posts/${post['id']}/action',
+          method: 'POST',
+          body: {'action': 'view'},
+        );
+        if (mounted) setState(() => post['views'] = data['views']);
+      } catch (_) {
+        _viewed.remove('${post['id']}');
+      }
+      return;
+    }
+    final id = '${post['id']}';
+    if (!_postMutations.add(id)) return;
+    try {
+      final updated = await MayaChannelsApi.request(
+        '$_path/posts/$id/action',
+        method: 'POST',
+        body: {
+          'action': action,
+          if (value != null) 'value': post['reaction'] == value ? 0 : value,
+          if (action == 'save') 'saved': post['saved'] != true,
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        if (action == 'delete') {
+          _posts.removeWhere((item) => item['id'] == id);
+        } else {
+          final index = _posts.indexWhere((item) => item['id'] == id);
+          if (index >= 0) _posts[index] = updated;
+        }
+      });
+    } catch (error) {
+      if (mounted) _channelNotice(context, error);
+    } finally {
+      _postMutations.remove(id);
+    }
+  }
+
+  Future<void> _info() async {
+    final data = _channel;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppThemes.kCardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder:
+          (sheet) => DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: .9,
+            minChildSize: .5,
+            maxChildSize: .96,
+            builder:
+                (c, scroll) => ListView(
+                  controller: scroll,
+                  padding: const EdgeInsets.all(22),
+                  children: [
+                    Center(
+                      child: SizedBox(
+                        width: 100,
+                        height: 100,
+                        child: GestureDetector(
+                          onTap: () {
+                            final image = '${data['photo'] ?? ''}';
+                            if (image.isNotEmpty)
+                              showDialog<void>(
+                                context: sheet,
+                                builder:
+                                    (_) => Dialog(
+                                      child: InteractiveViewer(
+                                        child: Image.network(image),
+                                      ),
+                                    ),
+                              );
+                          },
+                          child: _channelAvatar(data['photo']),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      '${data['name']}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontFamily: 'Roboto',
+                        fontSize: 25,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (data['visibility'] == 'public')
+                      Text(
+                        '@${data['username']}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: _mayaMint),
+                      ),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Chip(
+                          label: Text(
+                            _owner
+                                ? 'Owner'
+                                : data['following'] == true
+                                ? 'Following'
+                                : 'Not following',
+                          ),
+                        ),
+                        if (data['visibility'] == 'public' || _owner)
+                          IconButton(
+                            tooltip: 'Forward channel link',
+                            onPressed:
+                                () => Share.share(
+                                  '${data['invite_link'] ?? data['link']}',
+                                ),
+                            icon: const Icon(Icons.forward_outlined),
+                          ),
+                        if (data['visibility'] == 'public' || _owner)
+                          IconButton(
+                            tooltip: 'Share channel',
+                            onPressed:
+                                () => Share.share(
+                                  '${data['invite_link'] ?? data['link']}',
+                                ),
+                            icon: const Icon(Icons.share_outlined),
+                          ),
+                        IconButton(
+                          tooltip: 'Search messages',
+                          onPressed: () {
+                            Navigator.pop(sheet);
+                            _searchPosts();
+                          },
+                          icon: const Icon(Icons.search),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      '${data['description'] ?? ''}',
+                      style: const TextStyle(
+                        fontFamily: 'Roboto',
+                        height: 1.5,
+                        fontSize: 15,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: const Icon(Icons.perm_media_outlined),
+                            title: const Text('Media & links'),
+                            onTap: () {
+                              Navigator.pop(sheet);
+                              _mediaLibrary();
+                            },
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            Navigator.pop(sheet);
+                            _storage();
+                          },
+                          child: const Text('Manage storage'),
+                        ),
+                      ],
+                    ),
+                    if (data['following'] == true)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Mute notifications'),
+                        value: data['muted'] == true,
+                        onChanged: (v) {
+                          Navigator.pop(sheet);
+                          _preference('muted', v);
+                        },
+                      ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        data['visibility'] == 'private'
+                            ? Icons.lock_outline
+                            : Icons.public,
+                      ),
+                      title: Text(
+                        data['visibility'] == 'private'
+                            ? 'Private channel'
+                            : 'Public channel',
+                      ),
+                      subtitle: Text(
+                        data['visibility'] == 'private'
+                            ? 'Only invited members can read posts.'
+                            : 'Discoverable by @username and exact name.',
+                      ),
+                    ),
+                    if (data['following'] == true) ...[
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Profile privacy'),
+                        subtitle: const Text(
+                          'Hide your display name in the owner’s member list.',
+                        ),
+                        value: data['profile_visible'] != true,
+                        onChanged: (v) {
+                          Navigator.pop(sheet);
+                          _preference('profile_visible', !v);
+                        },
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Translate messages'),
+                        subtitle: const Text(
+                          'Show a Translate action on text posts.',
+                        ),
+                        value: data['translate'] == true,
+                        onChanged: (v) {
+                          Navigator.pop(sheet);
+                          _preference('translate', v);
+                        },
+                      ),
+                    ],
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.cleaning_services_outlined),
+                      title: const Text('Clear cached media images'),
+                      subtitle: const Text(
+                        'This device only. Cloud posts and downloads are kept.',
+                      ),
+                      onTap: () {
+                        for (final p in _posts) {
+                          final url = '${p['thumbnail'] ?? ''}';
+                          if (url.isNotEmpty)
+                            imageCache.evict(NetworkImage(url));
+                        }
+                        Navigator.pop(sheet);
+                        _channelNotice(context, 'Channel image cache cleared.');
+                      },
+                    ),
+                    if (_owner) ...[
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.tune),
+                        title: const Text('Channel settings'),
+                        onTap: () {
+                          Navigator.pop(sheet);
+                          _edit();
+                        },
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.people_outline),
+                        title: const Text('Members & blocked users'),
+                        subtitle: const Text(
+                          'Visible to the channel owner only',
+                        ),
+                        onTap: () {
+                          Navigator.pop(sheet);
+                          _members();
+                        },
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.photo_camera_outlined),
+                        title: const Text('Change channel photo'),
+                        onTap: () {
+                          Navigator.pop(sheet);
+                          _upload(avatar: true);
+                        },
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.link),
+                        title: const Text('Copy invitation link'),
+                        onTap: () {
+                          Clipboard.setData(
+                            ClipboardData(text: '${data['invite_link']}'),
+                          );
+                          Navigator.pop(sheet);
+                        },
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.refresh),
+                        title: const Text('Revoke old invitation link'),
+                        onTap: () {
+                          Navigator.pop(sheet);
+                          _rotateInvite();
+                        },
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(
+                          Icons.delete_outline,
+                          color: Colors.redAccent,
+                        ),
+                        title: const Text('Delete channel'),
+                        onTap: () {
+                          Navigator.pop(sheet);
+                          _delete();
+                        },
+                      ),
+                    ],
+                    if (!_owner && data['following'] == true)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.remove_circle_outline),
+                        title: const Text('Unfollow channel'),
+                        onTap: () {
+                          Navigator.pop(sheet);
+                          _confirmUnfollow();
+                        },
+                      ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.flag_outlined),
+                      title: const Text('Report channel'),
+                      onTap: () {
+                        Navigator.pop(sheet);
+                        _report();
+                      },
+                    ),
+                  ],
+                ),
+          ),
+    );
+  }
+
+  Future<void> _confirmUnfollow() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder:
+          (c) => AlertDialog(
+            title: const Text('Unfollow this channel?'),
+            content: Text(
+              _channel['visibility'] == 'private'
+                  ? 'You will need an invitation to rejoin.'
+                  : 'You can follow it again from Discover.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('Unfollow'),
+              ),
+            ],
+          ),
+    );
+    if (yes == true) await _follow(false);
+  }
+
+  Future<void> _rotateInvite() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder:
+          (c) => AlertDialog(
+            title: const Text('Revoke the invitation link?'),
+            content: const Text(
+              'The old link will stop working. Existing members keep access.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('Create new link'),
+              ),
+            ],
+          ),
+    );
+    if (yes == true)
+      await _action(() async {
+        await MayaChannelsApi.request('$_path/invite', method: 'POST');
+      });
+  }
+
+  Future<void> _delete() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder:
+          (c) => AlertDialog(
+            title: const Text('Delete this channel permanently?'),
+            content: const Text(
+              'This removes all posts, uploads and memberships. This cannot be undone in the app.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('Delete'),
+              ),
+            ],
+          ),
+    );
+    if (yes == true)
+      await _action(() async {
+        await MayaChannelsApi.request(_path, method: 'DELETE');
+        if (mounted) Navigator.pop(context);
+      });
+  }
+
+  Future<void> _searchPosts() async {
+    final q = await _channelInput(
+      context,
+      'Search channel',
+      'Message text or link',
+      limit: 100,
+    );
+    if (q != null && mounted) {
+      _search.text = q;
+      await _load();
+    }
+  }
+
+  Future<void> _mediaLibrary() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder:
+            (_) => MayaChannelLibrary(
+              channelId: _id,
+              onOpen: (p) async {
+                if ('${p['media'] ?? ''}'.isNotEmpty)
+                  await _openMedia(p);
+                else
+                  await _openLink('${p['text'] ?? ''}');
+              },
+            ),
+      ),
+    );
+  }
+
+  Future<void> _storage() async {
+    final bytes = _posts.fold<int>(
+      0,
+      (sum, p) => sum + ((p['bytes'] as num?)?.toInt() ?? 0),
+    );
+    await showModalBottomSheet<void>(
+      context: context,
+      builder:
+          (sheet) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                ListTile(
+                  title: const Text('Channel storage'),
+                  subtitle: Text(
+                    '${(bytes / 1048576).toStringAsFixed(1)} MB in loaded posts · Upload limit: 512 MB per file by default',
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.download_outlined),
+                  title: const Text('Manage downloaded files on this device'),
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => const MayaDownloadsScreen(),
+                      ),
+                    );
+                  },
+                ),
+                if (_owner)
+                  const ListTile(
+                    leading: Icon(Icons.info_outline),
+                    title: Text('Remove cloud media from the post menu'),
+                    subtitle: Text(
+                      'Deleting a post removes its unreferenced uploaded file.',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _poll?.cancel();
+    _debounce?.cancel();
+    _search.dispose();
+    _draft.dispose();
+    _draftFocus.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: Theme.of(context).copyWith(
+      textTheme: Theme.of(context).textTheme.apply(fontFamily: 'Roboto'),
+    ),
+    child: Scaffold(
+      backgroundColor: AppThemes.kBg,
+      appBar: AppBar(
+        titleSpacing: 0,
+        title: InkWell(
+          onTap: _channel.isEmpty ? null : () => _info(),
+          child: Row(
+            children: [
+              _channelAvatar(_channel['photo']),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${_channel['name'] ?? _invitation?['name'] ?? 'Channel'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      _owner
+                          ? 'Owner'
+                          : _channel['visibility'] == 'private'
+                          ? 'Private channel'
+                          : '${_channel['followers'] ?? 0} followers',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.white60,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (_channel.isNotEmpty && !_owner && _channel['following'] != true)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: TextButton(
+                onPressed: _busy ? null : () => _follow(true),
+                child: const Text(
+                  'Follow',
+                  style: TextStyle(
+                    color: _mayaMint,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          if (_channel.isNotEmpty)
+            IconButton(
+              tooltip: 'Channel details',
+              onPressed: () => _info(),
+              icon: const Icon(Icons.more_vert),
+            ),
+        ],
+      ),
+      bottomNavigationBar: _channel['can_post'] == true ? _composer() : null,
+      body:
+          _loading
+              ? const Center(child: CircularProgressIndicator())
+              : _invitation != null
+              ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.lock_outline,
+                        size: 54,
+                        color: _mayaMint,
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        '${_invitation!['name']}',
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text('Join this channel to see its posts.'),
+                      const SizedBox(height: 16),
+                      FilledButton(
+                        onPressed: _busy ? null : _join,
+                        child: const Text('Join channel'),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+              : _error.isNotEmpty && _channel.isEmpty
+              ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(_error, textAlign: TextAlign.center),
+                      TextButton(onPressed: _load, child: const Text('Retry')),
+                    ],
+                  ),
+                ),
+              )
+              : RefreshIndicator(
+                onRefresh: _load,
+                child: ListView(
+                  reverse: true,
+                  padding: const EdgeInsets.only(top: 10, bottom: 12),
+                  cacheExtent: 0,
+                  children: [
+                    if (_search.text.isNotEmpty)
+                      ListTile(
+                        title: Text('Search: ${_search.text}'),
+                        trailing: IconButton(
+                          onPressed: () {
+                            _search.clear();
+                            _load();
+                          },
+                          icon: const Icon(Icons.close),
+                        ),
+                      ),
+                    if (_posts.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(
+                          vertical: 90,
+                          horizontal: 20,
+                        ),
+                        child: Column(
+                          children: [
+                            Icon(
+                              Icons.forum_outlined,
+                              size: 48,
+                              color: _mayaMint,
+                            ),
+                            SizedBox(height: 16),
+                            Text(
+                              'A fresh space for updates',
+                              style: TextStyle(
+                                fontSize: 21,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            SizedBox(height: 8),
+                            Text(
+                              'Messages, photos, videos and files will appear here.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.white60),
+                            ),
+                          ],
+                        ),
+                      ),
+                    for (final entry in _posts.asMap().entries) ...[
+                      MayaChannelPost(
+                        key: ValueKey(entry.value['id']),
+                        post: entry.value,
+                        channelName: '${_channel['name'] ?? ''}',
+                        onOpenUrl: (url) => _openLink(url),
+                        canDelete:
+                            _owner ||
+                            entry.value['author'] ==
+                                FirebaseAuth.instance.currentUser?.uid,
+                        sharing:
+                            _channel['visibility'] == 'public' &&
+                            _channel['sharing'] == true,
+                        translate: _channel['translate'] == true,
+                        onVisible: () => _postAction(entry.value, 'view'),
+                        onMedia: () => _openMedia(entry.value),
+                        onLink: () => _openLink('${entry.value['text'] ?? ''}'),
+                        onAction:
+                            (action, value) =>
+                                _postAction(entry.value, action, value: value),
+                      ),
+                      if (entry.key == _posts.length - 1 || !mayaSamePostDay(entry.value, _posts[entry.key + 1]))
+                        MayaChannelDate(post: entry.value),
+                      // Insert after content, not on top of post action buttons.
+                      if (_channel['visibility'] == 'public' && _search.text.isEmpty &&
+                          ((entry.key + 1) % 3 == 0 || (_posts.length < 3 && entry.key == _posts.length - 1)))
+                        Padding(
+                          key: ValueKey('channel_ad_${entry.value['id']}'),
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: MayaAdSlot(
+                            placement: 'channel feed ${(entry.key + 1)}',
+                            nativeAd: (entry.key + 1) % 9 != 6 && (entry.key + 1) % 9 != 0,
+                            cover: (entry.key + 1) % 9 == 6,
+                            mrec: (entry.key + 1) % 9 == 0,
+                          ),
+                        ),
+                    ],
+                    if (_next != null)
+                      TextButton(
+                        onPressed: _paging ? null : () => _load(more: true),
+                        child: Text(
+                          _paging ? 'Loading…' : 'Load earlier posts',
+                        ),
+                      ),
+                    if (_channel['visibility'] == 'public' && _search.text.isEmpty && _posts.length >= 4)
+                      const Padding(padding: EdgeInsets.only(top: 18), child: MayaAdSlot(key: ValueKey('channel_footer_banner'))),
+                  ],
+                ),
+              ),
+    ),
+  );
+}
+
+class MayaChannelLibrary extends StatefulWidget {
+  const MayaChannelLibrary({
+    super.key,
+    this.channelId = '',
+    this.saved = false,
+    required this.onOpen,
+  });
+  final String channelId;
+  final bool saved;
+  final Future<void> Function(Map<String, dynamic>) onOpen;
+  @override
+  State<MayaChannelLibrary> createState() => _MayaChannelLibraryState();
+}
+
+class _MayaChannelLibraryState extends State<MayaChannelLibrary> {
+  List<Map<String, dynamic>> _rows = [];
+  String? _next;
+  String _error = '';
+  bool _loading = true, _busy = false;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load({bool more = false}) async {
+    if (_busy) return;
+    _busy = true;
+    try {
+      final data = await MayaChannelsApi.request(
+        widget.saved ? '/account/saved/posts' : '/${widget.channelId}/posts',
+        query: {
+          if (!widget.saved) 'kind': 'media',
+          if (more && _next != null) 'before': _next!,
+        },
+      );
+      if (!mounted) return;
+      final rows =
+          (data['posts'] as List? ?? [])
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+      setState(() {
+        _rows = more ? [..._rows, ...rows] : rows;
+        _next = data['next_before']?.toString();
+        _loading = false;
+        _error = '';
+      });
+    } catch (e) {
+      if (mounted)
+        setState(() {
+          _error = _channelError(e);
+          _loading = false;
+        });
+    } finally {
+      _busy = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(widget.saved ? 'Saved channel posts' : 'Media & links'),
+    ),
+    body:
+        _loading
+            ? const Center(child: CircularProgressIndicator())
+            : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: [
+                  if (_error.isNotEmpty)
+                    ListTile(
+                      title: Text(_error),
+                      trailing: TextButton(
+                        onPressed: _load,
+                        child: const Text('Retry'),
+                      ),
+                    ),
+                  if (_rows.isEmpty && _error.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(32),
+                      child: Text(
+                        'No posts here yet.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  for (final p in _rows)
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      leading: SizedBox(
+                        width: 80,
+                        height: 54,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: buildMediaThumbnail(
+                            '${p['thumbnail'] ?? ''}',
+                            '${p['filename'] ?? 'Update'}',
+                            '',
+                          ),
+                        ),
+                      ),
+                      title: Text(
+                        '${p['text'] ?? ''}'.isNotEmpty
+                            ? '${p['text']}'
+                            : '${p['filename'] ?? 'Media update'}',
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: 'Roboto',
+                          fontSize: 14,
+                        ),
+                      ),
+                      subtitle: Text(
+                        '${p['kind'] ?? 'text'} · ${p['views'] ?? 0} views',
+                      ),
+                      onTap: () => widget.onOpen(p),
+                    ),
+                  if (_next != null)
+                    TextButton(
+                      onPressed: () => _load(more: true),
+                      child: const Text('Load more'),
+                    ),
+                ],
+              ),
+            ),
+  );
+}
+
+class MayaChannelMembers extends StatefulWidget {
+  const MayaChannelMembers({super.key, required this.channelId});
+  final String channelId;
+  @override
+  State<MayaChannelMembers> createState() => _MayaChannelMembersState();
+}
+
+class _MayaChannelMembersState extends State<MayaChannelMembers> {
+  List<Map<String, dynamic>> _members = [];
+  String _error = '';
+  bool _loading = true, _busy = false, _more = false;
+  int _offset = 0;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load({bool more = false}) async {
+    try {
+      final data = await MayaChannelsApi.request(
+        '/${widget.channelId}/members',
+        query: {'offset': more ? '$_offset' : '0'},
+      );
+      if (!mounted) return;
+      final rows =
+          (data['members'] as List? ?? [])
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+      setState(() {
+        _members = more ? [..._members, ...rows] : rows;
+        _offset = _members.length;
+        _more = data['more'] == true;
+        _loading = false;
+        _error = '';
+      });
+    } catch (e) {
+      if (mounted)
+        setState(() {
+          _error = _channelError(e);
+          _loading = false;
+        });
+    }
+  }
+
+  Future<void> _manage(String uid, String action) async {
+    if (_busy) return;
+    if (action == 'transfer') {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder:
+            (c) => AlertDialog(
+              title: const Text('Transfer channel ownership?'),
+              content: const Text(
+                'An invitation appears in the member’s Notifications. Ownership changes only after they accept.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(c, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(c, true),
+                  child: const Text('Send request'),
+                ),
+              ],
+            ),
+      );
+      if (yes != true) return;
+    }
+    _busy = true;
+    try {
+      await MayaChannelsApi.request(
+        '/${widget.channelId}/members/${Uri.encodeComponent(uid)}',
+        method: 'POST',
+        body: {'action': action},
+      );
+      if (mounted) {
+        if (action == 'transfer' || action == 'admin')
+          _channelNotice(
+            context,
+            'Invitation sent. The member must accept in Notifications.',
+          );
+        await _load();
+      }
+    } catch (e) {
+      if (mounted) _channelNotice(context, e);
+    } finally {
+      _busy = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Members & blocked users')),
+    body:
+        _loading
+            ? const Center(child: CircularProgressIndicator())
+            : ListView(
+              children: [
+                if (_error.isNotEmpty) ListTile(title: Text(_error)),
+                for (final m in _members)
+                  ListTile(
+                    leading: Icon(
+                      m['blocked'] == true ? Icons.block : Icons.person_outline,
+                    ),
+                    title: Text(
+                      '${m['display_name'] ?? ''}'.isEmpty
+                          ? 'MayaJaal member'
+                          : '${m['display_name']}',
+                    ),
+                    subtitle: Text(
+                      '${m['uid']} · ${m['blocked'] == true ? 'Blocked' : m['role']}',
+                    ),
+                    trailing:
+                        m['role'] == 'owner'
+                            ? const Icon(Icons.verified_user_outlined)
+                            : PopupMenuButton<String>(
+                              onSelected: (v) => _manage('${m['uid']}', v),
+                              itemBuilder:
+                                  (_) => [
+                                    PopupMenuItem(
+                                      value:
+                                          m['blocked'] == true
+                                              ? 'unblock'
+                                              : 'block',
+                                      child: Text(
+                                        m['blocked'] == true
+                                            ? 'Unblock member'
+                                            : 'Block member',
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value:
+                                          m['role'] == 'admin'
+                                              ? 'member'
+                                              : 'admin',
+                                      child: Text(
+                                        m['role'] == 'admin'
+                                            ? 'Remove admin'
+                                            : 'Make admin',
+                                      ),
+                                    ),
+                                    if (m['blocked'] != true)
+                                      const PopupMenuItem(
+                                        value: 'transfer',
+                                        child: Text('Transfer ownership'),
+                                      ),
+                                  ],
+                            ),
+                  ),
+                if (_more)
+                  TextButton(
+                    onPressed: () => _load(more: true),
+                    child: const Text('Load more members'),
+                  ),
+              ],
+            ),
+  );
+}
+
+// GALLERY SCREEN
+// ═══════════════════════════════════════════════════════════════════════════════
+class GalleryScreen extends StatefulWidget {
+  const GalleryScreen({super.key});
+  @override
+  State<GalleryScreen> createState() => _GalleryScreenState();
+}
+
+class _GalleryScreenState extends State<GalleryScreen> {
+  List<AssetEntity> _allAssets = [];
+  List<AssetEntity> _videos = [];
+  List<AssetEntity> _images = [];
+  bool _loading = true;
+  bool _permissionDenied = false;
+  String _selectedTab = 'all';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_loadGallery(request: true));
+    });
+  }
+
+  Future<void> _loadGallery({bool request = false}) async {
+    try {
+      const options = PermissionRequestOption();
+      final permission = await _PermissionQueue.run(() async {
+        if (!mounted) return null;
+        final current = await PhotoManager.getPermissionState(
+          requestOption: options,
+        );
+        if (!mounted || !request || current.isAuth || current.hasAccess)
+          return current;
+        return PhotoManager.requestPermissionExtend(requestOption: options);
+      });
+      if (!mounted || permission == null) return;
+      if (!permission.isAuth && !permission.hasAccess) {
+        setState(() {
+          _loading = false;
+          _permissionDenied = true;
+        });
+        return;
+      }
+
+      final albums = await PhotoManager.getAssetPathList(
+        type: RequestType.common,
+        onlyAll: true,
+      );
+
+      if (!mounted) return;
+      if (albums.isEmpty) {
+        setState(() {
+          _permissionDenied = false;
+          _loading = false;
+        });
+        return;
+      }
+
+      final recent = albums.first;
+      final assets = await recent.getAssetListPaged(page: 0, size: 200);
+
+      final videos = <AssetEntity>[];
+      final images = <AssetEntity>[];
+
+      for (final a in assets) {
+        if (a.type == AssetType.video) {
+          videos.add(a);
+        } else if (a.type == AssetType.image) {
+          images.add(a);
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _permissionDenied = false;
+          _allAssets = assets;
+          _videos = videos;
+          _images = images;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('Gallery error: $e');
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _permissionDenied = true;
+        });
+      }
+    }
+  }
+
+  List<AssetEntity> get _currentAssets {
+    switch (_selectedTab) {
+      case 'videos':
+        return _videos;
+      case 'images':
+        return _images;
+      default:
+        return _allAssets;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppThemes.kBg,
+      appBar: AppBar(
+        title: const Text('GALLERY'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh, color: AppThemes.kGreen),
+            onPressed: () {
+              SoundService.playClick();
+              Haptic.light();
+              setState(() => _loading = true);
+              _loadGallery();
+            },
+          ),
+        ],
+      ),
+      body:
+          _loading
+              ? const Center(
+                child: CircularProgressIndicator(color: AppThemes.kGreen),
+              )
+              : _permissionDenied
+              ? _buildPermissionDenied()
+              : Column(
+                children: [
+                  _buildTabs(),
+                  const SizedBox(height: 4),
+                  Expanded(
+                    child:
+                        _currentAssets.isEmpty ? _buildEmpty() : _buildGrid(),
+                  ),
+                ],
+              ),
+    );
+  }
+
+  Widget _buildPermissionDenied() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(
+              Icons.photo_library_outlined,
+              color: AppThemes.kGreen,
+              size: 70,
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'GALLERY PERMISSION NEEDED',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1.2,
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'Please allow gallery access to view photos and videos.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.white60,
+                fontSize: 12,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 18),
+            ElevatedButton(
+              onPressed: () {
+                SoundService.playClick();
+                unawaited(
+                  _PermissionQueue.run(() async {
+                    if (!mounted) return;
+                    await PhotoManager.openSetting();
+                  }),
+                );
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppThemes.kGreen,
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 12,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              child: const Text(
+                'OPEN SETTINGS',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 1.2,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmpty() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.photo_library_outlined, color: Colors.white24, size: 60),
+          const SizedBox(height: 10),
+          Text(
+            'No ${_selectedTab == 'videos'
+                ? 'videos'
+                : _selectedTab == 'images'
+                ? 'photos'
+                : 'media'} found',
+            style: const TextStyle(color: Colors.white54, fontSize: 12.5),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTabs() {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: AppThemes.kCardBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppThemes.kBorder),
+      ),
+      child: Row(
+        children: [
+          _tabButton('all', 'ALL', Icons.apps),
+          _tabButton('videos', 'VIDEOS', Icons.videocam),
+          _tabButton('images', 'PHOTOS', Icons.image),
+        ],
+      ),
+    );
+  }
+
+  Widget _tabButton(String key, String label, IconData icon) {
+    final active = _selectedTab == key;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () {
+          SoundService.playClick();
+          Haptic.selection();
+          setState(() => _selectedTab = key);
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: active ? Colors.black54 : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+            border:
+                active
+                    ? Border.all(
+                      color: AppThemes.kGreen.withOpacity(0.6),
+                      width: 1.0,
+                    )
+                    : null,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                color: active ? AppThemes.kGreen : Colors.white38,
+                size: 14,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  color: active ? Colors.white : Colors.white38,
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 1.0,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGrid() {
+    return GridView.builder(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        crossAxisSpacing: 5,
+        mainAxisSpacing: 5,
+        childAspectRatio: 1,
+      ),
+      itemCount: _currentAssets.length,
+      itemBuilder: (context, index) => _buildTile(_currentAssets[index]),
+    );
+  }
+
+  Widget _buildTile(AssetEntity asset) {
+    final isVideo = asset.type == AssetType.video;
+    return GestureDetector(
+      onTap: () {
+        SoundService.playClick();
+        Haptic.light();
+        _openPreview(asset);
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: AssetEntityImage(
+              asset,
+              isOriginal: false,
+              thumbnailSize: const ThumbnailSize.square(250),
+              fit: BoxFit.cover,
+              errorBuilder:
+                  (c, e, s) => Container(
+                    color: AppThemes.kCardBg,
+                    child: const Icon(
+                      Icons.broken_image,
+                      color: Colors.white24,
+                    ),
+                  ),
+            ),
+          ),
+          Positioned.fill(
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppThemes.kBorder, width: 0.8),
+              ),
+            ),
+          ),
+          if (isVideo)
+            Positioned(
+              left: 4,
+              bottom: 4,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 4,
+                  vertical: 1.5,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.black87,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: AppThemes.kBorder),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.play_arrow,
+                      color: AppThemes.kGreen,
+                      size: 9,
+                    ),
+                    const SizedBox(width: 2),
+                    Text(
+                      _formatDuration(asset.duration),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 8.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _formatDuration(int seconds) {
+    final m = (seconds ~/ 60).toString().padLeft(2, '0');
+    final s = (seconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  void _openPreview(AssetEntity asset) {
+    showDialog(
+      context: context,
+      builder:
+          (c) => Dialog(
+            backgroundColor: Colors.transparent,
+            insetPadding: EdgeInsets.zero,
+            child: Stack(
+              children: [
+                Center(
+                  child: InteractiveViewer(
+                    maxScale: 4,
+                    child: AssetEntityImage(
+                      asset,
+                      isOriginal: true,
+                      fit: BoxFit.contain,
+                      errorBuilder:
+                          (c, e, s) => const Icon(
+                            Icons.broken_image,
+                            color: Colors.white24,
+                            size: 50,
+                          ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 36,
+                  right: 18,
+                  child: GestureDetector(
+                    onTap: () {
+                      SoundService.playClick();
+                      Navigator.pop(c);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.black87,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppThemes.kBorder),
+                      ),
+                      child: const Icon(
+                        Icons.close,
+                        color: Colors.white70,
+                        size: 20,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SAVED VIDEOS SCREEN
+// ═══════════════════════════════════════════════════════════════════════════════
+class SavedVideosScreen extends StatefulWidget {
+  const SavedVideosScreen({super.key});
+  @override
+  State<SavedVideosScreen> createState() => _SavedVideosScreenState();
+}
+
+class _SavedVideosScreenState extends State<SavedVideosScreen> {
+  List<Map<String, dynamic>> _saved = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSaved();
+  }
+
+  Future<void> _loadSaved() async {
+    final uid = MayaJaalAccount.cachedUid;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'saved_videos_v1_${uid ?? 'guest'}';
+    final jsonStr = prefs.getString(key);
+
+    if (jsonStr != null) {
+      try {
+        final List decoded = jsonDecode(jsonStr);
+        if (mounted) {
+          setState(() {
+            _saved = decoded.cast<Map<String, dynamic>>();
+            _loading = false;
+          });
+        }
+      } catch (_) {}
+    }
+
+    if (uid != null && uid != 'guest') {
+      try {
+        final snap =
+            await FirebaseDatabase.instance
+                .ref('users/$uid/savedVideos')
+                .once();
+        if (snap.snapshot.value != null && snap.snapshot.value is Map) {
+          final map = Map<String, dynamic>.from(snap.snapshot.value as Map);
+          final cloudList =
+              map.values
+                  .map((v) => Map<String, dynamic>.from(v as Map))
+                  .toList();
+          cloudList.sort(
+            (a, b) => (b['savedAt'] ?? 0).compareTo(a['savedAt'] ?? 0),
+          );
+          if (mounted) {
+            setState(() {
+              _saved = WatchHistory.mergeRecords(
+                [...cloudList,...WatchHistory.localRecords(prefs,key).where(WatchHistory.isLocalTelegram)],
+                limit: cloudList.length+WatchHistory.localRecords(prefs,key).where(WatchHistory.isLocalTelegram).length,
+              );
+              _loading = false;
+            });
+            await prefs.setString(key, jsonEncode(_saved));
+
+            await WatchHistory.repairBadTitles(history: [], saved: _saved);
+            if (mounted) setState(() {});
+          }
+          return;
+        }
+      } catch (_) {}
+    }
+
+    if (mounted) setState(() => _loading = false);
+
+    if (_saved.isNotEmpty) {
+      await WatchHistory.repairBadTitles(history: [], saved: _saved);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _removeSaved(int index) async {
+    SoundService.playClick();
+    Haptic.light();
+    final item = _saved[index];
+    final uid = MayaJaalAccount.cachedUid;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'saved_videos_v1_${uid ?? 'guest'}';
+
+    setState(() => _saved.removeAt(index));
+    await prefs.setString(key, jsonEncode(_saved));
+    await prefs.setBool('saved_${uid}_${item['id']}', false);
+    await WatchHistory.syncSavedRecordCloud(item, false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppThemes.kBg,
+      appBar: AppBar(title: Text(tr('favorites'))),
+      body:
+          _loading
+              ? const Center(
+                child: CircularProgressIndicator(color: AppThemes.kGreen),
+              )
+              : _saved.isEmpty
+              ? Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.bookmark_border,
+                      size: 50,
+                      color: Colors.white24,
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'No saved videos yet',
+                      style: TextStyle(color: Colors.white38, fontSize: 12.5),
+                    ),
+                  ],
+                ),
+              )
+              : ListView.builder(
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+                itemCount: _saved.length,
+                itemBuilder: (c, i) {
+                  final item = _saved[i];
+                  final thumb = item['thumbnail']?.toString() ?? '';
+                  String title = item['title']?.toString().trim() ?? '';
+                  if (title.isEmpty || title == 'null') {
+                    title = item['id']?.toString() ?? 'MayaJaal Video';
+                  }
+                  final url = item['url']?.toString() ?? '';
+                  final streamUrl = item['streamUrl']?.toString() ?? '';
+                  final id = item['id']?.toString() ?? '';
+
+                  final thumbStreamUrl =
+                      streamUrl.isNotEmpty
+                          ? streamUrl
+                          : (id.isNotEmpty
+                              ? '$kBackendBaseUrl/stream/$id'
+                              : url);
+
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    decoration: BoxDecoration(
+                      color: AppThemes.kCardBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppThemes.kBorder),
+                    ),
+                    child: ListTile(
+                      leading: Container(
+                        width: 54,
+                        height: 54,
+                        decoration: BoxDecoration(
+                          color: Colors.black,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppThemes.kBorder),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(7),
+                          child: buildMediaThumbnail(
+                            thumb,
+                            title,
+                            thumbStreamUrl,
+                            sourceUrl: url,
+                            loopPreview: true,
+                            isSmall: true,
+                            onFrameCaptured: (b64) async {
+                              await WatchHistory.saveThumbnail(url, b64);
+                              if (mounted) _loadSaved();
+                            },
+                          ),
+                        ),
+                      ),
+                      title: Text(
+                        title,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        'By: ${item['uploader'] ?? 'Node'}',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: Colors.white38,
+                        ),
+                      ),
+                      trailing: IconButton(
+                        icon: const Icon(
+                          Icons.delete,
+                          size: 16,
+                          color: Colors.redAccent,
+                        ),
+                        onPressed: () => _removeSaved(i),
+                      ),
+                      onTap: () {
+                        SoundService.playClick();
+                        Haptic.light();
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => _mayaPlaybackEntry(url),
+                          ),
+                        ).then((_) => _loadSaved());
+                      },
+                    ),
+                  );
+                },
+              ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// HISTORY SCREEN
+// ═══════════════════════════════════════════════════════════════════════════════
+class HistoryScreen extends StatefulWidget {
+  const HistoryScreen({super.key});
+  @override
+  State<HistoryScreen> createState() => _HistoryScreenState();
+}
+
+class _HistoryScreenState extends State<HistoryScreen> {
+  List<Map<String, dynamic>> _history = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WatchHistory.changes.addListener(_historyChanged);
+    _loadHistory();
+  }
+
+  void _historyChanged() {
+    if (mounted) unawaited(_loadHistory());
+  }
+
+  @override
+  void dispose() {
+    WatchHistory.changes.removeListener(_historyChanged);
+    super.dispose();
+  }
+
+  Future<void> _loadHistory() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'watch_history_v2_${uid ?? 'guest'}';
+
+    if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+    setState(() {
+      _history = WatchHistory.localRecords(prefs, key);
+      _loading = false;
+    });
+    if (uid == null) return;
+
+    try {
+      final snap = await FirebaseDatabase.instance
+          .ref('users/$uid/watchHistory')
+          .orderByChild('syncedAt')
+          .limitToLast(60)
+          .once()
+          .timeout(const Duration(seconds: 8));
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      final cloud = snap.snapshot.children
+          .map((child) => child.value)
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item));
+      setState(() {
+        _history = WatchHistory.mergeRecords([
+          ...WatchHistory.localRecords(prefs, key),
+          ...cloud,
+        ]);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _deleteItem(int index) async {
+    SoundService.playClick();
+    Haptic.light();
+    final item = _history[index];
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'watch_history_v2_${uid ?? 'guest'}';
+
+    setState(() => _history.removeAt(index));
+    await prefs.setString(key, jsonEncode(_history));
+
+    if (uid != null && uid != 'guest' && !WatchHistory.isLocalTelegram(item)) {
+      final safeKey = (item['id'] ?? '').toString();
+      if (safeKey.isNotEmpty) {
+        await FirebaseDatabase.instance
+            .ref('users/$uid/watchHistory/$safeKey')
+            .remove();
+      }
+    }
+  }
+
+  Future<void> _clearAll() async {
+    SoundService.playClick();
+    Haptic.medium();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'watch_history_v2_${uid ?? 'guest'}';
+
+    await prefs.remove(key);
+    setState(() => _history = []);
+
+    if (uid != null && uid != 'guest') {
+      await FirebaseDatabase.instance.ref('users/$uid/watchHistory').remove();
+    }
+  }
+
+  Future<void> _saveItem(Map<String, dynamic> item) async {
+    SoundService.playClick();
+    Haptic.medium();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'saved_videos_v1_${uid ?? 'guest'}';
+    final savedStr = prefs.getString(key);
+    List<Map<String, dynamic>> savedList = [];
+    if (savedStr != null) {
+      try {
+        savedList = (jsonDecode(savedStr) as List).cast<Map<String, dynamic>>();
+      } catch (_) {}
+    }
+
+    if (savedList.any((s) => s['url'] == item['url'])) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: AppThemes.kCardBg,
+            content: Text(
+              'Already saved!',
+              style: TextStyle(color: AppThemes.kGreen),
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
+    savedList.insert(0, item);
+    await prefs.setString(key, jsonEncode(savedList));
+    await WatchHistory.syncSavedRecordCloud(item, true);
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppThemes.kCardBg,
+          content: Text(
+            WatchHistory.isLocalTelegram(item)?'Telegram video saved on this device.':'✅ Video Saved to Cloud!',
+            style: TextStyle(color: AppThemes.kGreen),
+          ),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppThemes.kBg,
+      appBar: AppBar(
+        title: const Text(
+          'Watch history',
+          style: TextStyle(fontFamily: 'Roboto', fontWeight: FontWeight.w700),
+        ),
+        actions: [
+          if (_history.isNotEmpty)
+            IconButton(
+              icon: const Icon(Icons.delete_sweep, color: Colors.orangeAccent),
+              onPressed: _clearAll,
+            ),
+        ],
+      ),
+      body:
+          _loading
+              ? const Center(
+                child: CircularProgressIndicator(color: AppThemes.kGreen),
+              )
+              : _history.isEmpty
+              ? Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.history, size: 50, color: Colors.white24),
+                    const SizedBox(height: 10),
+                    Text(
+                      tr('no_history'),
+                      style: const TextStyle(
+                        color: Colors.white38,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+              : ListView.builder(
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+                itemCount: _history.length,
+                itemBuilder: (c, i) {
+                  final item = _history[i];
+                  final thumb = _storedVideoThumbnail(item);
+                  String title = item['title']?.toString().trim() ?? '';
+                  if (title.isEmpty || title == 'null') {
+                    title = item['id']?.toString() ?? 'MayaJaal Video';
+                  }
+                  final url = item['url']?.toString() ?? '';
+                  final streamUrl = item['streamUrl']?.toString() ?? '';
+                  final id = item['id']?.toString() ?? '';
+
+                  final thumbStreamUrl = streamUrl;
+
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    decoration: BoxDecoration(
+                      color: AppThemes.kCardBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppThemes.kBorder),
+                    ),
+                    child: ListTile(
+                      leading: Container(
+                        width: 54,
+                        height: 54,
+                        decoration: BoxDecoration(
+                          color: Colors.black,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppThemes.kBorder),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(7),
+                          child: buildMediaThumbnail(
+                            thumb,
+                            title,
+                            thumbStreamUrl,
+                            sourceUrl: url,
+                            loopPreview: true,
+                            isSmall: true,
+                            onFrameCaptured: (b64) async {
+                              await WatchHistory.saveThumbnail(url, b64);
+                              if (mounted) _loadHistory();
+                            },
+                          ),
+                        ),
+                      ),
+                      title: Text(
+                        title,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        'By: ${item['uploader'] ?? 'Node'}',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: Colors.white38,
+                        ),
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(
+                              Icons.bookmark_add_outlined,
+                              size: 18,
+                              color: AppThemes.kNeonCyan,
+                            ),
+                            onPressed: () => _saveItem(item),
+                          ),
+                          IconButton(
+                            icon: const Icon(
+                              Icons.close,
+                              size: 16,
+                              color: Colors.redAccent,
+                            ),
+                            onPressed: () => _deleteItem(i),
+                          ),
+                        ],
+                      ),
+                      onTap: () {
+                        SoundService.playClick();
+                        Haptic.light();
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => _mayaPlaybackEntry(url),
+                          ),
+                        ).then((_) => _loadHistory());
+                      },
+                    ),
+                  );
+                },
+              ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SETTINGS SCREEN
+// ═══════════════════════════════════════════════════════════════════════════════
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  String _currentTheme = 'Cyber Emerald';
+  String _language = 'English';
+  String _downloadLocation = 'Internal Storage / Mayajaall';
+  bool _soundEnabled = true;
+
+  final List<String> _themes = mayaThemeColors.keys.toList();
+  final List<String> _languages = mayaLanguageNames.keys.toList();
+  final List<String> _downloadLocations = [
+    'Internal Storage / Mayajaall',
+    'Internal Storage / Download',
+    'Internal Storage / Movies',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSettings();
+  }
+
+  Future<void> _loadSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _currentTheme = prefs.getString('app_theme') ?? 'Cyber Emerald';
+      _language = prefs.getString('language') ?? 'English';
+      _downloadLocation =
+          prefs.getString('download_location') ??
+          'Internal Storage / Mayajaall';
+      _soundEnabled = prefs.getBool('sound_enabled') ?? true;
+    });
+  }
+
+  Future<void> _saveAllSettings() async {
+    SoundService.playClick();
+    Haptic.medium();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('app_theme', _currentTheme);
+    await prefs.setString('language', _language);
+    await prefs.setString('download_location', _downloadLocation);
+    await prefs.setBool('sound_enabled', _soundEnabled);
+
+    themeNotifier.value = _currentTheme;
+    languageNotifier.value = _language;
+    soundEnabledNotifier.value = _soundEnabled;
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppThemes.kCardBg,
+          content: Text(
+            '✅ Settings Saved Successfully!',
+            style: TextStyle(color: AppThemes.kGreen),
+          ),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppThemes.kBg,
+      appBar: AppBar(title: Text(tr('settings')), actions: [IconButton(tooltip: 'AI translation trial', icon: const Icon(Icons.translate), onPressed: () => MayaAI.open(context))]),
+      body: ListView(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        children: [
+          ListTile(
+            leading: const Icon(
+              Icons.volume_up,
+              color: AppThemes.kGreen,
+              size: 20,
+            ),
+            title: Text(
+              tr('sound_effects'),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            subtitle: Text(
+              _soundEnabled ? 'Enabled' : 'Muted',
+              style: const TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+            trailing: Switch(
+              value: _soundEnabled,
+              activeColor: AppThemes.kGreen,
+              onChanged: (val) {
+                SoundService.playClick();
+                setState(() => _soundEnabled = val);
+                soundEnabledNotifier.value = val;
+              },
+            ),
+          ),
+          Divider(color: Colors.white10),
+          ListTile(
+            leading: const Icon(
+              Icons.palette_outlined,
+              color: AppThemes.kNeonCyan,
+              size: 20,
+            ),
+            title: Text(
+              tr('dark_theme'),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            subtitle: Text(
+              _currentTheme,
+              style: const TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+            trailing: const Icon(
+              Icons.arrow_forward_ios,
+              size: 12,
+              color: Colors.white24,
+            ),
+            onTap: _showThemeDialog,
+          ),
+          Divider(color: Colors.white10),
+          ListTile(
+            leading: const Icon(
+              Icons.language,
+              color: AppThemes.kGreen,
+              size: 20,
+            ),
+            title: Text(
+              tr('language'),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            subtitle: Text(
+              _language,
+              style: const TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+            trailing: const Icon(
+              Icons.arrow_forward_ios,
+              size: 12,
+              color: Colors.white24,
+            ),
+            onTap: _showLanguageDialog,
+          ),
+          Divider(color: Colors.white10),
+          ListTile(
+            leading: const Icon(Icons.shield_outlined, color: _mayaMint),
+            title: Text(tr('comment_settings')),
+            subtitle: const Text('Blocked words, abusive language and replies'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap:
+                () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const MayaCommentSettings(),
+                  ),
+                ),
+          ),
+          ...[
+            const Divider(color: Colors.white10),
+            ListTile(
+              leading: const Icon(Icons.privacy_tip_outlined, color: AppThemes.kGreen, size: 20),
+              title: const Text('Privacy preferences', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+              subtitle: const Text('Manage data and privacy choices', style: TextStyle(color: Colors.white38, fontSize: 11)),
+              trailing: const Icon(Icons.chevron_right, color: Colors.white24),
+              onTap: () => MayaAds.settings(context),
+            ),
+          ],
+          const Divider(color: Colors.white10),
+          ListTile(
+            leading: const Icon(
+              Icons.download,
+              color: AppThemes.kGold,
+              size: 20,
+            ),
+            title: Text(
+              tr('download_location'),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            subtitle: Text(
+              _downloadLocation,
+              style: const TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+            trailing: const Icon(
+              Icons.arrow_forward_ios,
+              size: 12,
+              color: Colors.white24,
+            ),
+            onTap: _showDownloadLocationDialog,
+          ),
+          Divider(color: Colors.white10),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppThemes.kCardBg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppThemes.kBorder),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.shield, color: AppThemes.kGreen, size: 18),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Account Security Integrity',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Gmail-only · TLS 1.3 Encrypted · Verified',
+                        style: TextStyle(color: Colors.white38, fontSize: 9.5),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton.icon(
+                onPressed: _saveAllSettings,
+                icon: const Icon(Icons.save_outlined, size: 18),
+                label: Text(
+                  tr('save_changes'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.2,
+                    fontSize: 12,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppThemes.kGreen,
+                  foregroundColor: Colors.black,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              color: AppThemes.kRed.withOpacity(0.08),
+              border: Border.all(color: AppThemes.kRed.withOpacity(0.55)),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 14, 16, 0),
+                  child: Text('Account Management', style: TextStyle(color: AppThemes.kRed, fontWeight: FontWeight.bold)),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.delete_forever_outlined, color: AppThemes.kRed),
+                  title: const Text('Delete Account', style: TextStyle(color: AppThemes.kRed, fontWeight: FontWeight.bold)),
+                  subtitle: const Text('Permanently close your account', style: TextStyle(color: Colors.white54, fontSize: 11)),
+                  trailing: const Icon(Icons.chevron_right, color: AppThemes.kRed),
+                  onTap: () async {
+                    final deleted = await showDialog<bool>(
+                      context: context, barrierDismissible: false,
+                      builder: (_) => const MayaDeleteAccountDialog(),
+                    );
+                    if (deleted == true) navigatorKey.currentState?.popUntil((route) => route.isFirst);
+                  },
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+          Center(
+            child: Text(
+              '> MayaJaal v1.3.0 // Quantum Build',
+              style: TextStyle(
+                color: Colors.white.withOpacity(0.3),
+                fontSize: 10.5,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showThemeDialog() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppThemes.kCardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder:
+          (c) => SafeArea(
+            child: SizedBox(
+              height: MediaQuery.sizeOf(c).height * .72,
+              child: Column(
+                children: [
+                  ListTile(
+                    title: Text(
+                      tr('dark_theme'),
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    subtitle: const Text(
+                      'Professional dark palettes · live preview',
+                    ),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(c),
+                    ),
+                  ),
+                  Expanded(
+                    child: GridView.builder(
+                      padding: const EdgeInsets.all(16),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 2,
+                            childAspectRatio: 1.6,
+                            crossAxisSpacing: 12,
+                            mainAxisSpacing: 12,
+                          ),
+                      itemCount: _themes.length,
+                      itemBuilder: (_, i) {
+                        final name = _themes[i];
+                        final color = mayaThemeColors[name]!;
+                        return InkWell(
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: () async {
+                            setState(() => _currentTheme = name);
+                            themeNotifier.value = name;
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setString('app_theme', name);
+                            if (c.mounted) Navigator.pop(c);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: color.withOpacity(.08),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: color.withOpacity(
+                                  _currentTheme == name ? 1 : .3,
+                                ),
+                                width: _currentTheme == name ? 2 : 1,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    CircleAvatar(
+                                      radius: 10,
+                                      backgroundColor: color,
+                                    ),
+                                    const Spacer(),
+                                    if (_currentTheme == name)
+                                      Icon(
+                                        Icons.check_circle,
+                                        color: color,
+                                        size: 19,
+                                      ),
+                                  ],
+                                ),
+                                const Spacer(),
+                                Text(
+                                  name,
+                                  style: const TextStyle(
+                                    fontFamily: 'Roboto',
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+    );
+  }
+
+  void _showLanguageDialog() {
+    String query = '';
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppThemes.kCardBg,
+      builder:
+          (c) => StatefulBuilder(
+            builder: (c, update) {
+              final languages =
+                  _languages
+                      .where(
+                        (name) => ('$name ${mayaLanguageNames[name]}')
+                            .toLowerCase()
+                            .contains(query.toLowerCase()),
+                      )
+                      .toList();
+              return SizedBox(
+                height: MediaQuery.sizeOf(c).height * .8,
+                child: Column(
+                  children: [
+                    ListTile(
+                      title: Text(
+                        tr('language'),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 20,
+                        ),
+                      ),
+                      subtitle: Text(
+                        '${_languages.length} languages · core controls translated',
+                      ),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(c),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: TextField(
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.search),
+                          hintText: 'Search language',
+                        ),
+                        onChanged: (value) => update(() => query = value),
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.all(12),
+                      child: Text(
+                        'Some detailed screens currently use English.',
+                        style: TextStyle(color: Colors.white38, fontSize: 11),
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: languages.length,
+                        itemBuilder: (_, i) {
+                          final name = languages[i];
+                          return ListTile(
+                            title: Text(mayaLanguageNames[name]!),
+                            subtitle: Text(name),
+                            trailing:
+                                _language == name
+                                    ? const Icon(
+                                      Icons.check_circle,
+                                      color: _mayaMint,
+                                    )
+                                    : null,
+                            onTap: () async {
+                              setState(() => _language = name);
+                              languageNotifier.value = name;
+                              final prefs =
+                                  await SharedPreferences.getInstance();
+                              await prefs.setString('language', name);
+                              if (c.mounted) Navigator.pop(c);
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+    );
+  }
+
+  void _showDownloadLocationDialog() {
+    SoundService.playClick();
+    showDialog(
+      context: context,
+      builder:
+          (c) => AlertDialog(
+            backgroundColor: AppThemes.kCardBg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: AppThemes.kBorder),
+            ),
+            title: Text(
+              tr('download_location'),
+              style: const TextStyle(color: Colors.white, fontSize: 14),
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children:
+                  _downloadLocations.map((loc) {
+                    return RadioListTile<String>(
+                      title: Text(
+                        loc,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                        ),
+                      ),
+                      value: loc,
+                      groupValue: _downloadLocation,
+                      activeColor: AppThemes.kGreen,
+                      onChanged: (val) {
+                        if (val != null) {
+                          SoundService.playClick();
+                          setState(() => _downloadLocation = val);
+                          Navigator.pop(c);
+                        }
+                      },
+                    );
+                  }).toList(),
+            ),
+          ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// NATIVE VIDEO PLAYER SCREEN (With Better Player for TeraBox)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+Duration _mayaSourceDuration(dynamic seconds, [String label = '']) {
+  final value = num.tryParse('$seconds');
+  if (value != null && value.isFinite && value > 0 && value < 31536000) {
+    return Duration(milliseconds: (value * 1000).round());
+  }
+  final parts = label.trim().split(':');
+  if (parts.length < 2 || parts.length > 3) return Duration.zero;
+  var total = 0;
+  for (var i = 0; i < parts.length; i++) {
+    final part = int.tryParse(parts[i]);
+    if (part == null || part < 0 || (i > 0 && part > 59)) return Duration.zero;
+    total = total * 60 + part;
+  }
+  return total > 0 && total < 31536000
+      ? Duration(seconds: total)
+      : Duration.zero;
+}
+
+Widget _mayaPlaybackEntry(String source) {
+  final local = Uri.tryParse(source);
+  if(MayaTelegramUi.parseHistoryReference(local)!=null){
+    final uid=FirebaseAuth.instance.currentUser?.uid;
+    if(uid!=null)return MayaTelegramNativeScreen(uid:uid,messageUrl:source,title:'Telegram video',videosOnly:true);
+    return const Scaffold(body:Center(child:Text('Sign in to open saved Telegram videos.')));
+  }
+  if(MayaTelegramUi.postLink(local)!=null)return _mayaLinkScreen(source);
+  if (_mayaCatalogShareId(local) != null || (local != null && _isMayaCatalogAlias(local))) {
+    return _mayaLinkScreen(source);
+  }
+  if (MayaCatalogSource.isWatchUri(local)) {
+    return MayaCatalogDetailScreen(source: local!);
+  }
+  if (local != null && _mayaChannelId(local) != null) {
+    if ((local.queryParameters['post'] ?? '').isNotEmpty)
+      return MayaChannelPostEntry(source: local);
+    return _mayaLinkScreen(source);
+  }
+  if (local?.scheme == 'file') {
+    final file = File.fromUri(local!);
+    return MayaOfflineVideo(file: file, name: file.uri.pathSegments.last);
+  }
+  final uri = Uri.tryParse(source);
+  if (uri != null && _isSocialLink(source))
+    return MayaSocialMediaScreen(source: uri);
+  return StreamPreviewScreen(targetUrl: source);
+}
+
+Future<void> _mayaKeepAwake(bool enabled) async {
+  try {
+    await const MethodChannel(
+      'mayajaal/share',
+    ).invokeMethod<void>('keepScreenOn', enabled);
+  } catch (_) {}
+}
+
+class NativeVideoPlayerScreen extends StatefulWidget {
+  final String videoUrl;
+  final String title;
+  final String uploader;
+  final String sourcePageUrl;
+  final String videoId;
+  final String thumbnailUrl;
+  final List<MayaPlaybackVariant> variants;
+  final String channelId, channelPostId;
+  final Duration sourceDuration;
+  final Map<String, String> playbackHeaders;
+  final String playbackFormat;
+  final bool startFullscreen;
+  final bool privateTelegram;
+  final String telegramHistorySource;
+  final String telegramCommunitySource;
+  final Future<Map<String,dynamic>> Function(int?)? telegramReaction;
+  final Future<void> Function(BuildContext)? telegramComments;
+  final Future<bool> Function(String)? telegramDownloadAllowed;
+  final Future<String?> Function()? telegramHistoryPoster;
+  final Future<void> Function(BuildContext)? onTelegramShare;
+  final bool telegramAdsAllowed;
+  final bool restorePaused;
+  final MayaCinemaSession? preparedPlayback;
+  final String? preferredAudio;
+  final String? catalogReferral;
+  final String premiereInitialId;
+  final List<Map<String,dynamic>> premiereEditions;
+  final Future<Uri> Function(String)? resolvePremiereEdition;
+  final Future<void> Function(String)? retainPremiereEdition;
+
+  const NativeVideoPlayerScreen({
+    super.key,
+    required this.videoUrl,
+    required this.title,
+    required this.uploader,
+    required this.sourcePageUrl,
+    required this.videoId,
+    this.thumbnailUrl = '',
+    this.variants = const [],
+    this.channelId = '',
+    this.channelPostId = '',
+    this.sourceDuration = Duration.zero,
+    this.playbackHeaders = const {},
+    this.playbackFormat = '',
+    this.startFullscreen = false,
+    this.privateTelegram = false,
+    this.telegramHistorySource='',this.telegramCommunitySource='',
+    this.telegramReaction,this.telegramComments,this.telegramDownloadAllowed,this.telegramHistoryPoster,
+    this.onTelegramShare,
+    this.telegramAdsAllowed=false,
+    this.restorePaused=false,
+    this.preparedPlayback,
+    this.preferredAudio,
+    this.catalogReferral,
+    this.premiereInitialId='',this.premiereEditions=const [],this.resolvePremiereEdition,this.retainPremiereEdition,
+  });
+
+  @override
+  State<NativeVideoPlayerScreen> createState() =>
+      _NativeVideoPlayerScreenState();
+}
+
+class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
+    with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen>, MayaResumeRoute<NativeVideoPlayerScreen> {
+  @override
+  Map<String,dynamic> get resumePlace => widget.privateTelegram
+    ? {'type':'tab','tab':mayaResumeObserver.tab}
+    : {'type':'player','source':widget.sourcePageUrl,'title':widget.title,
+       'poster':widget.thumbnailUrl,'uploader':widget.uploader,'videoId':widget.videoId,
+       'audio':_chosenAudio??widget.preferredAudio,'tab':mayaResumeObserver.tab,
+       if (widget.catalogReferral != null) 'catalogReferral': widget.catalogReferral};
+  BetterPlayerController? _betterPlayerController;
+  VideoPlayerController? _directPlayer;
+  int _playbackAttempt = 0;
+  late final String _watchOwner=MayaJaalAccount.cachedUid??'guest';
+  String? _chosenAudio;
+  DateTime _watchSavedAt=DateTime.fromMillisecondsSinceEpoch(0);
+  bool? _audioPresent;
+  bool _audioRecoveryTried=false;
+  Future<void> _saveWatchProgress({bool force=false}) async {
+    if(widget.privateTelegram || !_isInitialized || widget.sourcePageUrl.isEmpty || _duration<=Duration.zero)return;
+    final now=DateTime.now();
+    if(!force && now.difference(_watchSavedAt)<const Duration(seconds:5))return;
+    _watchSavedAt=now;
+    final source=Uri.tryParse(widget.sourcePageUrl);if(source==null)return;
+    final point=MayaWatchPoint(source:source,position:_position,duration:_duration,audio:_chosenAudio??'',updated:now.millisecondsSinceEpoch);
+    try{await MayaWatchProgress.save(_watchOwner,point);}catch(_){}
+  }
+  String get _displayQuality {
+    final size=_directPlayer?.value.size??_betterPlayerController?.videoPlayerController?.value.size;
+    if(!_isInitialized || size==null || size.isEmpty)return _selectedQuality;
+    return '${math.min(size.width,size.height).round()}p${_audioPresent==false?' · Audio unavailable':''}';
+  }
+  Future<void> _checkAudio(BetterPlayerController controller) async {
+    final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId);
+    if(!mounted || !identical(controller,_betterPlayerController))return;
+    setState(()=>_audioPresent=tracks.isNotEmpty?true:null);
+    if(tracks.isNotEmpty || !_social || _audioRecoveryTried)return;
+    _audioRecoveryTried=true;
+    try{
+      final media=await MayaResolvedMedia.load(Uri.parse(widget.sourcePageUrl),force:true);
+      if(!mounted || !identical(controller,_betterPlayerController))return;
+      final choices=media.variants.where((v)=>v.audioAvailable==true && v.url.toString()!=_qualityUrl).toList();
+      final alternative=MayaMediaChoices.preferred(choices,media.stream);
+      if(alternative!=null){_activeVariants=media.variants;await _switchQuality(alternative);}
+    }catch(_){}
+  }
+  bool _expiryRecoveryUsed = false, _refreshingSocialLink = false;
+  int _preparationRetries = 0;
+  Duration _sourceDuration = Duration.zero;
+  Duration _pendingStartPosition = Duration.zero;
+  bool _pendingPlay = true;
+  bool _directPlayerReady = false;
+  final GlobalKey _videoKey = GlobalKey();
+
+  bool _isInitialized = false;
+  bool _hasError = false;
+  String _streamError = 'Stream Connection Error';
+  String _decoderHint = '';
+
+  bool _isFullscreen = false;
+  bool _isZoomed = false;
+
+  String _videoSize = '';
+  String _videoAge = '';
+
+  String _flashFeedback = '';
+  Timer? _feedbackTimer;
+
+  bool _showControls = true;
+  Timer? _controlsTimer;
+
+  double _playbackSpeed = 1.0;
+  final List<double> _speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+  bool _isLongPressBoost = false;
+
+  String _selectedQuality = 'Original';
+  String? _qualityUrl;
+  List<MayaPlaybackVariant> _activeVariants = [];
+  bool _qualityChanging = false;
+  bool _premiereChanging=false;
+  late String _premiereEditionId=widget.premiereInitialId;
+  Timer? _positionTicker;
+  bool _screenLocked = false;
+  bool _recordedPlayback = false;
+  int _adPlayMs = 0;
+  bool _adPreloadRequested = false;
+  final MayaVideoAdSchedule _adSchedule = MayaVideoAdSchedule();
+  final Stopwatch _adClock = Stopwatch()..start();
+  int _lastAdTick = 0;
+  int? _lastAdPosition;
+  bool _adBreakRunning = false;
+  Future<String?>? _firstVideoPreload;
+  int? _pendingAdBreak;
+  int _pendingAdDeadlineMs = 0;
+  Duration? _resumeAdPosition;
+  int? _resumeAdAttempt;
+  bool _resumeAdBusy = false;
+  Timer? _resumeAdTimer;
+
+  // Keep the exact content position before an external ad covers the player.
+  // Do not rely on the SDK dismissal callback arriving after Android resumes.
+  void _rememberAdPlayback() {
+    if (!_playing || _resumeAdPosition != null) return;
+    _resumeAdPosition = _position;
+    _resumeAdAttempt = _playbackAttempt;
+  }
+
+  void _queueAdResume() {
+    if (!mounted || _resumeAdPosition == null || _resumeAdBusy ||
+        _adBreakRunning || _downloadOpening) return;
+    if (_resumeAdAttempt != _playbackAttempt) {
+      _resumeAdPosition = null;
+      _resumeAdAttempt = null;
+      return;
+    }
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        ModalRoute.of(context)?.isCurrent != true) return;
+    if (_resumeAdTimer?.isActive ?? false) return;
+    _resumeAdTimer = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted || _resumeAdBusy || _adBreakRunning || _downloadOpening ||
+          _resumeAdPosition == null || _resumeAdAttempt != _playbackAttempt ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+      unawaited(_restoreAfterAd());
+    });
+  }
+
+  Future<void> _restoreAfterAd() async {
+    final position = _resumeAdPosition;
+    if (position == null || !mounted) return;
+    _resumeAdPosition = null;
+    _resumeAdAttempt = null;
+    _resumeAdBusy = true;
+    _pendingPlay = true;
+    try {
+      // Recreate the decoder/texture: play() alone can leave a black surface
+      // after an Android full-screen advertising activity returns.
+      await _initVideo(startPosition: position, playWhenReady: true);
+      final attempt = _playbackAttempt;
+      for (var i = 0; i < 160 && mounted && attempt == _playbackAttempt &&
+          !_isInitialized && !_hasError; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+      if (mounted && attempt == _playbackAttempt && _isInitialized && !_hasError) {
+        _resetControlTimer();
+        unawaited(_mayaKeepAwake(_playing));
+      }
+    } catch (e) {
+      debugPrint('Maya playback restoration: $e');
+      if (mounted) setState(() {
+        _hasError = true;
+        _streamError = 'Could not restore playback. Tap Retry.';
+      });
+    } finally {
+      _lastAdPosition = null;
+      _lastAdTick = _adClock.elapsedMilliseconds;
+      _resumeAdBusy = false;
+    }
+  }
+
+  Future<void> _runScheduledAd(int seconds) async {
+    final placement = 'playback ${seconds}s';
+    MayaAds.recordVideo('$placement: scheduled break reached');
+    if (_adBreakRunning ||
+        !mounted ||
+        !_playing ||
+        !MayaAds.canShow ||
+        !MayaAds.scheduledVideoAvailable) {
+      MayaAds.recordVideo(
+        '$placement: skipped (${!MayaAds.canShow ? 'ads not ready or permitted' : 'player not available'})',
+      );
+      return;
+    }
+    final attempt = _playbackAttempt;
+    _adBreakRunning = true;
+    try {
+      if (!mounted ||
+          attempt != _playbackAttempt ||
+          ModalRoute.of(context)?.isCurrent != true)
+        return;
+      await MayaAds.videoTransition(
+        context,
+        placement: placement,
+        prepared: seconds == 10 ? _firstVideoPreload : null,
+        mayDisplay:
+            () =>
+                mounted &&
+                attempt == _playbackAttempt &&
+                _playing &&
+                !_hasError,
+        beforeDisplay: () async {
+          if (!mounted || attempt != _playbackAttempt || !_playing) return;
+          _rememberAdPlayback();
+          await _directPlayer?.pause();
+          await _betterPlayerController?.pause();
+        },
+      );
+    } catch (e) {
+      debugPrint('Maya video ad: $e');
+    } finally {
+      _lastAdPosition = null;
+      _lastAdTick = _adClock.elapsedMilliseconds;
+      _adBreakRunning = false;
+      if (mounted) _queueAdResume();
+    }
+  }
+
+  int _quarterTurns = 0;
+  bool get _social => _isSocialLink(widget.sourcePageUrl);
+  bool get _openFile => MayaOpenFileResolver.isShareUri(Uri.tryParse(widget.sourcePageUrl));
+  bool get _cinema => MayaCatalogSource.isWatchUri(Uri.tryParse(widget.sourcePageUrl));
+  late Map<String, String> _playbackHeaders = Map.of(widget.playbackHeaders);
+  late String _playbackFormat = widget.playbackFormat;
+  Completer<MayaCinemaMedia?>? _cinemaPreparation;
+  MayaCinemaSession? _cinemaSession;
+  MayaCatalogEpisode? _nextEpisode;
+  MayaCinemaSession? _nextCinema;
+  bool _loadingNext = false, _switchingEpisode = false, _nextLookup = false;
+  bool get _channelVideo =>
+      widget.channelId.isNotEmpty && widget.channelPostId.isNotEmpty;
+  String get _channelPostPath =>
+      '/${Uri.encodeComponent(widget.channelId)}/posts/${Uri.encodeComponent(widget.channelPostId)}';
+  Duration get _position =>
+      _directPlayer?.value.position ??
+      _betterPlayerController?.videoPlayerController?.value.position ??
+      Duration.zero;
+  Duration get _duration {
+    final source =
+        _sourceDuration > Duration.zero
+            ? _sourceDuration
+            : (widget.sourceDuration > Duration.zero
+                ? widget.sourceDuration
+                : (_activeVariants.isEmpty
+                    ? Duration.zero
+                    : _activeVariants.first.duration));
+    if (source > Duration.zero) return source;
+    return _directPlayer?.value.duration ??
+        _betterPlayerController?.videoPlayerController?.value.duration ??
+        Duration.zero;
+  }
+
+  bool get _playing =>
+      _directPlayer?.value.isPlaying ??
+      _betterPlayerController?.isPlaying() ??
+      false;
+  double get _aspect =>
+      _directPlayer?.value.aspectRatio ??
+      _betterPlayerController?.videoPlayerController?.value.aspectRatio ??
+      16 / 9;
+
+  double _volume = 1.0;
+  double _brightness = 1.0;
+  double _brightnessStart = 1.0;
+  double _volumeStart = 1.0;
+  double _dragStartY = 0;
+  bool _isAdjustingVolume = false;
+  bool _isAdjustingBrightness = false;
+
+  Map<String, int> _stats = {'views': 0, 'likes': 0, 'unlikes': 0, 'shares': 0};
+  bool _isLiked = false;
+  bool _isUnliked = false;
+  bool _isSaved = false;
+  Map<String, dynamic> _community = {};
+  bool get _premiereCommunity=>widget.privateTelegram&&widget.telegramCommunitySource.isNotEmpty;
+  bool get _usesPlayerCommunity=>_social||_channelVideo||_cinema||_premiereCommunity||widget.telegramReaction!=null;
+  bool _telegramReactionBusy=false;
+  String _telegramPoster='';
+  String get _communityKey => _premiereCommunity
+      ? MayaCommunityApi.videoKey('',widget.telegramCommunitySource)
+      : MayaCommunityApi.videoKey(widget.videoId, widget.sourcePageUrl);
+  Future<void> _nativeTelegramReaction(int? value)async{
+    if(_telegramReactionBusy||widget.telegramReaction==null||FirebaseAuth.instance.currentUser?.uid!=_watchOwner)return;
+    _telegramReactionBusy=true;
+    try{
+      final data=await widget.telegramReaction!(value);
+      if(mounted&&FirebaseAuth.instance.currentUser?.uid==_watchOwner)setState(()=>_community=data);
+    }catch(_){if(mounted&&value!=null)_showFeedback('Telegram reaction is unavailable for this post.');}
+    finally{_telegramReactionBusy=false;}
+  }
+  Future<void> _openTelegramPlayerComments()async{
+    if(FirebaseAuth.instance.currentUser?.uid!=_watchOwner)return;
+    if(_premiereCommunity){await showMayaComments(context,_communityKey);return;}
+    if(widget.telegramComments!=null)await widget.telegramComments!(context);
+  }
+  String _ownerUid = '';
+
+  StreamSubscription? _statsSub;
+  StreamSubscription? _likeSub;
+  StreamSubscription? _unlikeSub;
+
+  bool _viewReported = false;
+  bool _viewReportInFlight = false;
+  int _viewReportAttempts = 0;
+  DateTime _nextViewReport = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _watchTimer;
+  int _watchedSeconds = 0;
+  final _catalogWatchClock = MayaRewardWatchClock();
+  int _pendingSeeks = 0;
+
+  List<Map<String, dynamic>> _relatedVideos = [];
+  bool _relatedLoading = true;
+  int _relatedGeneration = 0;
+
+  Future<void> _loadNextEpisode() async {
+    if(!_cinema || _loadingNext)return;
+    _loadingNext=true;
+    try {
+      final source=Uri.parse(widget.sourcePageUrl);
+      final detail=_cinemaSession?.detail??await MayaCatalogRepository.shared.libraryDetail(source);
+      if(!mounted)return;
+      final next=await MayaCinemaEpisodes().next(detail.title.uri);
+      if(mounted)setState(() {_nextEpisode=next;_nextLookup=detail.episodes.isNotEmpty || detail.seasons.isNotEmpty;});
+    }catch(_){} finally {_loadingNext=false;}
+  }
+  void _watchEpisodeEnd() {
+    if(!_cinema || _switchingEpisode || _hasError || _adBreakRunning || _resumeAdBusy || _downloadOpening ||
+        ModalRoute.of(context)?.isCurrent!=true)return;
+    final duration=_directPlayer?.value.duration ?? _betterPlayerController?.videoPlayerController?.value.duration ?? Duration.zero;
+    if(duration<=Duration.zero)return;
+    final left=duration-_position;
+    if(_nextEpisode!=null && _nextCinema==null && left<=const Duration(seconds:30) && left>Duration.zero) {
+      _nextCinema=MayaCinemaSession.prepare(_nextEpisode!.uri,audioLanguage:_chosenAudio??'',exclusive:true);
+    }
+    if(!_playing && _position>=duration-const Duration(milliseconds:250))unawaited(_playNextEpisode(automatic:true));
+  }
+  Future<void> _playNextEpisode({bool automatic=false}) async {
+    if(_switchingEpisode || !_cinema)return;
+    if(automatic && (_adBreakRunning || _resumeAdBusy || _downloadOpening || ModalRoute.of(context)?.isCurrent!=true))return;
+    if(_nextEpisode==null && !_loadingNext)await _loadNextEpisode();
+    final next=_nextEpisode;
+    if(next==null || !mounted)return;
+    await _playEpisode(next);
+  }
+  Future<void> _playEpisode(MayaCatalogEpisode episode) async {
+    if(_switchingEpisode || !mounted)return;
+    setState(()=>_switchingEpisode=true);
+    await _saveWatchProgress(force:true);
+    await _saveCinemaProgress(force: true);
+    try {await _directPlayer?.pause();await _betterPlayerController?.pause();} catch (_) {}
+    final warmed = _nextCinema;
+    if (warmed == null || !warmed.isReusableFor(episode.uri, _chosenAudio ?? '')) {
+      warmed?.dispose();
+      _nextCinema = MayaCinemaSession.prepare(episode.uri, audioLanguage: _chosenAudio ?? '',exclusive:true);
+    }
+    final detail=_cinemaSession?.detail;
+    final series=(detail?.title.title ?? widget.title).replaceFirst(RegExp(r' · S\d+.*$'),'');
+    final name='$series · S${episode.season} E${episode.number} · ${episode.title}';
+    final id=_cinemaRecord(MayaCatalogTitle(uri:episode.uri,title:name))['id'].toString();
+    if(!mounted)return;
+    await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder:(_)=>NativeVideoPlayerScreen(
+      videoUrl:'',title:name,uploader:'Cinema',sourcePageUrl:episode.uri.toString(),videoId:id,
+      thumbnailUrl:episode.poster.isEmpty?widget.thumbnailUrl:episode.poster,startFullscreen:_isFullscreen,preferredAudio:_chosenAudio,
+      preparedPlayback: _nextCinema,
+    )));
+  }
+  Future<void> _showEpisodes() async {
+    if(!_cinema)return;
+    try {
+      final source=Uri.parse(widget.sourcePageUrl);
+      final detail=_cinemaSession?.detail ?? await MayaCatalogRepository.shared.detail(source);
+      if(!mounted)return;
+      await showModalBottomSheet<void>(context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,
+        builder:(sheet)=>_MayaEpisodeSheet(source:source,detail:detail,onSelected:(episode) {
+          Navigator.pop(sheet);unawaited(_playEpisode(episode));
+        }));
+    }catch(_){}
+  }
+  Widget _episodeBar() => Padding(padding:const EdgeInsets.fromLTRB(16,8,16,4),child:Row(children:[
+    TextButton.icon(onPressed:_showEpisodes,icon:const Icon(Icons.playlist_play_rounded),label:const Text('Episodes')),
+    const Spacer(),
+    if(_nextEpisode!=null) FilledButton.icon(
+      onPressed:_switchingEpisode?null:()=>_playNextEpisode(),icon:const Icon(Icons.skip_next_rounded),
+      label:Text('Next · S${_nextEpisode!.season} E${_nextEpisode!.number}'),
+    ),
+  ]));
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WatchHistory.changes.addListener(_recentHistoryChanged);
+    MayaAds.beginVideo();
+    unawaited(MayaAds.load());
+    _activeVariants = widget.variants;
+    _cinemaSession = widget.preparedPlayback;
+    _chosenAudio = widget.preferredAudio;
+    if (widget.variants.isNotEmpty) {
+      _selectedQuality =
+          widget.variants
+              .firstWhere(
+                (v) => v.url.toString() == widget.videoUrl,
+                orElse: () => widget.variants.first,
+              )
+              .label;
+    }
+    if (_cinema) unawaited(_loadNextEpisode());
+    if (widget.startFullscreen) WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)_toggleSmartFullscreen();});
+    if ((!widget.privateTelegram && !_channelVideo)||widget.telegramHistorySource.isNotEmpty) _loadUserPrefs();
+    if (!widget.privateTelegram||_premiereCommunity||widget.telegramReaction!=null) unawaited(_loadCommunity());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => unawaited(_startInitialPlayback()),
+    );
+    if (widget.privateTelegram) {
+      unawaited(_loadRelatedVideos());
+    } else if (!_social && !_channelVideo && !_cinema && !_openFile) {
+      _startStatsListeners();
+      _fetchOwner().then((_) => _loadRelatedVideos());
+      _fetchVideoMeta();
+    } else {
+      _loadRelatedVideos();
+    }
+    _positionTicker = Timer.periodic(const Duration(milliseconds: 350), (_) {
+      if (mounted) _queueAdResume();
+      if (mounted && _isInitialized) {
+        if (_playing) unawaited(_saveCinemaProgress());
+        _watchEpisodeEnd();
+        unawaited(_saveWatchProgress());
+        final tick = _adClock.elapsedMilliseconds;
+        final elapsed = tick - _lastAdTick;
+        final position = _position.inMilliseconds;
+        final previous = _lastAdPosition;
+        _lastAdTick = tick;
+        _lastAdPosition = position;
+        final active =
+            (!widget.privateTelegram || widget.telegramAdsAllowed) &&
+            !_adBreakRunning &&
+            !_resumeAdBusy &&
+            _resumeAdPosition == null &&
+            !_downloadOpening &&
+            _playing &&
+            !_hasError &&
+            ModalRoute.of(context)?.isCurrent == true &&
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+        // Count real foreground watching, not pauses, buffering, seeks or speed jumps.
+        final advance = previous == null ? 0 : position - previous;
+        if (active &&
+            elapsed > 0 &&
+            elapsed <= 1200 &&
+            advance > 0 &&
+            advance <= elapsed * 3 + 350) {
+          _adPlayMs += elapsed;
+          if (_adPlayMs >= 2000 &&
+              _adPlayMs < 10000 &&
+              _firstVideoPreload == null &&
+              MayaAds.canShow &&
+              (MayaAds.startEnabled || MayaAds.inmobiEnabled)) {
+            _firstVideoPreload = MayaAds.preloadFirstVideo(context);
+          }
+          if (MayaAds.scheduledVideoAvailable) {
+            final due = _adSchedule.add(elapsed);
+            if (due != null) {
+              _pendingAdBreak = due;
+              _pendingAdDeadlineMs = _adPlayMs + 15000;
+            }
+            final pending = _pendingAdBreak;
+            if (pending != null) {
+              if (MayaAds.canShow) {
+                _pendingAdBreak = null;
+                unawaited(_runScheduledAd(pending));
+              } else if (_adPlayMs >= _pendingAdDeadlineMs) {
+                _pendingAdBreak = null;
+                MayaAds.recordVideo(
+                  'playback ${pending}s: ${MayaAds.eligibilityStatus}',
+                );
+              }
+            }
+          } else if (MayaAds.canShow &&
+              _adPlayMs >= 45000 &&
+              !_adPreloadRequested) {
+            _adPreloadRequested = true;
+            unawaited(MayaAds.prepareInterstitial());
+          }
+        }
+        setState(() {});
+      }
+    });
+  }
+
+  late final String _cinemaProgressKey = _mayaCinemaProgressKey(Uri.parse(widget.sourcePageUrl));
+  int _lastCinemaProgressSave = 0;
+  Future<void> _saveCinemaProgress({bool force = false}) async {
+    if (!_cinema || !_isInitialized || _hasError) return;
+    final duration = _directPlayer?.value.duration ??
+        _betterPlayerController?.videoPlayerController?.value.duration ?? Duration.zero;
+    final pos = _position;
+    if (duration <= Duration.zero) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!force && now - _lastCinemaProgressSave < 5000) return;
+    _lastCinemaProgressSave = now;
+    final key = _cinemaProgressKey;
+    final value = MayaCinemaEpisodes.resumePosition(pos, duration).inMilliseconds;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(key, value);
+      await prefs.setInt(key + '_updated', now);
+    } catch (_) {}
+  }
+
+  Future<void> _startInitialPlayback() async {
+    if(widget.privateTelegram){if(mounted&&_playbackAttempt==0)await _initVideo();return;}
+    final source=Uri.tryParse(widget.sourcePageUrl);
+    final point=source==null?null:await MayaWatchProgress.episode(_watchOwner,source);
+    if(_chosenAudio==null && source!=null)_chosenAudio=await MayaWatchProgress.audio(_watchOwner,source);
+    var resume=point?.resume??Duration.zero;
+    if(point==null && _cinema){
+      final prefs=await SharedPreferences.getInstance();
+      resume=Duration(milliseconds:prefs.getInt(_cinemaProgressKey)??0);
+    }
+    if(mounted && _playbackAttempt==0)await _initVideo(startPosition:resume,playWhenReady:!widget.restorePaused);
+  }
+
+  static const _pipChannel = MethodChannel('mayajaal/pip');
+  bool _pipRequested = false;
+  Future<void> _enterVideoPip() async {
+    if (!Platform.isAndroid || widget.privateTelegram || !_isInitialized ||
+        _hasError || !_playing || _pipRequested) return;
+    setState(() => _pipRequested = true);
+    try {
+      // Render video-only before Android captures the activity.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final entered = await _pipChannel.invokeMethod<bool>('enter') ?? false;
+      if (!entered && mounted) {
+        setState(() => _pipRequested = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Picture-in-picture is not available or is disabled in Android settings.')));
+      }
+    } catch (_) {
+      if (mounted) setState(() => _pipRequested = false);
+    }
+  }
+  Future<void> _resumeFromPip() async {
+    try {
+      final active = await _pipChannel.invokeMethod<bool>('active') ?? false;
+      if (mounted && !active && _pipRequested) {
+        setState(() => _pipRequested = false);
+      }
+    } catch (_) {
+      if (mounted && _pipRequested) setState(() => _pipRequested = false);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _catalogWatchClock.interrupt();
+    if (_pipRequested) {
+      if (state == AppLifecycleState.resumed) unawaited(_resumeFromPip());
+      return;
+    }
+    if (state != AppLifecycleState.resumed) {
+      unawaited(_saveWatchProgress(force:true));
+      if (_isInitialized && !_hasError && !_resumeAdBusy &&
+          ModalRoute.of(context)?.isCurrent == true) _rememberAdPlayback();
+      _resumeAdTimer?.cancel();
+      _directPlayer?.pause();
+      _betterPlayerController?.pause();
+      unawaited(_mayaKeepAwake(false));
+    } else {
+      _queueAdResume();
+      unawaited(_mayaKeepAwake(_isInitialized && !_hasError && _playing));
+    }
+  }
+
+  Map<String,dynamic> get _telegramHistoryRecord {
+    final ref=MayaTelegramUi.parseHistoryReference(Uri.tryParse(widget.telegramHistorySource));
+    return {'url':widget.telegramHistorySource,'id':ref==null?'':'tg_local_'+ref.account.toString()+'_'+ref.chat.toString()+'_'+ref.message.toString(),
+      'title':widget.title,'uploader':'Telegram','thumbnail':_telegramPoster,'streamUrl':'','time':DateTime.now().toIso8601String()};
+  }
+  Future<void> _recordStarted() async {
+    if (_recordedPlayback) return;
+    _recordedPlayback = true;
+    if (widget.privateTelegram) {
+      if(widget.telegramHistorySource.isNotEmpty&&FirebaseAuth.instance.currentUser?.uid==_watchOwner){
+        await WatchHistory.recordPlayback(_telegramHistoryRecord);
+        unawaited(()async{
+          try{
+            final poster=await widget.telegramHistoryPoster?.call();
+            if(poster!=null&&poster.isNotEmpty&&mounted&&FirebaseAuth.instance.currentUser?.uid==_watchOwner){
+              _telegramPoster=poster;
+              await WatchHistory.saveThumbnail(widget.telegramHistorySource,poster);
+            }
+          }catch(_){}
+        }());
+      }
+      if(_premiereCommunity&&FirebaseAuth.instance.currentUser?.uid==_watchOwner){
+        unawaited(MayaCommunityApi.request('/$_communityKey/view',method:'POST').then((_)=>_loadCommunity()).catchError((Object _){}));
+      }
+      return;
+    }
+    if (_channelVideo) {
+      unawaited(
+        MayaChannelsApi.request(
+          '$_channelPostPath/action',
+          method: 'POST',
+          body: {'action': 'view'},
+        ).then((_) => _loadCommunity()).catchError((Object _) {}),
+      );
+    }
+    if (_social || _cinema)
+      unawaited(
+        MayaCommunityApi.request(
+          '/$_communityKey/view',
+          method: 'POST',
+        ).then((_) => _loadCommunity()).catchError((Object _) {}),
+      );
+    await WatchHistory.recordPlayback({
+      'url': widget.sourcePageUrl,
+      'id': widget.videoId,
+      'title': widget.title,
+      'uploader': widget.uploader,
+      'thumbnail': widget.thumbnailUrl,
+      'streamUrl': (_cinema || _openFile) ? '' : (_qualityUrl ?? widget.videoUrl),
+      'time': DateTime.now().toIso8601String(),
+    });
+    unawaited(_loadRelatedVideos());
+    if (widget.thumbnailUrl.startsWith('https://')) {
+      try {
+        final response = await http
+            .get(Uri.parse(widget.thumbnailUrl))
+            .timeout(const Duration(seconds: 8));
+        if (response.statusCode == 200 &&
+            response.bodyBytes.length < 600000 &&
+            (response.headers['content-type'] ?? '').startsWith('image/')) {
+          await WatchHistory.saveThumbnail(
+            widget.sourcePageUrl,
+            base64Encode(response.bodyBytes),
+          );
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _fetchVideoMeta() async {
+    try {
+      final meta = await VideoMetaResolver.resolveMeta(widget.videoId);
+      if (meta.isNotEmpty && mounted) {
+        final sizeBytes = (meta['sizeBytes'] ?? 0) as int;
+        final createdAt = (meta['createdAt'] ?? 0) as int;
+        setState(() {
+          if (sizeBytes > 0) {
+            _videoSize = VideoMetaResolver.formatSize(sizeBytes);
+          }
+          if (createdAt > 0) {
+            _videoAge = VideoMetaResolver.formatAge(createdAt);
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _captureThumbnail() async {
+    if(widget.privateTelegram)return;
+    try {
+      await Future.delayed(const Duration(seconds: 2));
+      final cached = await WatchHistory.getCachedThumbnail(widget.sourcePageUrl);
+      if (cached.isNotEmpty && !cached.startsWith('http')) return;
+      if (!mounted || !_isInitialized) return;
+
+      final ctx = _videoKey.currentContext;
+      if (ctx == null) return;
+      final boundary = ctx.findRenderObject();
+      if (boundary is! RenderRepaintBoundary) return;
+
+      final image = await boundary.toImage(pixelRatio: 0.5);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (byteData == null) return;
+
+      final bytes = byteData.buffer.asUint8List();
+      final base64String = base64Encode(bytes);
+
+      image.dispose();
+      await WatchHistory.saveThumbnail(widget.sourcePageUrl, base64String);
+      await MayaPosterCache.remember(widget.sourcePageUrl, base64String);
+    } catch (_) {}
+  }
+
+
+  Future<void> _reportViewToBackend() async {
+    if (widget.privateTelegram || _social || _channelVideo || _cinema || _openFile || _viewReported || _viewReportInFlight ||
+        _viewReportAttempts >= 4) return;
+    if (DateTime.now().isBefore(_nextViewReport)) return;
+    _viewReportInFlight = true;
+    _viewReportAttempts++;
+    _nextViewReport = DateTime.now().add(const Duration(seconds: 15));
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return;
+      final authToken = await user.getIdToken();
+      if (authToken == null || authToken.isEmpty) return;
+      final uri = Uri.parse(widget.sourcePageUrl);
+      final token = uri.queryParameters['t'] ?? uri.queryParameters['s'] ?? '';
+      if (token.isEmpty) return;
+      final deviceId = await DeviceIdHelper.get();
+      final path = '/api/view/${Uri.encodeComponent(widget.videoId)}';
+      final url = Uri.parse('$kBackendBaseUrl$path').replace(queryParameters: {'t': token});
+      final body = jsonEncode({
+        'playedSeconds': _watchedSeconds,
+        'deviceId': deviceId,
+        'token': token,
+        if (uri.scheme == 'https' && uri.host == 'www.mayajaal.online' &&
+            RegExp(r'^[a-f0-9]{36}$').hasMatch(uri.queryParameters['ref'] ?? ''))
+          'catalogReferral': uri.queryParameters['ref'],
+      });
+      final headers = SecurityGuard.signedHeaders(
+        method: 'POST', path: path, body: body,
+        deviceId: deviceId, uid: user.uid,
+      );
+      headers['Authorization'] = 'Bearer $authToken';
+      final response = await http.post(url, headers: headers, body: body)
+          .timeout(const Duration(seconds: 25));
+      if (response.statusCode == 200) {
+        final result = jsonDecode(response.body);
+        if (result is Map && result['success'] == true &&
+            result['counted'] is bool) {
+          _viewReported = true;
+          debugPrint(result['counted'] == true
+              ? 'Qualified view counted' : 'View already counted or unavailable');
+        }
+      }
+    } catch (_) {
+      debugPrint('View report not confirmed; retry scheduled');
+    } finally {
+      _viewReportInFlight = false;
+    }
+  }
+
+  String? _catalogWatchSession;
+  String? _catalogWatchUid;
+
+  bool get _canMeasureCatalogWatch => _isInitialized && _playing && !_hasError &&
+    _pendingSeeks == 0 && !_pipRequested && !_adBreakRunning && !_resumeAdBusy &&
+    _resumeAdPosition == null && !_downloadOpening &&
+    !(_directPlayer?.value.isBuffering ??
+      _betterPlayerController?.videoPlayerController?.value.isBuffering ?? true) &&
+    WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+    ModalRoute.of(context)?.isCurrent == true;
+
+  Future<void> _reportCatalogWatch(String referral) async {
+    _viewReportInFlight = true;
+    _viewReportAttempts++;
+    _nextViewReport = DateTime.now().add(const Duration(seconds: 12));
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null || (_catalogWatchUid != null && user.uid != _catalogWatchUid)) return;
+      final session = _catalogWatchSession;
+      final device = await DeviceIdHelper.get();
+      if (!mounted) return;
+      final endpoint = Uri.parse('$kBackendBaseUrl/api/catalog-share/$referral/watch');
+      final body = jsonEncode({
+        'action': session == null ? 'start' : 'complete',
+        'deviceId': device,
+        if (session != null) 'session': session,
+        if (session != null) 'playedSeconds': _catalogWatchClock.seconds,
+      });
+      final response = await _mayaCatalogRequest(user, (token) => http.post(endpoint,
+        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        body: body,
+      ).timeout(const Duration(seconds: 20)));
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+      if (response.statusCode == 403 && session != null) {
+        _catalogWatchSession = null;
+        _catalogWatchClock.reset();
+        return;
+      }
+      if (response.statusCode != 200) return;
+      final data = jsonDecode(response.body);
+      if (data is! Map || data['success'] != true) return;
+      if (data['counted'] is bool) {
+        _viewReported = true;
+      } else if (session == null && data['session'] is String) {
+        _catalogWatchUid = user.uid;
+        _catalogWatchSession = data['session'] as String;
+        _catalogWatchClock.reset();
+        _catalogWatchClock.sample(_adClock.elapsedMilliseconds, _position.inMilliseconds,
+          active: _canMeasureCatalogWatch, speed: _playbackSpeed);
+        _viewReportAttempts = 0;
+        _nextViewReport = DateTime.now();
+      }
+    } catch (_) {
+      debugPrint('Catalog view report not confirmed');
+    } finally {
+      _viewReportInFlight = false;
+    }
+  }
+
+  void _startWatchTracking() {
+    final referral = widget.catalogReferral;
+    if (widget.privateTelegram && referral == null) return;
+    _watchTimer?.cancel();
+    _watchTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted || (referral == null && (_social || _channelVideo || _cinema || _openFile))) return;
+      if (referral != null) {
+        if (_viewReported) return;
+        final active = _canMeasureCatalogWatch;
+        if (_catalogWatchSession != null) {
+          _catalogWatchClock.sample(_adClock.elapsedMilliseconds, _position.inMilliseconds,
+            active: active, speed: _playbackSpeed);
+        }
+        if (active && !_viewReportInFlight && _viewReportAttempts < 4 &&
+            !DateTime.now().isBefore(_nextViewReport) &&
+            (_catalogWatchSession == null || _catalogWatchClock.seconds >= 10)) {
+          unawaited(_reportCatalogWatch(referral));
+        }
+        return;
+      }
+      if (!_playing) return;
+      if (_watchedSeconds < 10) _watchedSeconds++;
+      if (_watchedSeconds >= 10 && !_viewReported &&
+          !_viewReportInFlight && _viewReportAttempts < 4 &&
+          !DateTime.now().isBefore(_nextViewReport)) {
+        _reportViewToBackend();
+      }
+    });
+  }
+
+  void _startStatsListeners() {
+    final uid = MayaJaalAccount.cachedUid;
+    if (uid == null) return;
+
+    _statsSub = FirebaseService.getVideoStatsStream(widget.videoId).listen((s) {
+      if (mounted) setState(() => _stats = s);
+    });
+
+    _likeSub = FirebaseService.isLikedStream(widget.videoId, uid).listen((
+      liked,
+    ) {
+      if (mounted) {
+        setState(() => _isLiked = liked);
+        SharedPreferences.getInstance().then((prefs) {
+          prefs.setBool('liked_${uid}_${widget.videoId}', liked);
+        });
+      }
+    });
+
+    _unlikeSub = FirebaseService.isUnlikedStream(widget.videoId, uid).listen((
+      unliked,
+    ) {
+      if (mounted) {
+        setState(() => _isUnliked = unliked);
+        SharedPreferences.getInstance().then((prefs) {
+          prefs.setBool('unliked_${uid}_${widget.videoId}', unliked);
+        });
+      }
+    });
+  }
+
+  Future<void> _fetchOwner() async {
+    try {
+      final snap =
+          await FirebaseDatabase.instance
+              .ref('links/${widget.videoId}/ownerUid')
+              .once();
+      _ownerUid = snap.snapshot.value?.toString() ?? '';
+    } catch (_) {}
+  }
+
+  void _recentHistoryChanged() {
+    if (mounted) unawaited(_loadRelatedVideos());
+  }
+
+  Future<void> _loadRelatedVideos() async {
+    final generation = ++_relatedGeneration;
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? 'guest';
+    bool active() => mounted && generation == _relatedGeneration &&
+        (FirebaseAuth.instance.currentUser?.uid ?? 'guest') == uid;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'watch_history_v2_$uid';
+    final current = WatchHistory.recordKey(widget.privateTelegram?_telegramHistoryRecord:{
+      'id': widget.videoId, 'url': widget.sourcePageUrl,
+    });
+    List<Map<String, dynamic>> visible(Iterable<Map<String, dynamic>> rows) =>
+        WatchHistory.mergeRecords(rows).where((row) =>
+          WatchHistory.recordKey(row) != current &&
+          (row['url']?.toString().isNotEmpty ?? false)).take(20).toList();
+    if (!active()) return;
+    final local = WatchHistory.localRecords(prefs, key);
+    setState(() {
+      _relatedVideos = visible(local);
+      _relatedLoading = false;
+    });
+    if (uid == 'guest') return;
+    // A history notification can arrive while the initial cloud query is running.
+    // Always merge cloud on refresh; the generation guard rejects stale results.
+    try {
+      final snap = await FirebaseDatabase.instance
+          .ref('users/$uid/watchHistory')
+          .orderByChild('syncedAt').limitToLast(60).once()
+          .timeout(const Duration(seconds: 8));
+      if (!active()) return;
+      final cloud = snap.snapshot.children.map((child) => child.value)
+          .whereType<Map>().map((row) => Map<String, dynamic>.from(row));
+      final merged = visible([...WatchHistory.localRecords(prefs, key), ...cloud]);
+      setState(() => _relatedVideos = merged);
+    } catch (_) {}
+  }
+
+  Future<void> _loadUserPrefs() async {
+    try {
+      final uid = MayaJaalAccount.cachedUid;
+      if (uid != null) {
+        final prefs = await SharedPreferences.getInstance();
+        setState(() {
+          _isSaved = WatchHistory.localRecords(
+            prefs,
+            'saved_videos_v1_$uid',
+          ).any(
+            (item) =>
+                WatchHistory.recordKey(item) ==
+                WatchHistory.recordKey(widget.privateTelegram?_telegramHistoryRecord:{
+                  'id': widget.videoId,
+                  'url': widget.sourcePageUrl,
+                }),
+          );
+          _isLiked = prefs.getBool('liked_${uid}_${widget.videoId}') ?? false;
+          _isUnliked =
+              prefs.getBool('unliked_${uid}_${widget.videoId}') ?? false;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _retryVideo({bool automatic = false}) async {
+    if (_refreshingSocialLink) return;
+    _refreshingSocialLink = true;
+    if (!automatic) {
+      _expiryRecoveryUsed = false;
+      _preparationRetries = 0;
+    }
+    final position = _cinema && !_isInitialized && _pendingStartPosition > Duration.zero
+        ? _pendingStartPosition : _position;
+    try {
+      if (_cinema) {
+        // Resolve a fresh stream within the same player.
+        _cinemaSession?.dispose();
+        _cinemaSession = MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl),force:true,audioLanguage:_chosenAudio??'',exclusive:true);
+        _qualityUrl = null;
+      }
+      if (_social) {
+        final media = await MayaResolvedMedia.load(
+          Uri.parse(widget.sourcePageUrl),
+          force: true,
+        );
+        if (!mounted) return;
+        final selected =
+            media.variants.where((v) => v.label == _selectedQuality).toList();
+        final url = selected.isNotEmpty ? selected.first.url : media.stream;
+        if (url == null)
+          throw const HttpException(
+            'The source did not return a playable video.',
+          );
+        _qualityUrl = url.toString();
+        _activeVariants = media.variants;
+        _sourceDuration = media.sourceDuration;
+        if (selected.isEmpty && media.variants.isNotEmpty) {
+          _selectedQuality =
+              media.variants
+                  .firstWhere(
+                    (v) => v.url == url,
+                    orElse: () => media.variants.first,
+                  )
+                  .label;
+        }
+      }
+      if (_channelVideo) {
+        final post = await MayaChannelsApi.request(_channelPostPath);
+        if (!mounted) return;
+        _qualityUrl = '${post['media'] ?? ''}';
+      }
+      await _initVideo(
+        refreshLink: true,
+        startPosition: position,
+        playWhenReady: _pendingPlay,
+      );
+      for (
+        var i = 0;
+        i < 120 && mounted && !_isInitialized && !_hasError;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+    } catch (error) {
+      if (mounted)
+        setState(() {
+          _hasError = true;
+          _streamError =
+              error is HttpException
+                  ? error.message
+                  : 'Could not refresh this source';
+        });
+    } finally {
+      _refreshingSocialLink = false;
+    }
+  }
+
+  Future<Uri> _refreshPlaybackLink(Uri page) async {
+    final token = page.queryParameters['t'] ?? page.queryParameters['s'] ?? '';
+    final path = '/api/stream-info/${Uri.encodeComponent(widget.videoId)}';
+    final endpoint = Uri.parse(
+      '$kBackendBaseUrl$path',
+    ).replace(queryParameters: token.isEmpty ? null : {'t': token});
+    final deviceId = await DeviceIdHelper.get();
+    final response = await http
+        .get(
+          endpoint,
+          headers: SecurityGuard.signedHeaders(
+            method: 'GET',
+            path: path,
+            body: '',
+            deviceId: deviceId,
+            uid: MayaJaalAccount.cachedUid,
+          ),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200)
+      throw HttpException('Video API HTTP ${response.statusCode}');
+    final data = jsonDecode(response.body);
+    if (data is! Map || data['success'] != true) {
+      throw const HttpException(
+        'Video API did not return playback information',
+      );
+    }
+    final url = _mediaLink(
+      (data['streamUrl'] ?? data['url'] ?? data['video_url'] ?? '').toString(),
+    );
+    if (url == null)
+      throw const HttpException('Video API did not return a stream URL');
+    return url;
+  }
+
+  Future<void> _checkStreamFailure(
+    int attempt,
+    Uri uri,
+    Map<String, String> headers,
+  ) async {
+    if(headers.containsKey(MayaCinemaSession.mediaHeader)) {
+      if(mounted && attempt==_playbackAttempt && _hasError)setState(()=>_streamError=
+        languageNotifier.value=='Hindi'?'वीडियो का कनेक्शन रुक गया। फिर कोशिश करें या उपलब्ध फ़ाइल डाउनलोड करें।':
+        'The video connection stopped. Retry or download an available file.');
+      return;
+    }
+    final client = http.Client();
+    String message;
+    var status = 0;
+    try {
+      final request =
+          http.Request('GET', uri)
+            ..headers.addAll(headers)
+            ..headers['Range'] = 'bytes=0-0';
+      final response = await client
+          .send(request)
+          .timeout(const Duration(seconds: 25));
+      status = response.statusCode;
+      final type = response.headers['content-type'] ?? '';
+      if (status != 200 && status != 206) {
+        message = 'Stream server returned HTTP $status';
+        if (type.contains('json')) {
+          final bytes = <int>[];
+          await for (final chunk in response.stream.timeout(
+            const Duration(seconds: 5),
+          )) {
+            bytes.addAll(chunk.take(4096 - bytes.length));
+            if (bytes.length >= 4096) break;
+          }
+          try {
+            final data = jsonDecode(utf8.decode(bytes));
+            if (data is Map && data['detail'] is String) {
+              final detail = (data['detail'] as String).replaceAll(
+                RegExp(r'https?://[^\s]+'),
+                '[media URL]',
+              );
+              message +=
+                  ': ${detail.length > 250 ? detail.substring(0, 250) : detail}';
+            }
+          } catch (_) {}
+        }
+      } else if (type.contains('text/html') ||
+          type.contains('application/json')) {
+        message = 'Stream URL returned a page (HTTP $status)';
+      } else {
+        message =
+            _decoderHint.isEmpty
+                ? 'Player could not initialize (stream HTTP $status)'
+                : 'Player: ${_decoderHint.replaceAll(RegExp(r"https?://[^\s]+"), "[media URL]")}';
+      }
+    } on TimeoutException {
+      message = 'The stream is taking longer than expected. Please retry.';
+    } catch (_) {
+      message = 'Could not reach the stream server from this phone';
+    } finally {
+      client.close();
+    }
+    if (!mounted || attempt != _playbackAttempt || !_hasError) return;
+    if (((_social && status == 410) ||
+            (_channelVideo && (status == 403 || status == 410))) &&
+        !_expiryRecoveryUsed) {
+      _expiryRecoveryUsed = true;
+      await _retryVideo(automatic: true);
+      return;
+    }
+    if (status == 503 &&
+        _preparationRetries < 12 &&
+        message.toLowerCase().contains('preparing')) {
+      _preparationRetries++;
+      setState(() => _streamError = 'Preparing this quality…');
+      await Future<void>.delayed(const Duration(seconds: 5));
+      if (mounted &&
+          attempt == _playbackAttempt &&
+          (ModalRoute.of(context)?.isCurrent ?? true))
+        await _initVideo(
+          startPosition: _pendingStartPosition,
+          playWhenReady: _pendingPlay,
+        );
+      return;
+    }
+    if (_cinema) {
+      final hindi = languageNotifier.value == 'Hindi';
+      if (status == 401 || status == 403) {
+        message = hindi ? 'स्रोत ने वीडियो चलाने की अनुमति नहीं दी (HTTP $status)।'
+            : 'The source denied playback access (HTTP $status).';
+      } else if (status == 404 || status == 410) {
+        message = hindi ? 'वीडियो स्रोत अब उपलब्ध नहीं है (HTTP $status)।'
+            : 'The video source is no longer available (HTTP $status).';
+      } else if (status >= 500) {
+        message = hindi ? 'वीडियो सर्वर में समस्या है (HTTP $status)।'
+            : 'The video server is unavailable (HTTP $status).';
+      } else if (status == 200 || status == 206) {
+        message = hindi ? 'वीडियो प्रारूप या decoder की समस्या है। फिर कोशिश करें।'
+            : 'The player could not decode the response. Please retry.';
+      } else if (status != 0) {
+        message = 'Video source returned HTTP $status. Please retry.';
+      } else {
+        message = hindi ? 'वीडियो सर्वर से कनेक्शन नहीं हो पाया। फिर कोशिश करें।'
+            : 'Could not connect to the video server. Please retry.';
+      }
+    }
+    setState(() => _streamError = message);
+  }
+
+  Future<void> _initVideo({
+    bool refreshLink = false,
+    Duration startPosition = Duration.zero,
+    bool playWhenReady = true,
+  }) async {
+    _catalogWatchClock.interrupt();
+    _pendingStartPosition = startPosition;
+    _pendingPlay = playWhenReady;
+    unawaited(_mayaKeepAwake(false));
+    final attempt = ++_playbackAttempt;
+    final previousPreparation = _cinemaPreparation;
+    if (previousPreparation != null && !previousPreparation.isCompleted) previousPreparation.complete(null);
+    _cinemaPreparation = null;
+    final oldController = _betterPlayerController;
+    final oldDirect = _directPlayer;
+    _betterPlayerController = null;
+    _directPlayer = null;
+    oldController?.dispose(forceDispose: true);
+    if (oldDirect != null) unawaited(oldDirect.dispose());
+    setState(() {
+      _hasError = false;
+      _streamError = 'Stream Connection Error';
+      _decoderHint = '';
+      _isInitialized = false;
+      _directPlayerReady = false;
+    });
+    BetterPlayerController? bufferedCinema;
+    String realVideoUrl = (_qualityUrl ?? widget.videoUrl).trim();
+    if (_cinema && realVideoUrl.isEmpty) {
+      final pending = Completer<MayaCinemaMedia?>();
+      if (_cinemaSession?.isDisposed==true) _cinemaSession=null;
+      final session = _cinemaSession ??= MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl),audioLanguage:_chosenAudio??'',exclusive:true);
+      setState(() => _cinemaPreparation = pending);
+      try {
+        final media = await session.media.timeout(const Duration(seconds: 120));
+        if (!mounted || attempt != _playbackAttempt) return;
+        final resolvedSource=session.detail?.title.uri;
+        if (resolvedSource != null) {
+          // History bookkeeping must not delay the first video frame.
+          unawaited(() async {
+            try { await MayaWatchProgress.linkSeries(_watchOwner, Uri.parse(widget.sourcePageUrl), resolvedSource); } catch (_) {}
+          }());
+        }
+        if (!mounted || attempt != _playbackAttempt) return;
+        realVideoUrl = media.url.toString();
+        _qualityUrl = realVideoUrl;
+        _playbackHeaders = Map.of(media.headers);
+        _playbackFormat = media.format;
+        _sourceDuration = media.duration;
+        _videoSize = media.fileSizeBytes > 0
+            ? VideoMetaResolver.formatSize(media.fileSizeBytes) : '';
+        bufferedCinema = await session.takeController();
+        if (!mounted || attempt != _playbackAttempt) { bufferedCinema?.dispose(forceDispose:true); return; }
+        if (!pending.isCompleted) pending.complete(media);
+        setState(() => _cinemaPreparation = null);
+      } catch (error) {
+        if (!mounted || attempt != _playbackAttempt) return;
+        final available = session.resolved;
+        if (available == null || session.isDisposed) {
+          // A failed or timed-out preparation must not keep a background
+          // media session alive while the error screen is visible.
+          session.dispose();
+          if (identical(_cinemaSession, session)) _cinemaSession = null;
+          if (!pending.isCompleted) pending.complete(null);
+          setState(() {
+            _cinemaPreparation = null; _hasError = true;
+            _streamError = error is MayaCinemaSourceException ? error.message :
+                error is MayaCatalogException ? error.message :
+                error is TimeoutException ? 'Video preparation timed out. Please retry.' :
+                'This source could not provide a video. Please retry.';
+          });
+          return;
+        }
+        // A verified stream may still be usable when prebuffering fails.
+        // Let the standard native decoder try it without inventing a URL.
+        realVideoUrl = available.url.toString();
+        _qualityUrl = realVideoUrl;
+        _playbackHeaders = Map.of(available.headers);
+        _playbackFormat = available.format;
+        _sourceDuration = available.duration;
+        if (!pending.isCompleted) pending.complete(available);
+        setState(() => _cinemaPreparation = null);
+      }
+    }
+    if (_social && _qualityUrl == null) {
+      try {
+        final media = await MayaResolvedMedia.load(
+          Uri.parse(widget.sourcePageUrl),
+        );
+        if (!mounted || attempt != _playbackAttempt) return;
+        if (media.stream == null)
+          throw const HttpException(
+            'No playable video returned by this source.',
+          );
+        realVideoUrl = media.stream.toString();
+        _qualityUrl = realVideoUrl;
+        _activeVariants = media.variants;
+        _sourceDuration = media.sourceDuration;
+        if(_cinemaSession?.resolved?.url==media.stream && _cinemaSession?.isDisposed==false) {
+          try { bufferedCinema=await _cinemaSession!.takeController(); }
+          catch(_) { _cinemaSession?.dispose();_cinemaSession=null; }
+          if(!mounted || attempt!=_playbackAttempt){bufferedCinema?.dispose(forceDispose:true);return;}
+        }
+      } catch (error) {
+        if (mounted && attempt == _playbackAttempt)
+          setState(() {
+            _hasError = true;
+            _streamError = _channelError(error);
+          });
+        return;
+      }
+    }
+    final sourcePage = Uri.tryParse(widget.sourcePageUrl);
+    if (_openFile && (refreshLink || realVideoUrl.isEmpty)) {
+      MayaCinemaMedia? media;
+      try { media = await MayaOpenFileResolver.resolve(sourcePage!); } catch (_) {}
+      if (!mounted || attempt != _playbackAttempt) return;
+      if (media == null) {
+        setState(() { _hasError = true; _streamError = 'OpenFile video unavailable. Retry the public share link.'; });
+        return;
+      }
+      realVideoUrl = media.url.toString();
+      _qualityUrl = realVideoUrl;
+      _playbackHeaders = Map.of(media.headers);
+      _playbackFormat = media.format;
+      if (media.fileSizeBytes > 0) _videoSize = VideoMetaResolver.formatSize(media.fileSizeBytes);
+    }
+    if (refreshLink && sourcePage != null && _isMayaVideoLink(sourcePage)) {
+      try {
+        realVideoUrl = (await _refreshPlaybackLink(sourcePage)).toString();
+      } catch (error) {
+        if (mounted)
+          setState(() {
+            _hasError = true;
+            _streamError =
+                error is HttpException
+                    ? error.message
+                    : 'Could not refresh the video URL';
+          });
+        return;
+      }
+      if (!mounted || attempt != _playbackAttempt) return;
+    }
+
+    if (realVideoUrl.isEmpty || !realVideoUrl.startsWith('http')) {
+      if(widget.privateTelegram){setState((){_hasError=true;_streamError='Telegram stream unavailable';});return;}
+      realVideoUrl = '$kBackendBaseUrl/stream/${widget.videoId}';
+    }
+
+    if (realVideoUrl.startsWith('https://mayajaal.online')) {
+      realVideoUrl = realVideoUrl.replaceFirst(
+        'https://mayajaal.online',
+        kBackendBaseUrl,
+      );
+    }
+
+    final stream = Uri.parse(realVideoUrl);
+    final isTeraBox = TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl);
+    final isHls = _playbackFormat.toLowerCase() == 'hls' || stream.path.toLowerCase().endsWith('.m3u8') ||
+      (isTeraBox && _playbackFormat.isEmpty && !stream.path.toLowerCase().endsWith('.mp4'));
+    final headers = <String, String>{
+      if (isTeraBox) ...{
+        'User-Agent':
+            'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+        'Referer': 'https://www.terabox.com/',
+      },
+      ..._playbackHeaders,
+      'Accept': '*/*',
+      'Accept-Encoding': 'identity',
+    };
+
+    final config = BetterPlayerConfiguration(
+      controlsConfiguration: const BetterPlayerControlsConfiguration(
+        showControls: false,
+      ),
+      allowedScreenSleep: false,
+      handleLifecycle: false,
+      autoDispose: false,
+      autoPlay: false,
+      aspectRatio: null,
+      fit: BoxFit.contain,
+      errorBuilder: (context, errorMessage) {
+        return Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(
+                Icons.error_outline,
+                color: Colors.redAccent,
+                size: 40,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _streamError,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+              ),
+              TextButton(
+                onPressed: _retryVideo,
+                child: const Text(
+                  'RETRY',
+                  style: TextStyle(color: AppThemes.kGreen),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    final dataSource = BetterPlayerDataSource(
+      BetterPlayerDataSourceType.network,
+      realVideoUrl,
+      videoFormat: isHls ? BetterPlayerVideoFormat.hls : null,
+      headers: headers,
+      useAsmsAudioTracks: !headers.containsKey(MayaCinemaSession.mediaHeader),
+      bufferingConfiguration: const BetterPlayerBufferingConfiguration(
+        minBufferMs: 15000, maxBufferMs: 50000,
+        bufferForPlaybackMs: 1000, bufferForPlaybackAfterRebufferMs: 2500,
+      ),
+    );
+
+    final controller = bufferedCinema ?? BetterPlayerController(config);
+    _betterPlayerController = controller;
+    final initialized = Completer<void>();
+    bool starting = false;
+    void showFailure() {
+      if (!mounted ||
+          !identical(_betterPlayerController, controller) ||
+          _hasError)
+        return;
+      if (!initialized.isCompleted) initialized.complete();
+      if (!_isInitialized) {
+        _betterPlayerController = null;
+        scheduleMicrotask(() {
+          controller.dispose(forceDispose: true);
+          if (mounted && attempt == _playbackAttempt) {
+            unawaited(
+              _tryDirectPlayback(
+                attempt,
+                stream,
+                headers,
+                startPosition,
+                playWhenReady,
+              ),
+            );
+          }
+        });
+        return;
+      }
+      unawaited(_mayaKeepAwake(false));
+      setState(() => _hasError = true);
+      unawaited(_checkStreamFailure(attempt, stream, headers));
+    }
+
+    void startInitialized() {
+      if (starting || initialized.isCompleted) return;
+        starting = true;
+        unawaited(() async {
+          try {
+            final videoValue = controller.videoPlayerController?.value;
+            final videoSize = videoValue?.size;
+            if (videoSize != null && videoSize.width > 0 && videoSize.height > 0) {
+              controller.setOverriddenAspectRatio(videoSize.width / videoSize.height);
+            }
+            final duration = videoValue?.duration ?? Duration.zero;
+            final resume = _cinema && duration > Duration.zero
+                ? MayaCinemaEpisodes.resumePosition(startPosition, duration)
+                : duration > Duration.zero && startPosition >= duration ? Duration.zero : startPosition;
+            // Avoid flushing the already-buffered opening frames on a fresh start.
+            // Resume playback still seeks to the saved position when necessary.
+            if (resume != Duration.zero || (videoValue?.position ?? Duration.zero) != Duration.zero) {
+              await controller.seekTo(resume);
+            }
+            if (!mounted ||
+                attempt != _playbackAttempt ||
+                !identical(_betterPlayerController, controller))
+              return;
+            await controller.setVolume(_volume);
+            await controller.setSpeed(_playbackSpeed);
+            await mayaRestorePlaybackLanguages(controller,preferred:_chosenAudio);
+            if (!mounted || attempt != _playbackAttempt || !identical(_betterPlayerController, controller)) return;
+            if (playWhenReady && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await controller.play();
+            if (!mounted ||
+                attempt != _playbackAttempt ||
+                !identical(_betterPlayerController, controller))
+              return;
+            if (!initialized.isCompleted) initialized.complete();
+            setState(() => _isInitialized = true);
+            unawaited(_checkAudio(controller));
+            if (playWhenReady && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+              _resumeAdPosition = startPosition;
+              _resumeAdAttempt = attempt;
+            }
+            _resetControlTimer();
+            _startWatchTracking();
+            unawaited(_recordStarted());
+            unawaited(_mayaKeepAwake(playWhenReady));
+            _captureThumbnail();
+          } catch (_) {
+            showFailure();
+          }
+        }());
+    }
+    controller.addEventsListener((event) {
+      if (!mounted || !identical(_betterPlayerController, controller)) return;
+      if (event.betterPlayerEventType == BetterPlayerEventType.finished) {
+        unawaited(_playNextEpisode(automatic:true));
+      } else if (event.betterPlayerEventType == BetterPlayerEventType.exception) {
+        _decoderHint = '${event.parameters?['exception'] ?? 'Decoder initialization failed'}';
+        showFailure();
+      } else if (event.betterPlayerEventType == BetterPlayerEventType.initialized) {
+        startInitialized();
+      }
+    });
+    try {
+      if (bufferedCinema == null) {
+        await controller.setupDataSource(dataSource).timeout(Duration(seconds: isHls ? 30 : 20));
+      } else if (controller.videoPlayerController?.value.initialized == true) {
+        startInitialized();
+      }
+      await initialized.future.timeout(Duration(seconds: isHls ? 30 : 20));
+    } catch (_) {
+      showFailure();
+    }
+  }
+
+  Future<void> _tryDirectPlayback(
+    int attempt,
+    Uri stream,
+    Map<String, String> headers,
+    Duration startPosition,
+    bool playWhenReady,
+  ) async {
+    if (headers.containsKey(MayaCinemaSession.mediaHeader)) {
+      if(mounted && attempt==_playbackAttempt)setState(() {
+        _hasError=true;
+        _streamError='This source could not play on this device. Retry another source or use Download.';
+      });
+      return;
+    }
+    final direct = VideoPlayerController.networkUrl(
+      stream,
+      httpHeaders: headers,
+      formatHint: _playbackFormat == 'hls' ? VideoFormat.hls : null,
+    );
+    _directPlayer = direct;
+    bool isActive() =>
+        mounted &&
+        attempt == _playbackAttempt &&
+        identical(_directPlayer, direct);
+    void showError() {
+      if (!isActive() || _hasError) return;
+      unawaited(_mayaKeepAwake(false));
+      setState(() {
+        _hasError = true;
+        _directPlayerReady = false;
+      });
+      unawaited(_checkStreamFailure(attempt, stream, headers));
+    }
+
+    try {
+      await direct.initialize().timeout(const Duration(seconds: 30));
+      if (!isActive()) return;
+      direct.addListener(() {
+        if (direct.value.hasError) {
+          _decoderHint =
+              direct.value.errorDescription ?? 'Device decoder failed';
+          showError();
+        }
+      });
+      await direct.seekTo(_cinema && direct.value.duration > Duration.zero
+          ? MayaCinemaEpisodes.resumePosition(startPosition, direct.value.duration)
+          : direct.value.duration > Duration.zero && startPosition >= direct.value.duration ? Duration.zero : startPosition);
+      if (!isActive()) return;
+      await direct.setVolume(_volume);
+      await direct.setPlaybackSpeed(_playbackSpeed);
+      if (playWhenReady && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await direct.play();
+      if (!isActive() || _hasError) return;
+      setState(() {
+        _directPlayerReady = true;
+        _isInitialized = true;
+      });
+      if (playWhenReady && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        _resumeAdPosition = startPosition;
+        _resumeAdAttempt = attempt;
+      }
+      _startWatchTracking();
+      _resetControlTimer();
+      unawaited(_recordStarted());
+      unawaited(_mayaKeepAwake(true));
+      unawaited(_captureThumbnail());
+    } catch (error) {
+      _decoderHint = error.toString();
+      showError();
+    }
+  }
+
+  Widget _buildDirectPlayback(VideoPlayerController controller) =>
+      _buildUnifiedPlayback();
+
+  Widget _control(IconData icon, String tooltip, VoidCallback action) =>
+      IconButton(
+        visualDensity: VisualDensity.compact,
+        tooltip: tooltip,
+        onPressed: action,
+        icon: Icon(icon, color: Colors.white),
+      );
+
+  Widget _buildUnifiedPlayback() {
+    final preparation = _cinemaPreparation;
+    if (_cinema && preparation != null && !preparation.isCompleted) {
+      final session = _cinemaSession;
+      if (session == null) return const ProfessionalLoader(message: 'Preparing your video…');
+      return ValueListenableBuilder<String>(
+        valueListenable: session.status,
+        builder: (_, status, __) => ColoredBox(
+          color: AppThemes.kBg, child: ProfessionalLoader(message: status)),
+      );
+    }
+    if (_hasError)
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.error_outline, color: Colors.redAccent, size: 36),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(_streamError, textAlign: TextAlign.center),
+            ),
+            TextButton(onPressed: _retryVideo, child: const Text('Retry')),
+          ],
+        ),
+      );
+    if (!_isInitialized)
+      return const ProfessionalLoader(message: 'Preparing playback…');
+    return LayoutBuilder(
+      builder:
+          (context, box) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _onScreenTapped,
+            onDoubleTapDown: (d) => _onDoubleTap(d, box.maxWidth),
+            onDoubleTap: () {},
+            onLongPressStart: _screenLocked ? null : (_) => _onLongPressStart(),
+            onLongPressEnd: _screenLocked ? null : (_) => _onLongPressEnd(),
+            onVerticalDragStart:
+                _screenLocked
+                    ? null
+                    : (d) => _onVerticalDragStart(d, box.maxWidth),
+            onVerticalDragUpdate:
+                _screenLocked
+                    ? null
+                    : (d) => _onVerticalDragUpdate(d, box.maxHeight),
+            onVerticalDragEnd: _screenLocked ? null : _onVerticalDragEnd,
+            child: Stack(
+              fit: StackFit.expand,
+              alignment: Alignment.center,
+              children: [
+                _buildScaledVideo(),
+                if (_brightness < 1)
+                  IgnorePointer(
+                    child: ColoredBox(
+                      color: Colors.black.withOpacity(1 - _brightness),
+                    ),
+                  ),
+                if (_showControls && !_screenLocked && !_isLongPressBoost) ...[
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.black87, Colors.transparent],
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          _control(
+                            Icons.settings_outlined,
+                            'Quality',
+                            _showQualityDialog,
+                          ),
+                          if (_nextEpisode!=null) _control(Icons.skip_next_rounded,'Next episode',()=>_playNextEpisode()),
+                          if (_cinema && _nextLookup) _control(Icons.playlist_play_rounded,'Episodes',_showEpisodes),
+                          _control(Icons.translate_rounded, cinemaText('audio'),
+                            _showPremiereAudioOrTracks),
+                          Expanded(
+                            child: Text(
+                              _displayQuality,
+                              maxLines: 1,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _showSpeedDialog,
+                            child: Text('${_playbackSpeed}x'),
+                          ),
+                          _control(
+                            Icons.lock_open,
+                            'Lock controls',
+                            () => setState(() => _screenLocked = true),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Center(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _control(
+                          Icons.replay_10,
+                          'Back 10 seconds',
+                          () => _seekRelative(-10),
+                        ),
+                        const SizedBox(width: 18),
+                        IconButton(
+                          iconSize: 48,
+                          onPressed: () => unawaited(_togglePlayback()),
+                          icon: Icon(
+                            _playing
+                                ? Icons.pause_circle_filled
+                                : Icons.play_circle_fill,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 18),
+                        _control(
+                          Icons.forward_10,
+                          'Forward 10 seconds',
+                          () => _seekRelative(10),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Positioned(
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      color: Colors.black54,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Slider(
+                            value:
+                                _position.inMilliseconds
+                                    .toDouble()
+                                    .clamp(
+                                      0.0,
+                                      math
+                                          .max(1, _duration.inMilliseconds)
+                                          .toDouble(),
+                                    )
+                                    .toDouble(),
+                            max:
+                                math
+                                    .max(1, _duration.inMilliseconds)
+                                    .toDouble(),
+                            onChangeStart: (_) => _controlsTimer?.cancel(),
+                            onChanged:
+                                (v) => unawaited(
+                                  _seekTo(Duration(milliseconds: v.toInt())),
+                                ),
+                            onChangeEnd: (_) => _resetControlTimer(),
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${_formatDuration(_position)} / ${_formatDuration(_duration)}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ),
+                              _control(
+                                _volume == 0
+                                    ? Icons.volume_off
+                                    : Icons.volume_up,
+                                'Mute',
+                                () {
+                                  setState(
+                                    () => _volume = _volume == 0 ? 1 : 0,
+                                  );
+                                  _directPlayer?.setVolume(_volume);
+                                  _betterPlayerController?.setVolume(_volume);
+                                },
+                              ),
+                              _control(
+                                Icons.aspect_ratio,
+                                'Fit / fill',
+                                () => setState(() => _isZoomed = !_isZoomed),
+                              ),
+                              _control(
+                                Icons.rotate_right,
+                                'Rotate video',
+                                () => setState(
+                                  () => _quarterTurns = (_quarterTurns + 1) % 4,
+                                ),
+                              ),
+                              _control(
+                                _isFullscreen
+                                    ? Icons.fullscreen_exit
+                                    : Icons.fullscreen,
+                                'Fullscreen',
+                                _toggleSmartFullscreen,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                if (_screenLocked && _showControls)
+                  Positioned(
+                    right: 8,
+                    top: 8,
+                    child: _control(
+                      Icons.lock,
+                      'Unlock controls',
+                      () => setState(() => _screenLocked = false),
+                    ),
+                  ),
+                if (_flashFeedback.isNotEmpty)
+                  Center(
+                    child: IgnorePointer(
+                      child: Container(
+                        padding: const EdgeInsets.all(10),
+                        color: Colors.black87,
+                        child: Text(
+                          _flashFeedback,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: AppThemes.kGreen),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+    );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    WatchHistory.changes.removeListener(_recentHistoryChanged);
+    _relatedGeneration++;
+    unawaited(_saveCinemaProgress(force: true));
+    _positionTicker?.cancel();
+    _resumeAdTimer?.cancel();
+    if (!MayaAds.scheduledVideoAvailable &&
+        _adPlayMs >= 60000 &&
+        !_hasError &&
+        _recordedPlayback)
+      MayaAds.qualifyVideoExit();
+    unawaited(_mayaKeepAwake(false));
+    _statsSub?.cancel();
+    _likeSub?.cancel();
+    _unlikeSub?.cancel();
+    _controlsTimer?.cancel();
+    _feedbackTimer?.cancel();
+    _watchTimer?.cancel();
+    unawaited(_saveWatchProgress(force:true));
+    _playbackAttempt++;
+    final preparation = _cinemaPreparation;
+    if (preparation != null && !preparation.isCompleted) preparation.complete(null);
+    _cinemaPreparation = null;
+    _betterPlayerController?.dispose(forceDispose: true);
+    _cinemaSession?.dispose();
+    final direct = _directPlayer;
+    _directPlayer = null;
+    if (direct != null) unawaited(direct.dispose());
+    if (!_switchingEpisode) {
+      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    if (!_switchingEpisode) _nextCinema?.dispose();
+    super.dispose();
+  }
+
+  void _resetControlTimer() {
+    _controlsTimer?.cancel();
+    _controlsTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && _playing) setState(() => _showControls = false);
+    });
+  }
+
+  Future<void> _togglePlayback() async {
+    unawaited(_saveWatchProgress(force:true));
+    if (_resumeAdBusy) return;
+    _resumeAdTimer?.cancel();
+    _resumeAdPosition = null;
+    _resumeAdAttempt = null;
+    _pendingPlay = !_playing;
+    if (_playing) {
+      await _directPlayer?.pause();
+      await _betterPlayerController?.pause();
+    } else {
+      if (_duration > Duration.zero && _position >= _duration)
+        await _seekTo(Duration.zero);
+      await _directPlayer?.play();
+      await _betterPlayerController?.play();
+    }
+    unawaited(_mayaKeepAwake(_playing));
+    if (mounted) setState(() => _showControls = true);
+    _resetControlTimer();
+  }
+
+  Future<void> _seekTo(Duration position) async {
+    if (_resumeAdBusy) return;
+    _resumeAdTimer?.cancel();
+    _resumeAdPosition = null;
+    _resumeAdAttempt = null;
+    _lastAdPosition = null;
+    _catalogWatchClock.interrupt();
+    final end = _duration;
+    final target =
+        position < Duration.zero
+            ? Duration.zero
+            : (end > Duration.zero && position > end ? end : position);
+    _pendingSeeks++;
+    try {
+      await _directPlayer?.seekTo(target);
+      await _betterPlayerController?.seekTo(target);
+    } finally {
+      _pendingSeeks--;
+      _catalogWatchClock.interrupt();
+    }
+  }
+
+  void _setSpeed(double speed) {
+    _catalogWatchClock.interrupt();
+    _directPlayer?.setPlaybackSpeed(speed);
+    _betterPlayerController?.setSpeed(speed);
+  }
+
+  void _onScreenTapped() {
+    SoundService.playClick();
+    Haptic.light();
+    setState(() => _showControls = !_showControls);
+    if (_showControls) _resetControlTimer();
+  }
+
+  void _showFeedback(String text) {
+    _feedbackTimer?.cancel();
+    setState(() => _flashFeedback = text);
+    _feedbackTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => _flashFeedback = '');
+    });
+  }
+
+  void _onLongPressStart() {
+    Haptic.light();
+    setState(() {
+      _isLongPressBoost = true;
+      _setSpeed(2.0);
+    });
+    _showFeedback('▶▶ 2x');
+  }
+
+  void _onLongPressEnd() {
+    if (_isLongPressBoost) {
+      _setSpeed(_playbackSpeed);
+      setState(() => _isLongPressBoost = false);
+      _resetControlTimer();
+    }
+  }
+
+  void _onDoubleTap(TapDownDetails details, double width) {
+    if (_screenLocked) return;
+    if (details.localPosition.dx < width * .35) {
+      _seekRelative(-10);
+    } else if (details.localPosition.dx > width * .65) {
+      _seekRelative(10);
+    } else {
+      unawaited(_togglePlayback());
+    }
+  }
+
+  void _seekRelative(int seconds) {
+    unawaited(_seekTo(_position + Duration(seconds: seconds)));
+    _showFeedback('${seconds > 0 ? '+' : ''}${seconds}s');
+    _resetControlTimer();
+  }
+
+  void _toggleSmartFullscreen() {
+    SoundService.playClick();
+    Haptic.light();
+    setState(() => _isFullscreen = !_isFullscreen);
+
+    if (_isFullscreen) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      final isWide = _aspect >= 1.2;
+      if (isWide) {
+        SystemChrome.setPreferredOrientations([
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+      } else {
+        SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+      }
+    } else {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    }
+  }
+
+  String _formatDuration(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    final h = d.inHours > 0 ? '${d.inHours}:' : '';
+    return '$h$m:$s';
+  }
+
+  Future<void> _loadCommunity() async {
+    if(widget.privateTelegram&&!_premiereCommunity){await _nativeTelegramReaction(null);return;}
+    try {
+      final data =
+          _channelVideo
+              ? await MayaChannelsApi.request(_channelPostPath)
+              : await MayaCommunityApi.request('/$_communityKey');
+      if (mounted)
+        setState(() {
+          _community =
+              _channelVideo ? {...data, 'dislikes': data['unlikes']} : data;
+          if (_channelVideo) _isSaved = data['saved'] == true;
+        });
+    } catch (_) {}
+  }
+
+  Future<void> _socialReact(int value) async {
+    try {
+      final next = _community['reaction'] == value ? 0 : value;
+      if (_channelVideo) {
+        await MayaChannelsApi.request(
+          '$_channelPostPath/action',
+          method: 'POST',
+          body: {'action': 'reaction', 'value': next},
+        );
+      } else {
+        await MayaCommunityApi.request(
+          '/$_communityKey/reaction',
+          method: 'POST',
+          body: {'value': next},
+        );
+      }
+      await _loadCommunity();
+    } catch (e) {
+      if (mounted) _showFeedback(_channelError(e));
+    }
+  }
+
+  String _compactCount(Object? input) {
+    final count = input is num ? input.toInt() : int.tryParse('$input') ?? 0;
+    if (count >= 1000000) return '${(count / 1000000).toStringAsFixed(1)}M';
+    if (count >= 1000) return '${(count / 1000).toStringAsFixed(1)}K';
+    return '$count';
+  }
+
+  Widget _playerAction(
+    IconData icon,
+    String label,
+    VoidCallback action, {
+    bool active = false,
+  }) => Expanded(
+    child: TextButton(
+      onPressed: action,
+      style: TextButton.styleFrom(
+        foregroundColor: active ? _mayaMint : _mayaMint.withOpacity(.85),
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 19),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: const TextStyle(
+                fontFamily: 'Roboto',
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Future<void> _handleLike() async {
+    if(widget.privateTelegram){if(_premiereCommunity)await _socialReact(1);else await _nativeTelegramReaction(1);return;}
+    if (_social || _channelVideo || _cinema) {
+      await _socialReact(1);
+      return;
+    }
+    SoundService.playClick();
+    Haptic.medium();
+    final uid = MayaJaalAccount.cachedUid;
+    if (uid == null) return;
+    final ok = await SecurityGuard.validateSession();
+    if (!ok) {
+      _showFeedback('🔒 Session expired');
+      return;
+    }
+    await FirebaseService.toggleLike(
+      widget.videoId,
+      uid,
+      _ownerUid,
+      widget.title,
+    );
+  }
+
+  Future<void> _handleDislike() async {
+    if(widget.privateTelegram){if(_premiereCommunity)await _socialReact(-1);else await _nativeTelegramReaction(-1);return;}
+    if (_social || _channelVideo || _cinema) {
+      await _socialReact(-1);
+      return;
+    }
+    SoundService.playClick();
+    Haptic.medium();
+    final uid = MayaJaalAccount.cachedUid;
+    if (uid == null) return;
+    final ok = await SecurityGuard.validateSession();
+    if (!ok) {
+      _showFeedback('🔒 Session expired');
+      return;
+    }
+    await FirebaseService.toggleDislike(widget.videoId, uid);
+  }
+
+  Future<void> _shareVideoLink() async {
+    if(widget.privateTelegram)return;
+    SoundService.playClick();
+    Haptic.light();
+    final hostedReferral = Uri.tryParse(widget.sourcePageUrl);
+    if (hostedReferral != null && TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl)) {
+      await _mayaCatalogShareSheet(context, hostedReferral, widget.title);
+      return;
+    }
+    if (hostedReferral != null && _mayaCatalogReferralLink(hostedReferral, hostedOnly: true)) {
+      // Re-convert with the signed-in creator rather than sharing another
+      // creator's attribution or incrementing a generic share counter.
+      await _mayaCatalogShareSheet(context, hostedReferral, widget.title);
+      return;
+    }
+    if (_cinema) {
+      final source = Uri.tryParse(widget.sourcePageUrl);
+      if (source == null || !MayaCatalogSource.isWatchUri(source)) {
+        _showFeedback('This title link is unavailable.');
+        return;
+      }
+      // Use the same authenticated, approved-title referral service as
+      // the title screen. Do not create earnings from a copy or share.
+      await _mayaCatalogShareSheet(context, source, widget.title);
+      return;
+    }
+    if (_channelVideo) {
+      try {
+        final channel = await MayaChannelsApi.request(
+          '/${Uri.encodeComponent(widget.channelId)}',
+        );
+        if (channel['visibility'] != 'public' || channel['sharing'] != true) {
+          if (mounted) _showFeedback('Sharing is disabled for this channel.');
+          return;
+        }
+        await Share.share('${widget.title}\n${widget.sourcePageUrl}');
+      } catch (e) {
+        if (mounted) _showFeedback(_channelError(e));
+      }
+      return;
+    }
+    if (_openFile) {
+      await Share.share(widget.sourcePageUrl);
+      return;
+    }
+    if (!_social && !_cinema) await FirebaseService.recordShare(widget.videoId);
+    if (!mounted) return;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppThemes.kBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder:
+          (c) => Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 3.5,
+                  decoration: BoxDecoration(
+                    color: Colors.white24,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'SHARE VIDEO',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.5,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  widget.title,
+                  style: const TextStyle(color: Colors.white60, fontSize: 11),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    _shareOption(
+                      Icons.link,
+                      'Copy Link',
+                      AppThemes.kNeonCyan,
+                      () async {
+                        SoundService.playClick();
+                        Haptic.medium();
+                        await Clipboard.setData(
+                          ClipboardData(text: widget.sourcePageUrl),
+                        );
+                        if (c.mounted) Navigator.pop(c);
+                        _showFeedback('🔗 Link Copied!');
+                      },
+                    ),
+                    _shareOption(Icons.share, 'Share Now', AppThemes.kGreen, () {
+                      SoundService.playClick();
+                      Haptic.medium();
+                      Navigator.pop(c);
+                      Share.share(
+                        '🎬 Watch "${widget.title}" on MayaJaal:\n${widget.sourcePageUrl}',
+                      );
+                    }),
+                    _shareOption(
+                      Icons.send_rounded,
+                      'Telegram',
+                      const Color(0xFF229ED9),
+                      () {
+                        SoundService.playClick();
+                        Haptic.medium();
+                        Navigator.pop(c);
+                        Share.share(
+                          '🎬 Watch "${widget.title}" on MayaJaal:\n${widget.sourcePageUrl}',
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+              ],
+            ),
+          ),
+    );
+  }
+
+  Widget _shareOption(
+    IconData icon,
+    String label,
+    Color color,
+    VoidCallback onTap,
+  ) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Column(
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: Colors.black,
+              shape: BoxShape.circle,
+              border: Border.all(color: AppThemes.kBorder),
+            ),
+            child: Icon(icon, color: color, size: 22),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            style: const TextStyle(color: Colors.white70, fontSize: 10.5),
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool _downloadOpening = false;
+
+  Future<void> _startInAppDownload() async {
+    if (_downloadOpening || !mounted) return;
+    _downloadOpening = true;
+    try {
+      await _startInAppDownloadImpl();
+    } finally {
+      _downloadOpening = false;
+      if (mounted) _queueAdResume();
+    }
+  }
+
+  Future<void> _pauseForDownloadAd() async {
+    _rememberAdPlayback();
+    await _directPlayer?.pause();
+    await _betterPlayerController?.pause();
+  }
+
+  Future<void> _startInAppDownloadImpl() async {
+    if(widget.privateTelegram){
+      final check=widget.telegramDownloadAllowed;
+      final uid=FirebaseAuth.instance.currentUser?.uid;
+      final current=Uri.tryParse(_qualityUrl??widget.videoUrl);
+      if(check==null||uid==null||uid!=_watchOwner||current==null||current.scheme!='http'||current.host!='127.0.0.1'||_qualityChanging||_premiereChanging)return;
+      try{
+        if(!await check(_premiereEditionId)||!mounted||FirebaseAuth.instance.currentUser?.uid!=uid)throw StateError('Download unavailable');
+        if(widget.telegramAdsAllowed)await MayaAds.videoTransition(context,placement:'before Telegram download',beforeDisplay:_pauseForDownloadAd);
+        if(!mounted||FirebaseAuth.instance.currentUser?.uid!=uid||ModalRoute.of(context)?.isCurrent!=true)return;
+        if(!await check(_premiereEditionId)||!mounted||FirebaseAuth.instance.currentUser?.uid!=uid)throw StateError('Download unavailable');
+        final transfer=MayaDownloads.start(uid,current,widget.title);
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen()));
+        await transfer;
+      }catch(_){if(mounted)_showFeedback('Telegram download unavailable. Check media permissions and retry.');}
+      return;
+    }
+    if (_cinema) {
+      final stream = Uri.tryParse(_qualityUrl ?? widget.videoUrl);
+      await mayaDownloadCinema(context, Uri.parse(widget.sourcePageUrl), widget.title, widget.thumbnailUrl,
+        beforeAd: _pauseForDownloadAd,
+        current: stream == null || !MayaCinemaMedia.publicHttps(stream) ? null : MayaCinemaMedia(
+          url: stream, headers: _playbackHeaders, format: _playbackFormat, duration: _duration));
+      return;
+    }
+    if (_channelVideo) {
+      try {
+        final post = await MayaChannelsApi.request(_channelPostPath);
+        final url = _mediaLink('${post['media'] ?? ''}');
+        if (url == null || !mounted) return;
+        await MayaAds.videoTransition(
+          context,
+          placement: 'before download',
+          beforeDisplay: _pauseForDownloadAd,
+        );
+        if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+        unawaited(
+          MayaDownloads.start(
+            FirebaseAuth.instance.currentUser?.uid ?? 'guest',
+            url,
+            widget.title,
+            thumbnail: '${post['thumbnail'] ?? ''}',
+          ),
+        );
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(builder: (_) => const MayaDownloadsScreen()),
+        );
+      } catch (e) {
+        if (mounted) _showFeedback(_channelError(e));
+      }
+      return;
+    }
+    if (_social) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder:
+              (_) => MayaSocialMediaScreen(
+                source: Uri.parse(widget.sourcePageUrl),
+                showDownloads: true,
+              ),
+        ),
+      );
+      return;
+    }
+    if (TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl)) {
+      final result = await TeraBoxResolver.resolve(widget.sourcePageUrl);
+      if (!mounted) return;
+      final direct = Uri.tryParse(result['downloadUrl'] ?? '');
+      if (result['success'] != 'true' || direct == null ||
+          direct.scheme != 'https' || direct.host.isEmpty ||
+          direct.userInfo.isNotEmpty || direct.port != 443 ||
+          direct.path.toLowerCase().endsWith('.m3u8')) {
+        _showFeedback('TeraBox did not provide an authorized download file.');
+        return;
+      }
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid == null) return;
+      await MayaAds.videoTransition(context, placement: 'before download',
+        beforeDisplay: _pauseForDownloadAd);
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+      unawaited(MayaDownloads.start(uid,direct,widget.title,thumbnail:widget.thumbnailUrl));
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen()));
+      return;
+    }
+    final url = _mediaLink(_qualityUrl ?? widget.videoUrl);
+    if (url == null || url.path.endsWith('.m3u8') || (_openFile && !const {'mp4', 'mkv', 'webm'}.contains(_playbackFormat))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This source does not provide a downloadable file.'),
+        ),
+      );
+      return;
+    }
+    await MayaAds.videoTransition(
+      context,
+      placement: 'before download',
+      beforeDisplay: _pauseForDownloadAd,
+    );
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    unawaited(
+      MayaDownloads.start(
+        FirebaseAuth.instance.currentUser?.uid ?? 'guest',
+        url,
+        widget.title,
+        thumbnail: widget.thumbnailUrl,
+        headers: _openFile ? _playbackHeaders : const {},
+        verifiedFormat: _openFile ? _playbackFormat : '',
+      ),
+    );
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen()));
+  }
+
+  Future<void> _toggleSave() async {
+    if(widget.privateTelegram){
+      final uid=FirebaseAuth.instance.currentUser?.uid;
+      if(uid==null||uid!=_watchOwner||widget.telegramHistorySource.isEmpty)return;
+      final item=_telegramHistoryRecord;
+      final prefs=await SharedPreferences.getInstance();
+      if(!mounted||FirebaseAuth.instance.currentUser?.uid!=uid)return;
+      final key='saved_videos_v1_$uid';
+      final rows=WatchHistory.localRecords(prefs,key);
+      final id=WatchHistory.recordKey(item);
+      final existed=rows.any((r)=>WatchHistory.recordKey(r)==id);
+      rows.removeWhere((r)=>WatchHistory.recordKey(r)==id);
+      if(!existed)rows.insert(0,{...item,'savedAt':DateTime.now().millisecondsSinceEpoch});
+      await prefs.setString(key,jsonEncode(rows));
+      WatchHistory.savedChanges.value++;
+      if(mounted&&FirebaseAuth.instance.currentUser?.uid==uid){setState(()=>_isSaved=!existed);_showFeedback(existed?'Removed from saved videos':'Telegram video saved on this device');}
+      return;
+    }
+    if (_channelVideo) {
+      try {
+        await MayaChannelsApi.request(
+          '$_channelPostPath/action',
+          method: 'POST',
+          body: {'action': 'save', 'saved': !_isSaved},
+        );
+        await _loadCommunity();
+        if (mounted)
+          _showFeedback(
+            _isSaved
+                ? 'Post saved to Saved channel posts'
+                : 'Saved post removed',
+          );
+      } catch (e) {
+        if (mounted) _showFeedback(_channelError(e));
+      }
+      return;
+    }
+    SoundService.playClick();
+    Haptic.medium();
+    final uid = MayaJaalAccount.cachedUid;
+    if (uid == null) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'saved_videos_v1_$uid';
+    final savedStr = prefs.getString(key);
+    List<Map<String, dynamic>> savedList = [];
+    if (savedStr != null) {
+      try {
+        savedList = (jsonDecode(savedStr) as List).cast<Map<String, dynamic>>();
+      } catch (_) {}
+    }
+
+    setState(() => _isSaved = !_isSaved);
+
+    final item = {
+      'url': widget.sourcePageUrl,
+      'title': widget.title,
+      'uploader': widget.uploader,
+      'id': widget.videoId,
+      'thumbnail': widget.thumbnailUrl,
+      'streamUrl': _qualityUrl ?? widget.videoUrl,
+      'size': _videoSize,
+      'age': _videoAge,
+      'savedAt': DateTime.now().millisecondsSinceEpoch,
+    };
+
+    if (_isSaved) {
+      savedList.removeWhere(
+        (saved) =>
+            WatchHistory.recordKey(saved) == WatchHistory.recordKey(item),
+      );
+      savedList.insert(0, item);
+      await prefs.setString(key, jsonEncode(savedList));
+      prefs.setBool('saved_${uid}_${widget.videoId}', true);
+      await WatchHistory.syncSavedRecordCloud(item, true);
+    } else {
+      savedList.removeWhere(
+        (saved) =>
+            WatchHistory.recordKey(saved) == WatchHistory.recordKey(item),
+      );
+      await prefs.setString(key, jsonEncode(savedList));
+      prefs.setBool('saved_${uid}_${widget.videoId}', false);
+      await WatchHistory.syncSavedRecordCloud(item, false);
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _isSaved ? 'Video Saved to Favorites' : 'Removed from Favorites',
+        ),
+        duration: const Duration(seconds: 1),
+      ),
+    );
+  }
+
+  Map<String,dynamic> get _premiereEdition => widget.premiereEditions.firstWhere((e)=>e['id']==_premiereEditionId,orElse:()=> <String,dynamic>{});
+  List<String> _premiereLanguages(Map<String,dynamic> row)=>(row['languages'] as List? ?? const []).whereType<String>().toList();
+  String _premiereLanguageLabel(Map<String,dynamic> row){
+    final names=_premiereLanguages(row);
+    return names.isNotEmpty?names.join(' / '):row['multiAudio']==true?'Multi audio · unspecified':'Audio language unspecified';
+  }
+  String _premiereQualityLabel(Map<String,dynamic> row)=>(row['quality']?.toString()??'').isNotEmpty?row['quality'].toString():'Original';
+  void _showActualAudioTracks()=>mayaShowPlaybackLanguages(context,_betterPlayerController,onAudioChanged:(code){
+    _chosenAudio=code;if(!widget.privateTelegram)unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));
+  });
+  void _showPremiereAudioOrTracks(){
+    if(widget.resolvePremiereEdition==null||widget.premiereEditions.length<2){_showActualAudioTracks();return;}
+    _showPremiereEditionMenu(language:true);
+  }
+  void _showPremiereEditionMenu({required bool language}){
+    if(_premiereChanging||_qualityChanging)return;
+    final current=_premiereEdition;
+    final names=_premiereLanguages(current);
+    bool sameLanguage(Map<String,dynamic> row){
+      final langs=_premiereLanguages(row);
+      return names.isEmpty?langs.isEmpty:langs.any(names.contains);
+    }
+    final ordered=[...widget.premiereEditions]..sort((a,b){
+      if(!language&&sameLanguage(a)!=sameLanguage(b))return sameLanguage(a)?-1:1;
+      if(language){
+        final sameA=_premiereQualityLabel(a)==_premiereQualityLabel(current)?0:1;
+        final sameB=_premiereQualityLabel(b)==_premiereQualityLabel(current)?0:1;
+        if(sameA!=sameB)return sameA-sameB;
+      }
+      int q(Map<String,dynamic> r){final label=_premiereQualityLabel(r).toLowerCase();return label=='4k'?2160:label=='8k'?4320:int.tryParse(RegExp(r'\d+').firstMatch(label)?.group(0)??'')??0;}
+      return q(b).compareTo(q(a));
+    });
+    showModalBottomSheet<void>(context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,builder:(sheet)=>SafeArea(child:ConstrainedBox(
+      constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(sheet).height*.7),child:ListView(shrinkWrap:true,children:[
+        ListTile(title:Text(language?'Available language editions':'Available source qualities'),subtitle:const Text('Separate source files · language labels from Telegram captions')),
+        if(language)ListTile(leading:const Icon(Icons.music_note),title:const Text('Audio tracks in current video'),onTap:(){Navigator.pop(sheet);_showActualAudioTracks();}),
+        for(final row in ordered)ListTile(
+          title:Text(language?_premiereLanguageLabel(row):_premiereQualityLabel(row)),
+          subtitle:Text('${language?_premiereQualityLabel(row):_premiereLanguageLabel(row)} · ${((row['size'] as num? ?? 0)/1048576).toStringAsFixed(0)} MiB'),
+          trailing:row['id']==_premiereEditionId?const Icon(Icons.check,color:AppThemes.kGreen):null,
+          onTap:(){Navigator.pop(sheet);unawaited(_switchPremiereEdition(row));}),
+      ]))));
+  }
+  Future<void> _switchPremiereEdition(Map<String,dynamic> row)async{
+    final id=row['id']?.toString()??'',resolve=widget.resolvePremiereEdition;
+    if(id.isEmpty||id==_premiereEditionId||resolve==null||_premiereChanging||_qualityChanging||_downloadOpening)return;
+    final oldId=_premiereEditionId,oldUrl=_qualityUrl,oldLabel=_selectedQuality,oldDuration=_sourceDuration;
+    final oldPosition=_position,oldPlaying=_playing;
+    _premiereChanging=true;
+    try{
+      final uri=await resolve(id);
+      if(!mounted)return;
+      final seconds=row['duration'];
+      // Use the selected file duration rather than the previous encode.
+      if(seconds is num&&seconds>0)_sourceDuration=Duration(seconds:seconds.toInt());
+      await _switchQuality(MayaPlaybackVariant(_premiereQualityLabel(row),uri));
+      if(!mounted)return;
+      if(_qualityUrl==uri.toString()&&_isInitialized&&!_hasError){
+        setState(()=>_premiereEditionId=id);
+        await widget.retainPremiereEdition?.call(id);
+      }else{
+        _sourceDuration=oldDuration;
+        await widget.retainPremiereEdition?.call(oldId);
+      }
+    }catch(_){if(mounted){
+      _sourceDuration=oldDuration;
+      if(_qualityUrl!=oldUrl){_qualityUrl=oldUrl;_selectedQuality=oldLabel;try{await _initVideo(startPosition:oldPosition,playWhenReady:oldPlaying);}catch(_){}}
+      if(mounted)_showFeedback('Selected edition unavailable; previous video retained');
+      await widget.retainPremiereEdition?.call(oldId);
+    }}
+    finally{_premiereChanging=false;}
+  }
+
+  void _showQualityDialog() {
+    if(widget.resolvePremiereEdition!=null&&widget.premiereEditions.length>1){_showPremiereEditionMenu(language:false);return;}
+    final variants = _activeVariants;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppThemes.kCardBg,
+      builder:
+          (sheet) => SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(sheet).size.height * .65,
+              ),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  const ListTile(
+                    title: Text('Playback quality'),
+                    subtitle: Text(
+                      'Available source formats · device decoding limits apply',
+                    ),
+                  ),
+                  if (variants.isEmpty)
+                    const ListTile(
+                      leading: Icon(Icons.high_quality),
+                      title: Text('Original source'),
+                      subtitle: Text(
+                        'This source provides one stream. No artificial quality labels.',
+                      ),
+                    ),
+                  for (final variant in variants)
+                    ListTile(
+                      title: Text(variant.label),
+                      subtitle: Text(variant.codec),
+                      trailing:
+                          variant.label == _selectedQuality
+                              ? const Icon(Icons.check, color: AppThemes.kGreen)
+                              : null,
+                      onTap: () {
+                        Navigator.pop(sheet);
+                        unawaited(_switchQuality(variant));
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+    );
+  }
+
+  Future<void> _switchQuality(MayaPlaybackVariant variant) async {
+    if (_qualityChanging ||
+        variant.url.toString() == (_qualityUrl ?? widget.videoUrl))
+      return;
+    final position = _position;
+    final wasPlaying = _playing || _resumeAdPosition != null;
+    _resumeAdTimer?.cancel();
+    _resumeAdPosition = null;
+    _resumeAdAttempt = null;
+    final previous = _qualityUrl;
+    final previousLabel = _selectedQuality;
+    _qualityChanging = true;
+    _qualityUrl = variant.url.toString();
+    _selectedQuality = variant.label;
+    try {
+      await _initVideo(startPosition: position, playWhenReady: wasPlaying);
+      // Fallback video_player initialization can finish after BetterPlayer fails.
+      for (
+        var i = 0;
+        i < 160 && mounted && !_isInitialized && !_hasError;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+      if (!mounted) return;
+      if (_hasError || !_isInitialized) {
+        _qualityUrl = previous;
+        _selectedQuality = previousLabel;
+        await _initVideo(startPosition: position, playWhenReady: wasPlaying);
+        _showFeedback(
+          'Quality unavailable on this device; restored previous stream',
+        );
+      } else {
+        _setSpeed(_playbackSpeed);
+        // Initialization restores position before playing, including rollback.
+      }
+    } finally {
+      _qualityChanging = false;
+    }
+  }
+
+  void _showSpeedDialog() {
+    SoundService.playClick();
+    Haptic.light();
+    showDialog(
+      context: context,
+      builder:
+          (c) => AlertDialog(
+            backgroundColor: AppThemes.kCardBg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: AppThemes.kBorder),
+            ),
+            title: const Text(
+              'PLAYBACK SPEED',
+              style: TextStyle(color: Colors.white, fontSize: 13),
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children:
+                  _speeds.map((s) {
+                    return RadioListTile<double>(
+                      value: s,
+                      groupValue: _playbackSpeed,
+                      activeColor: AppThemes.kGreen,
+                      title: Text(
+                        '${s}x',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
+                        ),
+                      ),
+                      onChanged: (val) {
+                        if (val != null) {
+                          SoundService.playClick();
+                          Haptic.selection();
+                          setState(() => _playbackSpeed = val);
+                          _setSpeed(val);
+                          Navigator.pop(c);
+                        }
+                      },
+                    );
+                  }).toList(),
+            ),
+          ),
+    );
+  }
+
+  Widget _buildScaledVideo() {
+    if (!_isInitialized) return const SizedBox.shrink();
+    final size =
+        _directPlayer?.value.size ??
+        _betterPlayerController?.videoPlayerController?.value.size;
+    if (size == null || size.width <= 0 || size.height <= 0)
+      return const SizedBox.shrink();
+    // BetterPlayer defaults to 16:9 even inside a portrait texture-sized box.
+    // Match that inner frame to the actual video before fitting it once.
+    _betterPlayerController?.setOverriddenAspectRatio(size.width / size.height);
+    return RepaintBoundary(
+      key: _videoKey,
+      child: RotatedBox(
+        quarterTurns: _quarterTurns,
+        child: SizedBox.expand(
+          child: FittedBox(
+            fit: _isZoomed ? BoxFit.cover : BoxFit.contain,
+            child: SizedBox(
+              width: size.width,
+              height: size.height,
+              child:
+                  _directPlayer != null
+                      ? VideoPlayer(_directPlayer!)
+                      : BetterPlayer(controller: _betterPlayerController!),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _onVerticalDragStart(DragStartDetails details, double width) {
+    _dragStartY = details.localPosition.dy;
+    final dx = details.localPosition.dx;
+    if (dx > width / 2) {
+      _isAdjustingVolume = true;
+      _isAdjustingBrightness = false;
+      _volumeStart = _volume;
+    } else {
+      _isAdjustingBrightness = true;
+      _isAdjustingVolume = false;
+      _brightnessStart = _brightness;
+    }
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details, double height) {
+    final delta = (_dragStartY - details.localPosition.dy) / height;
+
+    if (_isAdjustingVolume) {
+      final newVol = (_volumeStart + delta).clamp(0.0, 1.0).toDouble();
+      setState(() => _volume = newVol);
+      _betterPlayerController?.setVolume(newVol);
+      _directPlayer?.setVolume(newVol);
+      _showFeedback('🔊 ${(newVol * 100).toInt()}%');
+    } else if (_isAdjustingBrightness) {
+      final newBright = (_brightnessStart + delta).clamp(0.1, 1.0).toDouble();
+      setState(() => _brightness = newBright);
+      _showFeedback('☀️ ${(newBright * 100).toInt()}%');
+    }
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) {
+    _isAdjustingVolume = false;
+    _isAdjustingBrightness = false;
+    _resetControlTimer();
+  }
+
+  Widget _buildWaterFillDownloadButton() {
+    return GestureDetector(
+      onTap: _startInAppDownload,
+      child: Container(
+        width: 96,
+        height: 38,
+        decoration: BoxDecoration(
+          color: Colors.black,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppThemes.kBorder),
+        ),
+        child: Stack(
+          children: [
+            Center(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.download_rounded,
+                    color: AppThemes.kGreen,
+                    size: 14,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Download',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_pipRequested) {
+      return Scaffold(backgroundColor: Colors.black,
+        body: SizedBox.expand(child: _buildUnifiedPlayback()));
+    }
+    if (_isFullscreen)
+      return WillPopScope(
+        onWillPop: () async {
+          _toggleSmartFullscreen();
+          return false;
+        },
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          // Fullscreen is reserved for video and its controls only.
+          body: SafeArea(child: SizedBox.expand(child: _buildUnifiedPlayback())),
+        ),
+      );
+    return Scaffold(
+      backgroundColor: AppThemes.kBg,
+      appBar: AppBar(
+        title: const MayaBrandTitle(section: 'Player'),
+        actions: [
+          if (!widget.privateTelegram && Platform.isAndroid)
+            IconButton(tooltip: 'Picture in picture', icon: const Icon(Icons.picture_in_picture_alt),
+              onPressed: _isInitialized && !_hasError && _playing ? _enterVideoPip : null),
+          IconButton(
+            tooltip: cinemaText('audio'),
+            icon: const Icon(Icons.translate),
+            onPressed: () => mayaShowPlaybackLanguages(context,_betterPlayerController,onAudioChanged:(code){_chosenAudio=code;if(!widget.privateTelegram)unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));}),
+          ),
+          if (widget.onTelegramShare != null) IconButton(tooltip: 'Share video',
+            icon: const Icon(Icons.share_outlined), onPressed: () => unawaited(widget.onTelegramShare!(context))),
+          if (!widget.privateTelegram) IconButton(
+            onPressed: _shareVideoLink,
+            icon: const Icon(Icons.share_outlined),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          SizedBox(
+            height: (MediaQuery.of(context).size.width*9/16).clamp(180.0,MediaQuery.of(context).size.height*.40).toDouble(),
+            width: double.infinity,
+            child: _buildUnifiedPlayback(),
+          ),
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.symmetric(
+                horizontal:
+                    ((MediaQuery.of(context).size.width - 320) / 2)
+                        .clamp(0.0, 16.0)
+                        .toDouble(),
+                vertical: 16,
+              ),
+              children: [
+                if (_cinema && _nextLookup) _episodeBar(),
+                if (_social && (_qualityUrl??widget.videoUrl).isNotEmpty) _MayaFileFactsLabel(url:Uri.parse(_qualityUrl??widget.videoUrl)),
+                if (!widget.privateTelegram || widget.telegramAdsAllowed) const MayaAdSlot(key: ValueKey('player_banner')),
+                Text(
+                  widget.title,
+                  style: const TextStyle(
+                    fontFamily: 'Roboto',
+                    fontWeight: FontWeight.w700,
+                    fontSize: 18,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.uploader,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: 'Roboto',
+                          color: AppThemes.kDimGreen,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    const Icon(
+                      Icons.visibility_outlined,
+                      size: 15,
+                      color: Colors.white54,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      _compactCount(
+                        _usesPlayerCommunity
+                            ? _community['views']
+                            : _stats['views'],
+                      ),
+                      style: const TextStyle(
+                        fontFamily: 'Roboto',
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      (_social || _cinema||_premiereCommunity) ? 'app views' : tr('views'),
+                      style: const TextStyle(
+                        fontFamily: 'Roboto',
+                        color: Colors.white38,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+                if (_videoSize.isNotEmpty || _videoAge.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      '$_videoSize  $_videoAge',
+                      style: const TextStyle(
+                        fontFamily: 'Roboto',
+                        color: Colors.white38,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 12),
+
+                if (!widget.privateTelegram||widget.telegramHistorySource.isNotEmpty) Row(
+                  children: [
+                    _playerAction(
+                      (_usesPlayerCommunity
+                              ? _community['reaction'] == 1
+                              : _isLiked)
+                          ? Icons.thumb_up
+                          : Icons.thumb_up_outlined,
+                      _compactCount(
+                        _usesPlayerCommunity
+                            ? _community['likes']
+                            : _stats['likes'],
+                      ),
+                      _handleLike,
+                      active:
+                          _usesPlayerCommunity
+                              ? _community['reaction'] == 1
+                              : _isLiked,
+                    ),
+                    _playerAction(
+                      (_usesPlayerCommunity
+                              ? _community['reaction'] == -1
+                              : _isUnliked)
+                          ? Icons.thumb_down
+                          : Icons.thumb_down_outlined,
+                      _compactCount(
+                        _usesPlayerCommunity
+                            ? _community['dislikes']
+                            : _stats['unlikes'],
+                      ),
+                      _handleDislike,
+                      active:
+                          _usesPlayerCommunity
+                              ? _community['reaction'] == -1
+                              : _isUnliked,
+                    ),
+                    _playerAction(
+                      _isSaved ? Icons.bookmark : Icons.bookmark_outline,
+                      tr('save'),
+                      _toggleSave,
+                      active: _isSaved,
+                    ),
+                    _playerAction(
+                      Icons.download_outlined,
+                      tr('download'),
+                      _startInAppDownload,
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 10),
+                if ((!widget.privateTelegram && !_channelVideo)||_premiereCommunity||widget.telegramComments!=null)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => widget.privateTelegram?_openTelegramPlayerComments():showMayaComments(context, _communityKey),
+                    child: Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: AppThemes.kCardBg,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppThemes.kBorder),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            color: _mayaMint,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              tr('comments'),
+                              style: const TextStyle(
+                                fontFamily: 'Roboto',
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const Icon(
+                            Icons.keyboard_arrow_up_rounded,
+                            color: Colors.white54,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 20),
+                Text(
+                  tr('watch_history'),
+                  style: TextStyle(
+                    fontFamily: 'Roboto',
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                for (final item in _relatedVideos)
+                  ListTile(
+                    key: ValueKey(WatchHistory.recordKey(item)),
+                    contentPadding: EdgeInsets.zero,
+                    leading: SizedBox(
+                      width: 96,
+                      height: 54,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: buildMediaThumbnail(
+                          _storedVideoThumbnail(item),
+                          '${item['title'] ?? 'Video'}',
+                          '${item['streamUrl'] ?? ''}',
+                          sourceUrl: '${item['url'] ?? ''}',
+                          loopPreview: _storedVideoThumbnail(item).isEmpty,
+                          onFrameCaptured: (frame) {
+                            unawaited(WatchHistory.saveThumbnail('${item['url'] ?? ''}', frame));
+                          },
+                        ),
+                      ),
+                    ),
+                    title: Text(
+                      '${item['title'] ?? 'Video'}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text('${item['uploader'] ?? ''}', maxLines: 1),
+                    onTap: () {
+                      final source = item['url']?.toString() ?? '';
+                      if (source.isNotEmpty)
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => _mayaPlaybackEntry(source),
+                          ),
+                        );
+                    },
+                  ),
+                if (_relatedLoading)
+                  const Center(child: CircularProgressIndicator())
+                else if (_relatedVideos.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(tr('no_history'), style: const TextStyle(color: Colors.white54)),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRelatedCard(Map<String, dynamic> v) {
+    final id = v['id']?.toString() ?? '';
+    String title = '';
+    String fName = (v['filename'] ?? '').toString().trim();
+    String tName = (v['title'] ?? '').toString().trim();
+    if (fName.isNotEmpty && fName != 'null') {
+      title = fName;
+    } else if (tName.isNotEmpty && tName != 'null') {
+      title = tName;
+    } else {
+      title = 'MayaJaal Video';
+    }
+    final uploader = (v['uploader'] ?? '@mayajaal').toString();
+    final views = (v['views'] ?? 0) as int;
+    final thumb = _storedVideoThumbnail(v);
+    final streamUrl = v['streamUrl']?.toString() ?? '';
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: InkWell(
+        onTap: () {
+          SoundService.playClick();
+          Haptic.medium();
+          final url = '$kBackendBaseUrl/v/$id';
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(builder: (_) => _mayaPlaybackEntry(url)),
+          );
+        },
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: 160,
+          decoration: BoxDecoration(
+            color: AppThemes.kCardBg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppThemes.kBorder),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: double.infinity,
+                height: 82,
+                decoration: const BoxDecoration(
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(9)),
+                ),
+                child: ClipRRect(
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(9),
+                  ),
+                  child: buildMediaThumbnail(
+                    thumb,
+                    title,
+                    streamUrl,
+                    isSmall: true,
+                    loopPreview: true,
+                    sourceUrl: '${v['url'] ?? ''}',
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            uploader,
+                            style: const TextStyle(
+                              color: AppThemes.kDimGreen,
+                              fontSize: 9.0,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const Icon(
+                          Icons.visibility,
+                          color: Colors.white38,
+                          size: 9,
+                        ),
+                        const SizedBox(width: 2),
+                        Text(
+                          '$views',
+                          style: const TextStyle(
+                            color: Colors.white38,
+                            fontSize: 8.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// USER SEARCH DELEGATE
+// ═══════════════════════════════════════════════════════════════════════════════
+class UserSearchDelegate extends SearchDelegate {
+  UserSearchDelegate() : super(searchFieldLabel: 'Movies, series or people');
+
+  @override
+  ThemeData appBarTheme(BuildContext context) {
+    return Theme.of(context).copyWith(
+      appBarTheme: const AppBarTheme(backgroundColor: Colors.black),
+      inputDecorationTheme: const InputDecorationTheme(
+        hintStyle: TextStyle(color: Colors.white38),
+        border: InputBorder.none,
+      ),
+      textTheme: Theme.of(context).textTheme.copyWith(
+        titleLarge: const TextStyle(color: Colors.white, fontSize: 15),
+      ),
+    );
+  }
+
+  @override
+  List<Widget>? buildActions(BuildContext context) => [
+    IconButton(
+      icon: const Icon(Icons.clear, color: AppThemes.kGreen, size: 20),
+      onPressed: () => query = '',
+    ),
+  ];
+
+  @override
+  Widget? buildLeading(BuildContext context) => IconButton(
+    icon: const Icon(Icons.arrow_back, color: AppThemes.kGreen, size: 20),
+    onPressed: () => close(context, null),
+  );
+
+  @override
+  Widget buildResults(BuildContext context) => _buildSearch();
+
+  @override
+  Widget buildSuggestions(BuildContext context) => _buildSearch();
+
+  Widget _buildSearch() => MayaCatalogSearchPanel(
+    query: query, peopleBuilder: _buildUsers,
+  );
+
+  Widget _buildUsers() {
+    if (query.trim().isEmpty) {
+      return Container(
+        color: AppThemes.kBg,
+        child: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.search, color: Colors.white24, size: 50),
+              const SizedBox(height: 10),
+              const Text(
+                'Search users by name or email',
+                style: TextStyle(color: Colors.white38, fontSize: 12.5),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      color: AppThemes.kBg,
+      child: FutureBuilder<List<Map<String, dynamic>>>(
+        future: FirebaseService.searchUsers(query),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(
+              child: CircularProgressIndicator(color: AppThemes.kGreen),
+            );
+          }
+          final users = snapshot.data ?? [];
+          if (users.isEmpty) {
+            return Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.person_off_outlined,
+                    color: Colors.white24,
+                    size: 50,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'No user found for "$query"',
+                    style: const TextStyle(
+                      color: Colors.white38,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+          return ListView.builder(
+            itemCount: users.length,
+            itemBuilder: (context, i) {
+              final u = users[i];
+              final name = u['name'] ?? 'User';
+              final email = u['email'] ?? '';
+              final photo = u['photoURL']?.toString() ?? '';
+
+              return ListTile(
+                leading: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: AppThemes.kBorder),
+                  ),
+                  child:
+                      photo.isNotEmpty
+                          ? ClipOval(
+                            child: Image.network(
+                              photo,
+                              fit: BoxFit.cover,
+                              errorBuilder:
+                                  (c, e, s) => const Icon(
+                                    Icons.person,
+                                    color: AppThemes.kGreen,
+                                    size: 18,
+                                  ),
+                            ),
+                          )
+                          : const Icon(
+                            Icons.person,
+                            color: AppThemes.kGreen,
+                            size: 18,
+                          ),
+                ),
+                title: Text(
+                  name,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                subtitle: Text(
+                  email,
+                  style: const TextStyle(color: Colors.white38, fontSize: 10.5),
+                ),
+                trailing: const Icon(
+                  Icons.arrow_forward_ios,
+                  color: Colors.white24,
+                  size: 12,
+                ),
+                onTap: () {
+                  SoundService.playClick();
+                  close(context, null);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => UserProfileScreen(channelProfile: u),
+                    ),
+                  );
+                },
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// USER PROFILE SCREEN
+// ═══════════════════════════════════════════════════════════════════════════════
+class UserProfileScreen extends StatefulWidget {
+  final Map<String, dynamic> channelProfile;
+  const UserProfileScreen({super.key, required this.channelProfile});
+
+  @override
+  State<UserProfileScreen> createState() => _UserProfileScreenState();
+}
+
+class _UserProfileScreenState extends State<UserProfileScreen> {
+  bool _isSubscribed = false;
+  List<Map<String, dynamic>> _videos = [];
+  bool _loading = true;
+
+  String get _channelUid => widget.channelProfile['uid']?.toString() ?? '';
+  String get _channelName =>
+      widget.channelProfile['name']?.toString() ?? 'User';
+  String get _channelEmail => widget.channelProfile['email']?.toString() ?? '';
+  String get _channelPhoto =>
+      widget.channelProfile['photoURL']?.toString() ?? '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    try {
+      final myUid = MayaJaalAccount.cachedUid;
+      if (myUid != null && _channelUid.isNotEmpty) {
+        _isSubscribed = await FirebaseService.isSubscribed(myUid, _channelUid);
+      }
+      _videos = await FirebaseService.getUserVideos(_channelUid, limit: 50);
+      if (mounted) setState(() => _loading = false);
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _toggleSub() async {
+    SoundService.playClick();
+    Haptic.medium();
+    final myUid = MayaJaalAccount.cachedUid;
+    if (myUid == null) return;
+    final ok = await SecurityGuard.validateSession();
+    if (!ok) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppThemes.kCardBg,
+          content: Text(
+            '🔒 Session expired',
+            style: TextStyle(color: Colors.orangeAccent),
+          ),
+        ),
+      );
+      return;
+    }
+    final newState = await FirebaseService.toggleSubscription(
+      myUid,
+      _channelUid,
+    );
+    if (mounted) {
+      setState(() => _isSubscribed = newState);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppThemes.kCardBg,
+          content: Text(
+            newState ? '✅ Subscribed!' : 'Unsubscribed',
+            style: const TextStyle(color: AppThemes.kGreen),
+          ),
+          duration: const Duration(seconds: 1),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isOwnProfile = MayaJaalAccount.cachedUid == _channelUid;
+
+    return Scaffold(
+      backgroundColor: AppThemes.kBg,
+      appBar: AppBar(title: Text('@${_channelName.split(' ').first}')),
+      body:
+          _loading
+              ? const Center(
+                child: CircularProgressIndicator(color: AppThemes.kGreen),
+              )
+              : Column(
+                children: [
+                  const SizedBox(height: 18),
+                  Container(
+                    width: 72,
+                    height: 72,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(color: AppThemes.kBorder, width: 1.5),
+                    ),
+                    child:
+                        _channelPhoto.isNotEmpty
+                            ? ClipOval(
+                              child: Image.network(
+                                _channelPhoto,
+                                fit: BoxFit.cover,
+                                errorBuilder:
+                                    (c, e, s) => const Icon(
+                                      Icons.person,
+                                      size: 36,
+                                      color: AppThemes.kGreen,
+                                    ),
+                              ),
+                            )
+                            : const Icon(
+                              Icons.person,
+                              size: 36,
+                              color: AppThemes.kGreen,
+                            ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    _channelName,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _channelEmail,
+                    style: const TextStyle(
+                      color: AppThemes.kDimGreen,
+                      fontSize: 11,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  StreamBuilder<int>(
+                    stream: FirebaseService.getSubscriberCount(_channelUid),
+                    builder: (c, s) {
+                      final count = s.data ?? 0;
+                      return Text(
+                        '$count subscribers',
+                        style: TextStyle(
+                          color: Colors.white.withOpacity(0.4),
+                          fontSize: 10,
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  if (!isOwnProfile)
+                    SizedBox(
+                      width: 180,
+                      child: ElevatedButton(
+                        onPressed: _toggleSub,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor:
+                              _isSubscribed ? Colors.white12 : AppThemes.kGreen,
+                          foregroundColor:
+                              _isSubscribed ? Colors.white : Colors.black,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                        ),
+                        child: Text(
+                          _isSubscribed ? '✓ SUBSCRIBED' : '+ SUBSCRIBE',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 1.0,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                  const Divider(color: Colors.white10, height: 26),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.video_library,
+                          color: AppThemes.kGreen,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'VIDEOS (${_videos.length})',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 1.0,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child:
+                        _videos.isEmpty
+                            ? Center(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.video_library_outlined,
+                                    color: Colors.white24,
+                                    size: 50,
+                                  ),
+                                  const SizedBox(height: 10),
+                                  const Text(
+                                    'No uploads yet',
+                                    style: TextStyle(
+                                      color: Colors.white38,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                            : ListView.builder(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              itemCount: _videos.length,
+                              itemBuilder: (context, i) {
+                                final vid = _videos[i];
+                                final id = vid['id']?.toString() ?? '';
+                                String name = '';
+                                String fName =
+                                    (vid['filename'] ?? '').toString().trim();
+                                String tName =
+                                    (vid['title'] ?? '').toString().trim();
+                                if (fName.isNotEmpty && fName != 'null') {
+                                  name = fName;
+                                } else if (tName.isNotEmpty &&
+                                    tName != 'null') {
+                                  name = tName;
+                                } else {
+                                  name = 'MayaJaal Video';
+                                }
+                                final views = vid['views'] ?? 0;
+                                final thumb =
+                                    vid['thumbnail']?.toString() ?? '';
+                                final streamUrl =
+                                    id.isNotEmpty
+                                        ? '$kBackendBaseUrl/stream/$id'
+                                        : '';
+
+                                return Container(
+                                  margin: const EdgeInsets.only(bottom: 6),
+                                  decoration: BoxDecoration(
+                                    color: AppThemes.kCardBg,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: AppThemes.kBorder,
+                                    ),
+                                  ),
+                                  child: ListTile(
+                                    leading: Container(
+                                      width: 46,
+                                      height: 46,
+                                      decoration: BoxDecoration(
+                                        color: Colors.black,
+                                        borderRadius: BorderRadius.circular(7),
+                                        border: Border.all(
+                                          color: AppThemes.kBorder,
+                                        ),
+                                      ),
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(6),
+                                        child: buildMediaThumbnail(
+                                          thumb,
+                                          name,
+                                          streamUrl,
+                                          isSmall: true,
+                                        ),
+                                      ),
+                                    ),
+                                    title: Text(
+                                      name,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    subtitle: Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.visibility,
+                                          color: Colors.white38,
+                                          size: 10,
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          '$views views',
+                                          style: const TextStyle(
+                                            color: Colors.white38,
+                                            fontSize: 9.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    onTap: () {
+                                      SoundService.playClick();
+                                      Haptic.light();
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder:
+                                              (_) => StreamPreviewScreen(
+                                                targetUrl:
+                                                    '$kBackendBaseUrl/v/$id',
+                                              ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                );
+                              },
+                            ),
+                  ),
+                ],
+              ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// STATS SCREEN
+// ═══════════════════════════════════════════════════════════════════════════════
+class StatsScreen extends StatefulWidget {
+  const StatsScreen({super.key});
+  @override
+  State<StatsScreen> createState() => _StatsScreenState();
+}
+
+class _StatsScreenState extends State<StatsScreen>
+    with SingleTickerProviderStateMixin {
+  bool _loading = true;
+  Map<String, dynamic> _dashboard = {};
+  List<Map<String, dynamic>> _links = [];
+  int _currentTier = 1;
+  int _nextBoost = 1000;
+  int _rankIndex = 0;
+
+  late AnimationController _rankAnimCtrl;
+  late Animation<double> _rankScale;
+
+  @override
+  void initState() {
+    super.initState();
+    _rankAnimCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1000),
+    );
+    _rankScale = TweenSequence<double>([
+      TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.12), weight: 40),
+      TweenSequenceItem(tween: Tween(begin: 1.12, end: 1.0), weight: 60),
+    ]).animate(CurvedAnimation(parent: _rankAnimCtrl, curve: Curves.easeOut));
+    _loadData();
+  }
+
+  @override
+  void dispose() {
+    _rankAnimCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadData() async {
+    try {
+      if (!MayaJaalAccount.isLoggedIn) {
+        if (mounted) setState(() => _loading = false);
+        return;
+      }
+
+      final ok = await SecurityGuard.validateSession();
+      if (!ok) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: AppThemes.kCardBg,
+              content: Text(
+                '🔒 Session expired. Please login again.',
+                style: TextStyle(color: Colors.orangeAccent),
+              ),
+            ),
+          );
+        }
+        if (mounted) setState(() => _loading = false);
+        return;
+      }
+
+      final dash = await MayaJaalAccount.getDashboard();
+      if (dash.isEmpty) {
+        if (mounted) {
+          setState(() { _dashboard = {}; _loading = false; });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Account stats unavailable. Pull to refresh.')),
+          );
+        }
+        return;
+      }
+      final links = await MayaJaalAccount.getUserLinks(limit: 50);
+
+      final totalViews = (dash['totalViews'] ?? 0) as int;
+      final tierInfo = MayaJaalAccount.getTierInfo(totalViews);
+      final newRankIndex = CyberRank.getIndex(totalViews);
+
+      if (newRankIndex != _rankIndex && _rankIndex != 0) {
+        _rankAnimCtrl.forward(from: 0);
+      }
+
+      if (mounted) {
+        setState(() {
+          _dashboard = dash;
+          _links = links;
+          _currentTier = (tierInfo['tier'] ?? 1) as int;
+          _nextBoost = (tierInfo['next'] ?? 0) as int;
+          _rankIndex = newRankIndex;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('Stats load error: $e');
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppThemes.kBg,
+      appBar: AppBar(
+        title: const Text(
+          'CREATOR STATS',
+          style: TextStyle(
+            letterSpacing: 1.2,
+            fontSize: 13,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh, color: AppThemes.kGreen),
+            onPressed: () {
+              SoundService.playClick();
+              Haptic.light();
+              setState(() => _loading = true);
+              _loadData();
+            },
+          ),
+        ],
+      ),
+      body:
+          _loading
+              ? const Center(
+                child: CircularProgressIndicator(color: AppThemes.kGreen),
+              )
+              : !MayaJaalAccount.isLoggedIn
+              ? _buildNotLoggedIn()
+              : _buildDashboard(),
+    );
+  }
+
+  Widget _buildNotLoggedIn() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: const [
+            Icon(Icons.link_off, color: Colors.orangeAccent, size: 50),
+            SizedBox(height: 14),
+            Text(
+              'NOT LOGGED IN',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1.2,
+              ),
+            ),
+            SizedBox(height: 8),
+            Text(
+              'Please login to view creator stats.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white60, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDashboard() {
+    if (_dashboard['statsVerified'] != true) {
+      return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('Account stats unavailable', style: TextStyle(color: Colors.white70)),
+        TextButton(onPressed: _loadData, child: const Text('Retry')),
+      ]));
+    }
+    final totalViews = (_dashboard['totalViews'] ?? 0) as int;
+    final todayViews = (_dashboard['todayViews'] ?? 0) as int;
+    final totalLinks = (_dashboard['totalLinks'] ?? 0) as int;
+    final todayLinks = (_dashboard['todayLinks'] ?? 0) as int;
+    final totalAppLogins = (_dashboard['totalAppLogins'] ?? 0) as int;
+    final todayAppLogins = (_dashboard['todayAppLogins'] ?? 0) as int;
+    final totalEarnings = (_dashboard['totalEarnings'] as num?)?.toDouble() ?? 0.0;
+    final todayEarnings = (_dashboard['todayEarnings'] as num?)?.toDouble() ?? 0.0;
+    String usd(double n) => n.toStringAsFixed(4);
+    String walletMoney(String key) {
+      final value = _dashboard[key];
+      if (_dashboard['walletStatus'] != 'ready' || value is! num ||
+          !value.isFinite || value < 0) return 'Unavailable';
+      final n = value.toDouble();
+      return r'$' + n.toStringAsFixed((n * 100).roundToDouble() == n * 100 ? 2 : 4);
+    }
+    final rank = CyberRank.get(totalViews);
+    final nextRank = CyberRank.next(totalViews);
+    final rankColor = rank['color'] as Color;
+
+    return RefreshIndicator(
+      onRefresh: _loadData,
+      color: AppThemes.kGreen,
+      backgroundColor: AppThemes.kCardBg,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppThemes.kCardBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppThemes.kBorder),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.verified, color: AppThemes.kGreen, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'LOGGED IN AS',
+                          style: TextStyle(
+                            color: Colors.white38,
+                            fontSize: 8.5,
+                            letterSpacing: 1.2,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          MayaJaalAccount.cachedEmail ?? 'N/A',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            AnimatedBuilder(
+              animation: _rankScale,
+              builder:
+                  (c, child) =>
+                      Transform.scale(scale: _rankScale.value, child: child),
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppThemes.kCardBg,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppThemes.kBorder),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppThemes.kBorder),
+                      ),
+                      child: Center(
+                        child: Text(
+                          rank['emoji'] as String,
+                          style: const TextStyle(fontSize: 22),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'CYBER RANK',
+                            style: TextStyle(
+                              color: rankColor,
+                              fontSize: 8.5,
+                              letterSpacing: 1.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            rank['name'] as String,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          if (nextRank != null)
+                            Text(
+                              '${(nextRank['min'] as int) - totalViews} views to ${nextRank['name']}',
+                              style: const TextStyle(
+                                color: Colors.white38,
+                                fontSize: 9.5,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: AppThemes.kCardBg,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppThemes.kBorder),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'TOTAL VIEWS',
+                    style: TextStyle(
+                      color: Colors.white38,
+                      fontSize: 10,
+                      letterSpacing: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '$totalViews',
+                    style: const TextStyle(
+                      color: AppThemes.kGreen,
+                      fontSize: 34,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  const Text(
+                    'Verified platform views',
+                    style: TextStyle(color: Colors.white38, fontSize: 11),
+                  ),
+                  const Divider(color: Colors.white10, height: 22),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _statChip('👁 Total Views', '$totalViews'),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(child: _statChip('📅 Today', '$todayViews')),
+                      const SizedBox(width: 6),
+                      Expanded(child: _statChip('🔗 Links', '$totalLinks')),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: _statChip('Today links', '$todayLinks')),
+                    const SizedBox(width: 6),
+                    Expanded(child: _statChip('App logins', '$totalAppLogins')),
+                    const SizedBox(width: 6),
+                    Expanded(child: _statChip('Today logins', '$todayAppLogins')),
+                  ]),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: _statChip('Est. earnings', r'$' + usd(totalEarnings))),
+                    const SizedBox(width: 6),
+                    Expanded(child: _statChip('Today earnings', r'$' + usd(todayEarnings))),
+                  ]),
+                  const SizedBox(height: 6),
+                  const Text('Estimated earnings; legacy app-login counts require attribution verification.',
+                    style: TextStyle(color: Colors.white38, fontSize: 11)),
+                  const SizedBox(height: 10),
+                  const Text('CREATOR EARNINGS RATES (USD)',
+                    style: TextStyle(color: AppThemes.kGreen, fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  const Text(r'$1.50 per 1,000 eligible views below 2,000; $2.00 per 1,000 from 2,000 onward. The rate applies to the whole eligible count.',
+                    style: TextStyle(color: Colors.white70, fontSize: 11)),
+                  const SizedBox(height: 6),
+                  for (final row in const <List<String>>[
+                    ['1,000', r'$1.50'],
+                    ['2,000', r'$4.00'],
+                    ['4,000', r'$8.00'],
+                    ['6,000', r'$12.00'],
+                    ['8,000', r'$16.00'],
+                    ['10,000', r'$20.00'],
+                    ['20,000', r'$40.00'],
+                    ['50,000', r'$100.00'],
+                    ['100,000', r'$200.00'],
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(row[0] + ' views', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                          Text(row[1], style: const TextStyle(color: AppThemes.kGreen, fontSize: 12, fontWeight: FontWeight.bold)),
+                        ],
+                      ),
+                    ),
+                  const Text('Estimates only. Payouts require verified available wallet funds; minimum withdrawal is USD 5.',
+                    style: TextStyle(color: Colors.white54, fontSize: 11)),
+                  const SizedBox(height: 12),
+                  const Text('VERIFIED WALLET', style: TextStyle(color: AppThemes.kGreen, fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: _statChip('Lifetime approved', walletMoney('approvedEarnings'))),
+                    const SizedBox(width: 6),
+                    Expanded(child: _statChip('Available balance', walletMoney('availableBalance'))),
+                  ]),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: _statChip('Pending withdrawal', walletMoney('pendingWithdrawal'))),
+                    const SizedBox(width: 6),
+                    Expanded(child: _statChip('Total withdrawn', walletMoney('totalWithdrawn'))),
+                  ]),
+                  TextButton(onPressed: () async {
+                    await launchUrl(Uri.parse('$kBackendBaseUrl/dashboard.html'), mode: LaunchMode.externalApplication);
+                  }, child: const Text('Withdrawal & transaction history')),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppThemes.kCardBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppThemes.kBorder),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.local_fire_department,
+                        color: Colors.orangeAccent,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'TIER $_currentTier',
+                        style: const TextStyle(
+                          color: Colors.orangeAccent,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _tierStat('Current Tier', 'Tier $_currentTier'),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _tierStat('Next Boost', '$_nextBoost views'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Keep sharing your videos to unlock higher ranks and recognition across the MayaJaal creator community.',
+                    style: TextStyle(color: Colors.white38, fontSize: 9.5),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'YOUR LINKS',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1.2,
+              ),
+            ),
+            const SizedBox(height: 8),
+            _links.isEmpty
+                ? Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppThemes.kCardBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppThemes.kBorder),
+                  ),
+                  child: const Center(
+                    child: Text(
+                      'No links yet. Use the bot to upload videos and start sharing.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white38, fontSize: 11),
+                    ),
+                  ),
+                )
+                : Column(
+                  children:
+                      _links.map((link) {
+                        final views = (link['views'] ?? 0) as int;
+                        final name =
+                            (link['filename'] ?? link['originalUrl'] ?? 'link')
+                                .toString();
+
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppThemes.kCardBg,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AppThemes.kBorder),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: Colors.black,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: AppThemes.kBorder),
+                                ),
+                                child: const Icon(
+                                  Icons.play_circle_outline,
+                                  color: AppThemes.kGreen,
+                                  size: 18,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      name,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.visibility,
+                                          color: Colors.white38,
+                                          size: 10,
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          '$views views',
+                                          style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppThemes.kCardBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppThemes.kBorder),
+              ),
+              child: const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline,
+                        color: AppThemes.kGreen,
+                        size: 14,
+                      ),
+                      SizedBox(width: 6),
+                      Text(
+                        'INFO',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 1.0,
+                        ),
+                      ),
+                    ],
+                  ),
+                  SizedBox(height: 6),
+                  Text(
+                    '• Views are validated after 10+ seconds of real playback',
+                    style: TextStyle(color: Colors.white60, fontSize: 10.5),
+                  ),
+                  Text(
+                    '• Cyber Rank is calculated from cumulative verified views',
+                    style: TextStyle(color: Colors.white60, fontSize: 10.5),
+                  ),
+                  Text(
+                    '• 28-day auto lifecycle on all stream links',
+                    style: TextStyle(color: Colors.white60, fontSize: 10.5),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _statChip(String label, String value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+      decoration: BoxDecoration(
+        color: Colors.black45,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppThemes.kBorder),
+      ),
+      child: Column(
+        children: [
+          Text(
+            label,
+            style: const TextStyle(color: Colors.white38, fontSize: 8.5),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 3),
+          Text(
+            value,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tierStat(String label, String value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+      decoration: BoxDecoration(
+        color: Colors.black45,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppThemes.kBorder),
+      ),
+      child: Column(
+        children: [
+          Text(
+            label,
+            style: const TextStyle(color: Colors.white38, fontSize: 8.5),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            value,
+            style: const TextStyle(
+              color: Colors.orangeAccent,
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class MayaDownload extends ChangeNotifier {
+  MayaDownload(this.uid, this.id, this.title, this.thumbnail);
+
+  final String thumbnail;
+
+  final String uid;
+  final String id;
+  final String title;
+  double? progress;
+  bool failed = false;
+  bool cancelled = false;
+  bool _finishing = false;
+  VoidCallback? onCancel;
+
+  bool get canCancel => !failed && !cancelled && !_finishing && onCancel != null;
+
+  void cancel() {
+    if (!canCancel) return;
+    cancelled = true;
+    onCancel?.call();
+    notifyListeners();
+  }
+
+  void finishTransfer() {
+    _finishing = true;
+    notifyListeners();
+  }
+
+  void update(double? value, {bool failed = false}) {
+    if (cancelled) return;
+    progress = value;
+    this.failed = failed;
+    notifyListeners();
+  }
+}
+
+class MayaDownloadHistory {
+  static final _syncing = <String>{};
+
+  static DatabaseReference ref(String uid) =>
+      FirebaseDatabase.instance.ref('users/$uid/downloadHistory');
+
+  static Future<void> record(
+    String uid,
+    String id,
+    Map<String, Object?>? item,
+  ) async {
+    if (uid == 'guest') return;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'downloadSync:$uid:$id';
+    await prefs.setString(key, jsonEncode(item));
+    unawaited(sync(uid));
+  }
+
+  static Future<void> sync(String uid) async {
+    if (FirebaseAuth.instance.currentUser?.uid != uid || !_syncing.add(uid))
+      return;
+    final prefix = 'downloadSync:$uid:';
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      while (FirebaseAuth.instance.currentUser?.uid == uid) {
+        final keys =
+            prefs.getKeys().where((key) => key.startsWith(prefix)).toList();
+        if (keys.isEmpty) return;
+        for (final key in keys) {
+          if (FirebaseAuth.instance.currentUser?.uid != uid) return;
+          final raw = prefs.getString(key);
+          if (raw == null) continue;
+          final entry = ref(uid).child(key.substring(prefix.length));
+          final data = jsonDecode(raw);
+          if (data == null) {
+            await entry.remove().timeout(const Duration(seconds: 12));
+          } else {
+            await entry.set(data).timeout(const Duration(seconds: 12));
+          }
+          if (prefs.getString(key) == raw) await prefs.remove(key);
+        }
+      }
+    } catch (_) {
+      // Retain pending changes for the next sync.
+    } finally {
+      _syncing.remove(uid);
+    }
+  }
+}
+
+class MayaPublicDownloads {
+  static const _channel = MethodChannel('mayajaal/downloads');
+  static final _saving = <String>{};
+
+  static Future<void> save(File file, String name, {String? mime, bool gallery=false}) async {
+    if (!Platform.isAndroid) return;
+    if (!_saving.add(file.path)) {
+      throw StateError('This file is already being saved.');
+    }
+    try {
+      final sdk = (await DeviceInfoPlugin().androidInfo).version.sdkInt;
+      if (sdk < 29 && !await Permission.storage.request().isGranted) {
+        throw StateError('Storage permission is needed on this Android version.');
+      }
+      final location = await _channel.invokeMethod<String>('publish', {
+        'path': file.path,
+        'name': name,
+        if (mime != null && mime.isNotEmpty) 'mime': mime,
+        if (gallery) 'gallery': true,
+      });
+      if (location == null || location.isEmpty) {
+        throw StateError('The phone did not confirm the saved file.');
+      }
+    } finally {
+      _saving.remove(file.path);
+    }
+  }
+}
+
+class MayaDownloads {
+  static final jobs = ValueNotifier<List<MayaDownload>>([]);
+
+  static Future<Directory> directory(String uid) async {
+    final root = await getApplicationSupportDirectory();
+    final folder = Uri.encodeComponent(uid);
+    return Directory('${root.path}/downloads/$folder').create(recursive: true);
+  }
+
+  static Future<String> _cachePoster(String thumbnail) async {
+    if (!thumbnail.startsWith('http')) return thumbnail;
+    try {
+      final response = await http
+          .get(Uri.parse(thumbnail))
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200 &&
+          response.bodyBytes.isNotEmpty &&
+          response.bodyBytes.length < 600000 &&
+          (response.headers['content-type'] ?? '').startsWith('image/')) {
+        return base64Encode(response.bodyBytes);
+      }
+    } catch (_) {}
+    return thumbnail;
+  }
+
+  static Future<void> start(
+    String uid,
+    Uri source,
+    String title, {
+    String thumbnail = '',
+    Map<String, String> headers = const {},
+    String verifiedFormat = '',
+  }) async {
+    final id = DateTime.now().microsecondsSinceEpoch.toString();
+    // Preserve Hindi and other Unicode titles; remove path/control characters.
+    final safeTitle = title.replaceAll(RegExp(r'[\x00-\x1f\x7f/\\:*?"<>|]'), '_').trim();
+    final cleaned = safeTitle.replaceAll(RegExp(r'^[. ]+|[. ]+$'), '');
+    final name = cleaned.isEmpty
+        ? 'Download'
+        : String.fromCharCodes(cleaned.runes.take(52));
+    final poster = _cachePoster(thumbnail);
+    final job = MayaDownload(uid, id, name, thumbnail);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    final mediaContext = headers[MayaCinemaSession.mediaHeader] ?? '';
+    job.onCancel = () {
+      client.close(force: true);
+      if (mediaContext.isNotEmpty) unawaited(MayaCinemaTransfer.cancel(id));
+    };
+    jobs.value = [...jobs.value, job];
+    File? partial;
+    IOSink? sink;
+
+    try {
+      final folder = await directory(uid);
+      partial = File('${folder.path}/$id.part');
+      var mime = '';
+      String? extension;
+      var received = 0;
+      var expected = -1;
+      if (job.cancelled) throw StateError('Download cancelled');
+      if (mediaContext.isNotEmpty) {
+        final file = await MayaCinemaTransfer.download(mediaContext, source, partial.path, id, job.update);
+        mime = '${file['mime'] ?? ''}';
+        extension = _fileTypes[mime];
+        received = await partial.length();
+        expected = (file['size'] as num?)?.toInt() ?? -1;
+      } else {
+        final request = await client.getUrl(source);
+        for (final entry in headers.entries) {
+          if (entry.key == MayaCinemaSession.mediaHeader || entry.value.contains(RegExp(r'[\r\n\x00]'))) continue;
+          request.headers.set(entry.key, entry.value);
+        }
+        final response = await request.close().timeout(const Duration(seconds:30));
+        mime = response.headers.contentType?.mimeType ?? '';
+        extension = _fileTypes[mime] ??
+          (mime == 'application/octet-stream' || mime == 'binary/octet-stream'
+            ? _fileExtension(source) ?? _fileExtension(Uri(path:name)) ??
+              (const {'mp4','mkv','webm'}.contains(verifiedFormat) ? '.$verifiedFormat' : null) : null);
+        if (response.statusCode != HttpStatus.ok || extension == null || source.path.toLowerCase().endsWith('.m3u8')) {
+          throw const FormatException('This link does not return a supported file.');
+        }
+        expected = response.contentLength;
+        sink = partial.openWrite();
+        await for (final chunk in response.timeout(const Duration(seconds:30))) {
+          sink.add(chunk); received += chunk.length;
+          if (expected > 0) job.update((received / expected).clamp(0.0,1.0).toDouble());
+        }
+        await sink.flush();await sink.close();sink=null;
+      }
+      if (received==0 || extension==null || expected>=0 && received!=expected) {
+        throw const FormatException('Incomplete download.');
+      }
+      final filename = name.toLowerCase().endsWith(extension) ? name : '$name$extension';
+      if (job.cancelled) throw StateError('Download cancelled');
+      job.finishTransfer();
+      final completed = await partial.rename('${folder.path}/${id}_$filename');
+      // Publish only a fully received file. A failed public export must not
+      // destroy the completed private download or its offline playback.
+      if (Platform.isAndroid) {
+        try {
+          await MayaPublicDownloads.save(completed, filename, mime: mime);
+          if (FirebaseAuth.instance.currentUser?.uid == uid) {
+            final context = navigatorKey.currentContext;
+            if (context != null && context.mounted) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                const SnackBar(content: Text('Downloaded to phone: Download/MayaJaal')),
+              );
+            }
+          }
+        } catch (_) {
+          if (FirebaseAuth.instance.currentUser?.uid == uid) {
+            final context = navigatorKey.currentContext;
+            if (context != null && context.mounted) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                const SnackBar(content: Text(
+                  'Saved inside MayaJaal. Use Save to phone in Completed to retry public storage.',
+                )),
+              );
+            }
+          }
+        }
+      }
+      // Private, per-account poster metadata survives restarts and cloud sync.
+      final prefs = await SharedPreferences.getInstance();
+      final savedPoster = await poster;
+      await prefs.setString('downloadPoster:$uid:$id', savedPoster);
+      dismiss(job);
+      await MayaDownloadHistory.record(uid, id, {
+        'name': filename,
+        'thumbnail': savedPoster,
+        'size': received,
+        'completedAt': DateTime.now().millisecondsSinceEpoch,
+      }).catchError((Object _) {});
+    } catch (_) {
+      if (job.cancelled) dismiss(job);
+      else job.update(null, failed: true);
+      try {
+        await sink?.close();
+        if (partial != null && await partial.exists()) await partial.delete();
+      } catch (_) {}
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static void dismiss(MayaDownload job) {
+    jobs.value = jobs.value.where((item) => item != job).toList();
+  }
+
+  static Future<List<File>> files(String uid) async {
+    final folder = await directory(uid);
+    final items =
+        await folder
+            .list()
+            .where((entry) => entry is File && !entry.path.endsWith('.part'))
+            .cast<File>()
+            .toList();
+    return items..sort((a, b) => b.path.compareTo(a.path));
+  }
+}
+
+class MayaDownloadsScreen extends StatefulWidget {
+  const MayaDownloadsScreen({super.key});
+
+  @override
+  State<MayaDownloadsScreen> createState() => _MayaDownloadsScreenState();
+}
+
+class _MayaDownloadsScreenState extends State<MayaDownloadsScreen> {
+  int _refresh = 0;
+  Future<List<File>>? _files;
+  Timer? _historyRetry;
+
+  @override
+  void initState() {
+    super.initState();
+    _retryHistory();
+    _historyRetry = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _retryHistory(),
+    );
+  }
+
+  void _retryHistory() {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) unawaited(MayaDownloadHistory.sync(uid));
+  }
+
+  @override
+  void dispose() {
+    _historyRetry?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _saveToPhone(File file, String name) async {
+    try {
+      await MayaPublicDownloads.save(file, name);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Saved to phone: Download/MayaJaal')),
+      );
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save to phone. Check storage space and permissions, then retry.')),
+      );
+    }
+  }
+
+  Future<void> _delete(File file, String name, String uid) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder:
+          (context) => AlertDialog(
+            title: const Text('Delete MayaJaal copy?'),
+            content: Text('$name\n\nA copy saved to your phone Downloads will remain there.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Delete'),
+              ),
+            ],
+          ),
+    );
+    if (confirm != true || !mounted) return;
+    try {
+      await file.delete();
+      final id = file.uri.pathSegments.last.split('_').first;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('downloadPoster:$uid:$id');
+      await MayaDownloadHistory.record(uid, id, null);
+      if (mounted)
+        setState(() {
+          _refresh++;
+          _files = null;
+        });
+    } on FileSystemException {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not delete this download.')),
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? 'guest';
+    _files ??= MayaDownloads.files(uid);
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        backgroundColor: AppThemes.kBg,
+        appBar: AppBar(
+          title: MayaSectionTitle(tr('downloads'), Icons.download_rounded),
+          bottom: const TabBar(
+            tabs: [Tab(text: 'Downloading'), Tab(text: 'Completed')],
+          ),
+        ),
+        body: ValueListenableBuilder<List<MayaDownload>>(
+          valueListenable: MayaDownloads.jobs,
+          builder: (context, jobs, _) {
+            final current = jobs.where((job) => job.uid == uid).toList();
+            // Refresh once per job-list mutation, not per incoming byte chunk.
+            _files = MayaDownloads.files(uid);
+            return TabBarView(
+              children: [
+                if (current.isEmpty)
+                  const Center(child: Text('No active downloads.'))
+                else
+                  ListView(
+                    children:
+                        current
+                            .map(
+                              (job) => ListenableBuilder(
+                                key: ValueKey(job.id),
+                                listenable: job,
+                                builder:
+                                    (context, _) => ListTile(
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                            horizontal: 18,
+                                            vertical: 10,
+                                          ),
+                                      leading: SizedBox(
+                                        width: 96,
+                                        height: 60,
+                                        child: ClipRRect(
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                          child: _MayaPoster(
+                                            thumb: job.thumbnail,
+                                            title: job.title,
+                                          ),
+                                        ),
+                                      ),
+                                      title: Text(
+                                        job.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontFamily: 'Roboto',
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                      subtitle:
+                                          job.cancelled
+                                              ? const Text('Cancelling…')
+                                              : job.failed
+                                              ? const Text(
+                                                'Download failed. Try again from the player.',
+                                              )
+                                              : Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  const SizedBox(height: 8),
+                                                  LinearProgressIndicator(
+                                                    value: job.progress,
+                                                    color: _mayaMint,
+                                                  ),
+                                                  const SizedBox(height: 5),
+                                                  Text(
+                                                    job.progress == null
+                                                        ? 'Downloading…'
+                                                        : '${(job.progress! * 100).toStringAsFixed(0)}% · Downloading',
+                                                    style: const TextStyle(
+                                                      fontFamily: 'Roboto',
+                                                      fontSize: 12,
+                                                      color: _mayaMint,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                      trailing:
+                                          job.failed
+                                              ? IconButton(
+                                                tooltip: 'Dismiss',
+                                                icon: const Icon(Icons.close),
+                                                onPressed:
+                                                    () => MayaDownloads.dismiss(
+                                                      job,
+                                                    ),
+                                              )
+                                              : job.canCancel
+                                                  ? IconButton(
+                                                      tooltip: 'Cancel download',
+                                                      icon: const Icon(Icons.cancel_outlined),
+                                                      onPressed: job.cancel,
+                                                    )
+                                                  : null,
+                                    ),
+                              ),
+                            )
+                            .toList(),
+                  ),
+                FutureBuilder<List<File>>(
+                  key: ValueKey(_refresh),
+                  future: _files,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError)
+                      return const Center(
+                        child: Text('Could not load downloads.'),
+                      );
+                    final files = snapshot.data;
+                    if (files == null)
+                      return const Center(child: CircularProgressIndicator());
+                    if (files.isEmpty)
+                      return const Center(
+                        child: Text('No completed downloads.'),
+                      );
+                    return ListView(
+                      children:
+                          files.map((file) {
+                            final filename = file.uri.pathSegments.last;
+                            final name = filename.substring(
+                              filename.indexOf('_') + 1,
+                            );
+                            return ListTile(
+                              key: ValueKey(file.path),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 10,
+                              ),
+                              leading: SizedBox(
+                                width: 96,
+                                height: 60,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: _MayaDownloadPoster(
+                                    file: file,
+                                    name: name,
+                                    uid: uid,
+                                  ),
+                                ),
+                              ),
+                              title: Text(
+                                name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontFamily: 'Roboto',
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              subtitle: const Text(
+                                'Completed · Tap to open',
+                                style: TextStyle(
+                                  fontFamily: 'Roboto',
+                                  fontSize: 12,
+                                  color: _mayaMint,
+                                ),
+                              ),
+                              onTap:
+                                  () =>
+                                      _openDownloadedFile(context, file, name),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (Platform.isAndroid)
+                                    IconButton(
+                                      tooltip: 'Save to phone Downloads',
+                                      icon: const Icon(Icons.save_alt_rounded),
+                                      onPressed: () => _saveToPhone(file, name),
+                                    ),
+                                  IconButton(
+                                    tooltip: 'Delete MayaJaal copy',
+                                    icon: const Icon(Icons.delete_outline),
+                                    onPressed: () => _delete(file, name, uid),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }).toList(),
+                    );
+                  },
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _MayaDownloadPoster extends StatefulWidget {
+  const _MayaDownloadPoster({
+    required this.file,
+    required this.name,
+    required this.uid,
+  });
+  final File file;
+  final String name, uid;
+  @override
+  State<_MayaDownloadPoster> createState() => _MayaDownloadPosterState();
+}
+
+class _MayaDownloadPosterState extends State<_MayaDownloadPoster> {
+  String _poster = '';
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void didUpdateWidget(covariant _MayaDownloadPoster oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.file.path != widget.file.path ||
+        oldWidget.uid != widget.uid) {
+      _poster = '';
+      unawaited(_load());
+    }
+  }
+
+  Future<void> _load() async {
+    final path = widget.file.path;
+    final uid = widget.uid;
+    final id = widget.file.uri.pathSegments.last.split('_').first;
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getString('downloadPoster:$uid:$id') ?? '';
+    if (mounted && path == widget.file.path && uid == widget.uid)
+      setState(() => _poster = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ext = widget.file.path.toLowerCase();
+    final video = const ['.mp4', '.webm', '.mkv', '.mov'].any(ext.endsWith);
+    if (video)
+      return VideoLoopThumbnail(
+        key: ValueKey(widget.file.path),
+        videoUrl: widget.file.path,
+        title: widget.name,
+        fallbackThumb: _poster,
+        onFrameCaptured: (frame) async {
+          if (!mounted || _poster.isNotEmpty) return;
+          final id = widget.file.uri.pathSegments.last.split('_').first;
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('downloadPoster:${widget.uid}:$id', frame);
+          if (mounted) setState(() => _poster = frame);
+        },
+      );
+    if (const ['.jpg', '.png', '.webp', '.gif'].any(ext.endsWith)) {
+      return Image.file(
+        widget.file,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder:
+            (_, __, ___) => _MayaPoster(thumb: _poster, title: widget.name),
+      );
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _MayaPoster(thumb: _poster, title: widget.name),
+        const Center(child: Icon(Icons.headphones_rounded, color: _mayaMint)),
+      ],
+    );
+  }
+}
+
+class MayaOfflineVideo extends StatefulWidget {
+  const MayaOfflineVideo({super.key, required this.file, required this.name});
+  final File file;
+  final String name;
+
+  @override
+  State<MayaOfflineVideo> createState() => _MayaOfflineVideoState();
+}
+
+class _MayaOfflineVideoState extends State<MayaOfflineVideo> {
+  late final VideoPlayerController controller;
+  late final Future<void> ready;
+
+  @override
+  void initState() {
+    super.initState();
+    controller = VideoPlayerController.file(widget.file);
+    ready = controller.initialize().then((_) async {
+      await controller.play();
+      await WatchHistory.recordPlayback({
+        'id': 'offline_${crypto.sha256.convert(utf8.encode(widget.file.path))}',
+        'url': widget.file.uri.toString(),
+        'streamUrl': widget.file.path,
+        'title': widget.name,
+        'uploader': 'On this device',
+        'time': DateTime.now().toIso8601String(),
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.name)),
+      body: FutureBuilder<void>(
+        future: ready,
+        builder: (context, snapshot) {
+          if (snapshot.hasError)
+            return const Center(child: Text('This video could not be opened.'));
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AspectRatio(
+                  aspectRatio: controller.value.aspectRatio,
+                  child: VideoPlayer(controller),
+                ),
+                VideoProgressIndicator(controller, allowScrubbing: true),
+                ValueListenableBuilder<VideoPlayerValue>(
+                  valueListenable: controller,
+                  builder:
+                      (context, value, _) => IconButton(
+                        tooltip: value.isPlaying ? 'Pause' : 'Play',
+                        icon: Icon(
+                          value.isPlaying ? Icons.pause : Icons.play_arrow,
+                        ),
+                        onPressed:
+                            () =>
+                                value.isPlaying
+                                    ? controller.pause()
+                                    : controller.play(),
+                      ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+const _shareChannel = MethodChannel('mayajaal/share');
+
+Uri? _mediaLink(String value) {
+  final uri = Uri.tryParse(value.trim());
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty)
+    return null;
+  return uri;
+}
+
+bool _isSocialLink(String value) {
+  final host = _mediaLink(value)?.host;
+  return host != null &&
+      const [
+        'youtube.com',
+        'youtu.be',
+        'instagram.com',
+        'facebook.com',
+        'fb.watch',
+      ].any((domain) => host == domain || host.endsWith('.$domain'));
+}
+
+class MayaMediaOption {
+  final String label;
+  final Uri? download;
+  final Uri? prepare;
+  final String kind;
+  final String detail;
+  const MayaMediaOption(
+    this.label, {
+    this.download,
+    this.prepare,
+    this.kind = 'video',
+    this.detail = '',
+  });
+}
+
+class MayaResolvedMedia {
+  final String title;
+  final String thumbnail;
+  final String uploader;
+  final String kind;
+  final String duration;
+  final Uri? stream;
+  final Duration sourceDuration;
+  final List<MayaPlaybackVariant> variants;
+  final List<MayaMediaOption> downloads;
+  const MayaResolvedMedia({
+    required this.title,
+    this.thumbnail = '',
+    this.uploader = '',
+    this.kind = 'video',
+    this.duration = '',
+    this.stream,
+    this.sourceDuration = Duration.zero,
+    this.variants = const [],
+    this.downloads = const [],
+  });
+
+  static const endpoint = String.fromEnvironment(
+    'MAYAJAAL_SOCIAL_RESOLVER',
+    defaultValue: '$kBackendBaseUrl/social/resolve',
+  );
+  static final _pending = <String, Future<MayaResolvedMedia>>{};
+  static final _until = <String, DateTime>{};
+  static Future<MayaResolvedMedia> load(Uri source, {bool force = false}) {
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? 'guest';
+    final key = '$uid:${MayaCommunityApi.videoKey('', source.toString())}';
+    final now = DateTime.now();
+    if (!force &&
+        _pending.containsKey(key) &&
+        (_until[key]?.isAfter(now) ?? false))
+      return _pending[key]!;
+    if (_pending.length >= 40) {
+      final oldest = _pending.keys.first;
+      _pending.remove(oldest);
+      _until.remove(oldest);
+    }
+    late final Future<MayaResolvedMedia> future;
+    future = _loadNetwork(source)
+        .then((media) {
+          unawaited(
+            MayaPosterCache.remember(source.toString(), media.thumbnail),
+          );
+          return media;
+        })
+        .catchError((Object error, StackTrace stack) {
+          if (identical(_pending[key], future)) {
+            _pending.remove(key);
+            _until.remove(key);
+          }
+          Error.throwWithStackTrace(error, stack);
+        });
+    _pending[key] = future;
+    _until[key] = now.add(const Duration(seconds: 90));
+    return future;
+  }
+
+  static Future<MayaResolvedMedia> _loadNetwork(Uri source) async {
+    final api = _mediaLink(endpoint);
+    if (api == null)
+      throw const HttpException(
+        'Social resolver is not configured for this build.',
+      );
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw const HttpException('Sign in to open this media.');
+    var token = await user.getIdToken();
+    Future<http.Response> request() => http
+        .post(
+          api,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({'url': source.toString()}),
+        )
+        .timeout(const Duration(seconds: 90));
+    var response = await request();
+    if (response.statusCode == 401) {
+      token = await user.getIdToken(true);
+      response = await request();
+    }
+    if (response.statusCode != 200) {
+      String message = 'Media service HTTP ${response.statusCode}';
+      try {
+        final error = jsonDecode(response.body);
+        if (error is Map && error['detail'] is String)
+          message += ': ${error['detail']}';
+      } catch (_) {}
+      throw HttpException(message);
+    }
+    final raw = jsonDecode(response.body);
+    if (raw is! Map) throw const FormatException('Invalid media response');
+    final stream = _mediaLink('${raw['stream_url'] ?? raw['streamUrl'] ?? ''}');
+    final sourceDuration =
+        raw['is_live'] == true
+            ? Duration.zero
+            : _mayaSourceDuration(
+              raw['duration_seconds'],
+              '${raw['duration_label'] ?? ''}',
+            );
+    final variants = <MayaPlaybackVariant>[];
+    final downloads = <MayaMediaOption>[];
+    for (final row
+        in raw['formats'] is List ? raw['formats'] as List : const []) {
+      if (row is! Map) continue;
+      final url = _mediaLink('${row['stream_url'] ?? ''}');
+      final label = '${row['label'] ?? 'Original'}';
+      if (url != null)
+        variants.add(
+          MayaPlaybackVariant(
+            label,
+            url,
+            codec: '${row['codec'] ?? ''}',
+            duration: sourceDuration,
+            audioAvailable:MayaMediaChoices.audio(row),
+            width:(row['width'] as num?)?.toInt()??0,height:(row['height'] as num?)?.toInt()??0,
+            sizeBytes:(row['size_bytes'] as num?)?.toInt()??0,sizeIsEstimate:row['size_is_estimate']==true,
+          ),
+        );
+      final download = _mediaLink('${row['download_url'] ?? ''}');
+      final prepare = _mediaLink('${row['prepare_url'] ?? ''}');
+      if (download != null || prepare != null)
+        downloads.add(
+          MayaMediaOption(
+            label,
+            download: download,
+            prepare: prepare,
+            kind: '${row['kind'] ?? 'video'}',
+            detail: '${row['detail'] ?? row['codec'] ?? ''}',
+          ),
+        );
+    }
+    if (variants.isEmpty && stream != null)
+      variants.add(
+        MayaPlaybackVariant('Original', stream, duration: sourceDuration),
+      );
+    if (downloads.isEmpty && stream != null && !stream.path.endsWith('.m3u8')) {
+      downloads.add(MayaMediaOption('Original', download: stream));
+    }
+    final preferred=MayaMediaChoices.preferred(variants,stream);
+    return MayaResolvedMedia(
+      title: '${raw['title'] ?? source.host}',
+      thumbnail: '${raw['thumbnail'] ?? ''}',
+      uploader: '${raw['uploader'] ?? source.host}',
+      kind: '${raw['kind'] ?? 'video'}',
+      duration: '${raw['duration_label'] ?? ''}',
+      sourceDuration: sourceDuration,
+      stream: preferred?.url ?? stream,
+      variants: variants,
+      downloads: downloads,
+    );
+  }
+}
+
+class MayaSocialMediaScreen extends StatefulWidget {
+  const MayaSocialMediaScreen({
+    super.key,
+    required this.source,
+    this.showDownloads = false,
+  });
+  final Uri source;
+  final bool showDownloads;
+  @override
+  State<MayaSocialMediaScreen> createState() => _MayaSocialMediaScreenState();
+}
+
+class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
+  late Future<MayaResolvedMedia> _media = _load();
+  bool _opening = false;
+  MayaCinemaSession? _warmPlayback;
+  bool _preparing = false;
+  int _downloadGeneration = 0;
+  bool _downloadSheetShown = false;
+  String _downloadMessage = '';
+
+  String get _platform {
+    final host = widget.source.host;
+    if (host.contains('instagram')) return 'Instagram';
+    if (host.contains('youtu')) return 'YouTube';
+    if (host.contains('facebook') || host == 'fb.watch') return 'Facebook';
+    return 'File';
+  }
+
+  Future<MayaResolvedMedia> _load() async {
+    if (_isSocialLink(widget.source.toString())) {
+      final media=await MayaResolvedMedia.load(widget.source);
+      if(mounted && !widget.showDownloads && media.stream!=null)_warmPlayback=MayaCinemaSession.warm(widget.source,MayaCinemaMedia(
+        url:media.stream!,format:media.stream!.path.endsWith('.m3u8')?'hls':'mp4',duration:media.sourceDuration));
+      return media;
+    }
+    final ext = _fileExtension(widget.source);
+    final image = const ['.jpg', '.png', '.webp', '.gif'].contains(ext);
+    final video = const ['.mp4', '.webm', '.mkv', '.mov'].contains(ext);
+    return MayaResolvedMedia(
+      title:
+          widget.source.pathSegments.isEmpty
+              ? 'Original file'
+              : widget.source.pathSegments.last,
+      thumbnail: image ? widget.source.toString() : '',
+      kind: image ? 'image' : (video ? 'video' : 'file'),
+      stream: video ? widget.source : null,
+      variants: video ? [MayaPlaybackVariant('Original', widget.source)] : [],
+      downloads: [
+        MayaMediaOption(
+          'Original file',
+          download: widget.source,
+          kind: image ? 'image' : (video ? 'video' : 'file'),
+        ),
+      ],
+    );
+  }
+
+  String _error(Object? error) =>
+      error is HttpException
+          ? error.message
+          : error is TimeoutException
+          ? 'The source took too long. Please retry.'
+          : 'Could not load this media. Please retry.';
+
+  Future<void> _play(MayaResolvedMedia media) async {
+    if (_opening) return;
+    setState(() => _opening = true);
+    try {
+      if (_isSocialLink(widget.source.toString())) {
+        media = await MayaResolvedMedia.load(widget.source);
+        if (!mounted) return;
+        setState(() => _media = Future<MayaResolvedMedia>.value(media));
+      }
+      if (media.kind == 'image') {
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder:
+                (_) => Scaffold(
+                  appBar: AppBar(title: Text(media.title)),
+                  body: Center(
+                    child: InteractiveViewer(
+                      child: Image.network(
+                        media.thumbnail,
+                        errorBuilder:
+                            (_, __, ___) => const Text('Image unavailable'),
+                      ),
+                    ),
+                  ),
+                ),
+          ),
+        );
+      } else if (media.stream != null) {
+        if(_warmPlayback==null || _warmPlayback!.isDisposed || _warmPlayback!.resolved?.url!=media.stream) {
+          _warmPlayback=MayaCinemaSession.warm(widget.source,MayaCinemaMedia(url:media.stream!,
+            format:media.stream!.path.endsWith('.m3u8')?'hls':'mp4',duration:media.sourceDuration));
+        }
+        // Social playback goes directly to the player. No monetized countdown route.
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder:
+                (_) => NativeVideoPlayerScreen(
+                  videoUrl: media.stream.toString(),
+                  title: media.title,
+                  uploader: media.uploader,
+                  sourcePageUrl: widget.source.toString(),
+                  thumbnailUrl: media.thumbnail,
+                  videoId: MayaCommunityApi.videoKey(
+                    '',
+                    widget.source.toString(),
+                  ).replaceFirst('external_', ''),
+                  variants: media.variants,
+                  sourceDuration: media.sourceDuration,
+                  preparedPlayback:_warmPlayback,
+                ),
+          ),
+        );
+        if (mounted) unawaited(MayaAds.afterVideo(context));
+      } else {
+        await launchUrl(widget.source, mode: LaunchMode.externalApplication);
+      }
+    } catch (error) {
+      if (mounted) _channelNotice(context, error);
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  void _chooseDownload(MayaResolvedMedia media) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppThemes.kCardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder:
+          (sheet) => SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(sheet).size.height * .75,
+              ),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.all(18),
+                children: [
+                  const Text(
+                    'Download quality',
+                    style: TextStyle(
+                      fontFamily: 'Roboto',
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Original source formats. High resolutions and audio conversion may need preparation.',
+                    style: TextStyle(
+                      fontFamily: 'Roboto',
+                      color: Colors.white60,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (media.downloads.isEmpty)
+                    const Text(
+                      'This source did not provide a downloadable file.',
+                    ),
+                  for (final option in media.downloads)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        option.kind == 'audio'
+                            ? Icons.music_note
+                            : option.kind == 'image'
+                            ? Icons.image_outlined
+                            : Icons.high_quality,
+                        color: AppThemes.kGreen,
+                      ),
+                      title: Text(
+                        option.label,
+                        style: const TextStyle(
+                          fontFamily: 'Roboto',
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle:
+                          option.detail.isEmpty
+                              ? null
+                              : Text(
+                                option.detail,
+                                style: const TextStyle(
+                                  fontFamily: 'Roboto',
+                                  fontSize: 12,
+                                ),
+                              ),
+                      trailing: const Icon(Icons.download_outlined),
+                      onTap:
+                          _preparing
+                              ? null
+                              : () {
+                                Navigator.pop(sheet);
+                                unawaited(_download(media, option));
+                              },
+                    ),
+                ],
+              ),
+            ),
+          ),
+    );
+  }
+
+  Future<void> _download(
+    MayaResolvedMedia media,
+    MayaMediaOption option,
+  ) async {
+    if (_preparing || !mounted) return;
+    final generation = ++_downloadGeneration;
+    setState(() {
+      _preparing = true;
+      _downloadMessage = 'Preparing ${option.label}…';
+    });
+    try {
+      Uri? url = option.download;
+      if (option.prepare != null) {
+        final token = await FirebaseAuth.instance.currentUser?.getIdToken();
+        final response = await http
+            .post(option.prepare!, headers: {'Authorization': 'Bearer $token'})
+            .timeout(const Duration(seconds: 20));
+        if (response.statusCode != 200)
+          throw HttpException('Preparation HTTP ${response.statusCode}');
+        var job = jsonDecode(response.body) as Map;
+        final deadline = DateTime.now().add(const Duration(minutes: 30));
+        while (job['status'] != 'ready') {
+          if (!mounted || generation != _downloadGeneration) return;
+          if (job['status'] == 'failed')
+            throw HttpException('${job['error'] ?? 'File preparation failed'}');
+          if (DateTime.now().isAfter(deadline))
+            throw const HttpException(
+              'Preparation timed out. Try a smaller quality.',
+            );
+          final status = _mediaLink('${job['status_url'] ?? ''}');
+          if (status == null)
+            throw const FormatException('Invalid preparation response');
+          await Future<void>.delayed(const Duration(seconds: 2));
+          final poll = await http
+              .get(status)
+              .timeout(const Duration(seconds: 15));
+          if (poll.statusCode != 200)
+            throw HttpException('Preparation HTTP ${poll.statusCode}');
+          job = jsonDecode(poll.body) as Map;
+          if (mounted)
+            setState(
+              () =>
+                  _downloadMessage =
+                      'Preparing ${option.label} · ${job['status'] ?? 'working'}',
+            );
+        }
+        url = _mediaLink('${job['download_url'] ?? ''}');
+      }
+      if (url == null || !mounted || generation != _downloadGeneration) return;
+      if (option.kind == 'video') {
+        await MayaAds.videoTransition(context, placement: 'before download');
+        if (!mounted || generation != _downloadGeneration || ModalRoute.of(context)?.isCurrent != true) return;
+      }
+      unawaited(
+        MayaDownloads.start(
+          FirebaseAuth.instance.currentUser?.uid ?? 'guest',
+          url,
+          '${media.title} ${option.label}',
+          thumbnail: media.thumbnail,
+        ),
+      );
+      await Navigator.of(
+        context,
+      ).push(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen()));
+    } catch (error) {
+      if (mounted)
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(_error(error))));
+    } finally {
+      if (mounted && generation == _downloadGeneration)
+        setState(() => _preparing = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _downloadGeneration++;
+    if(!_opening)_warmPlayback?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: Theme.of(context).copyWith(
+      colorScheme: Theme.of(context).colorScheme.copyWith(
+        primary: _mayaMint,
+        onPrimary: const Color(0xFF10271B),
+      ),
+      textTheme: Theme.of(context).textTheme.apply(fontFamily: 'Roboto'),
+    ),
+    child: Scaffold(
+      backgroundColor: AppThemes.kBg,
+      appBar: AppBar(
+        title: MayaSectionTitle(
+          '$_platform Preview',
+          Icons.play_circle_outline_rounded,
+        ),
+      ),
+      body: FutureBuilder<MayaResolvedMedia>(
+        future: _media,
+        builder: (context, snapshot) {
+          if (!snapshot.hasData) {
+            if (snapshot.hasError)
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.cloud_off_outlined,
+                        size: 48,
+                        color: AppThemes.kGreen,
+                      ),
+                      const SizedBox(height: 16),
+                      Text(_error(snapshot.error), textAlign: TextAlign.center),
+                      const SizedBox(height: 12),
+                      FilledButton(
+                        onPressed: () => setState(() => _media = _load()),
+                        child: const Text('Retry'),
+                      ),
+                      TextButton.icon(
+                        onPressed:
+                            () => launchUrl(
+                              widget.source,
+                              mode: LaunchMode.externalApplication,
+                            ),
+                        icon: const Icon(Icons.open_in_new, size: 16),
+                        label: const Text('Open original post'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            final yt =
+                widget.source.host.contains('youtu')
+                    ? (widget.source.host == 'youtu.be'
+                        ? (widget.source.pathSegments.isEmpty
+                            ? null
+                            : widget.source.pathSegments.first)
+                        : widget.source.queryParameters['v'])
+                    : null;
+            final instant =
+                yt != null && RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(yt)
+                    ? 'https://i.ytimg.com/vi/$yt/hqdefault.jpg'
+                    : '';
+            return ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: buildMediaThumbnail(
+                      instant,
+                      'Loading preview',
+                      '',
+                      sourceUrl: widget.source.toString(),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const LinearProgressIndicator(),
+                const SizedBox(height: 14),
+                const Text(
+                  'Getting available video qualities…',
+                  style: TextStyle(
+                    fontFamily: 'Roboto',
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'The original source may take a moment to respond.',
+                  style: TextStyle(fontFamily: 'Roboto', color: Colors.white54),
+                ),
+              ],
+            );
+          }
+          final media = snapshot.data!;
+          if (widget.showDownloads && !_downloadSheetShown) {
+            _downloadSheetShown = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _chooseDownload(media);
+            });
+          }
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: AspectRatio(
+                  aspectRatio: _platform=='Instagram' && widget.source.path.startsWith('/reel/')?9/16:16/9,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(color:Colors.black,child:Image.network(media.thumbnail,fit:BoxFit.contain,
+                        errorBuilder:(_,__,___)=>buildMediaThumbnail(media.thumbnail,media.title,'',sourceUrl:widget.source.toString()))),
+                      const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Colors.transparent, Colors.black87],
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        left: 14,
+                        bottom: 12,
+                        child: Text(
+                          '$_platform${media.duration.isEmpty ? '' : ' · ${media.duration}'}',
+                          style: const TextStyle(
+                            fontFamily: 'Roboto',
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (media.kind == 'video')
+                        Center(
+                          child: IconButton.filled(
+                            iconSize: 42,
+                            onPressed: _opening ? null : () => _play(media),
+                            icon: const Icon(Icons.play_arrow_rounded),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                media.title,
+                style: const TextStyle(
+                  fontFamily: 'Roboto',
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  height: 1.3,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                media.uploader,
+                style: const TextStyle(
+                  fontFamily: 'Roboto',
+                  color: Colors.white60,
+                ),
+              ),
+              if(media.stream!=null)_MayaFileFactsLabel(url:media.stream!),
+              const SizedBox(height: 24),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _opening ? null : () => _play(media),
+                      icon: Icon(
+                        media.kind == 'video'
+                            ? Icons.play_arrow_rounded
+                            : Icons.image_outlined,
+                      ),
+                      label: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        child: Text(
+                          _opening
+                              ? 'Opening…'
+                              : media.kind == 'video'
+                              ? tr('play')
+                              : 'View',
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed:
+                          _preparing ? null : () => _chooseDownload(media),
+                      icon: const Icon(Icons.download_rounded),
+                      label: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        child: Text(tr('download')),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_preparing) ...[
+                const SizedBox(height: 18),
+                const LinearProgressIndicator(),
+                const SizedBox(height: 10),
+                Text(_downloadMessage),
+                TextButton(
+                  onPressed: () {
+                    _downloadGeneration++;
+                    setState(() => _preparing = false);
+                  },
+                  child: const Text('Stop waiting'),
+                ),
+              ],
+              const SizedBox(height: 16),
+              Text(
+                '${media.variants.length} playback quality options · ${media.downloads.length} download options',
+                style: const TextStyle(
+                  fontFamily: 'Roboto',
+                  fontSize: 12,
+                  color: Colors.white54,
+                ),
+              ),
+              TextButton.icon(
+                onPressed:
+                    () => launchUrl(
+                      widget.source,
+                      mode: LaunchMode.externalApplication,
+                    ),
+                icon: const Icon(Icons.open_in_new, size: 16),
+                label: const Text('Open original post'),
+              ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+}
+
+const _fileTypes = {
+  'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'audio/webm': '.webm',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/x-matroska': '.mkv',
+  'video/quicktime': '.mov',
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'application/pdf': '.pdf',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
+  'application/zip': '.zip',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+      '.docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+};
+
+String? _fileExtension(Uri url) {
+  final path = url.path.toLowerCase();
+  if (path.endsWith('.jpeg')) return '.jpg';
+  for (final extension in _fileTypes.values) {
+    if (path.endsWith(extension)) return extension;
+  }
+  return null;
+}
+
+Future<void> _openDownloadedFile(
+  BuildContext context,
+  File file,
+  String name,
+) async {
+  final type = _fileExtension(file.uri);
+  if (const ['.mp4', '.webm', '.mkv', '.mov'].contains(type)) {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => MayaOfflineVideo(file: file, name: name),
+      ),
+    );
+  } else if (const ['.jpg', '.png', '.webp', '.gif'].contains(type)) {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder:
+            (_) => Scaffold(
+              appBar: AppBar(title: Text(name)),
+              body: Center(child: InteractiveViewer(child: Image.file(file))),
+            ),
+      ),
+    );
+  } else {
+    final result = await OpenFilex.open(file.path);
+    if (context.mounted && result.type != ResultType.done) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No compatible app could open this file.'),
+        ),
+      );
+    }
+  }
+}
+
+class MayaDeleteAccountDialog extends StatefulWidget {
+  const MayaDeleteAccountDialog({super.key});
+
+  @override
+  State<MayaDeleteAccountDialog> createState() =>
+      _MayaDeleteAccountDialogState();
+}
+
+class _MayaDeleteAccountDialogState extends State<MayaDeleteAccountDialog> {
+  bool _confirmed = false;
+  bool _deleting = false;
+  String? _error;
+
+  Future<void> _delete() async {
+    setState(() {
+      _deleting = true;
+      _error = null;
+    });
+    try {
+      await MayaJaalAccount.deleteAccount();
+      if (mounted) Navigator.of(context).pop(true);
+    } on FirebaseAuthException catch (error) {
+      _showError(
+        error.message ?? 'Could not confirm account deletion.',
+      );
+    } catch (_) {
+      _showError('Deletion could not be confirmed. Contact support before retrying.');
+    }
+  }
+
+  void _showError(String message) {
+    if (!mounted) return;
+    setState(() {
+      _deleting = false;
+      _error = message;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_deleting,
+      child: AlertDialog(
+        backgroundColor: AppThemes.kCardBg,
+        title: const Text('Delete your account?'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Your profile and API key will be removed, your own links will expire, and estimated earnings will reset. Financial records may be retained. Settle unpaid funds and finish active uploads first. This cannot be undone.',
+              ),
+              const SizedBox(height: 12),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('I understand this is permanent.'),
+                value: _confirmed,
+                onChanged:
+                    _deleting
+                        ? null
+                        : (value) => setState(() => _confirmed = value == true),
+              ),
+              if (_error != null)
+                Text(_error!, style: const TextStyle(color: AppThemes.kRed)),
+              if (_deleting) const LinearProgressIndicator(),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed:
+                _deleting ? null : () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppThemes.kRed,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: _confirmed && !_deleting ? _delete : null,
+            child: const Text('Delete account'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MayaChannelUploadDialog extends StatefulWidget {
+  const _MayaChannelUploadDialog({
+    required this.endpoint,
+    required this.user,
+    required this.channelId,
+    required this.path,
+    required this.filename,
+    required this.avatar,
+  });
+  final Uri endpoint;
+  final User user;
+  final String channelId;
+  final String path;
+  final String filename;
+  final bool avatar;
+
+  @override
+  State<_MayaChannelUploadDialog> createState() =>
+      _MayaChannelUploadDialogState();
+}
+
+class _MayaChannelUploadDialogState extends State<_MayaChannelUploadDialog> {
+  late final Future<String> _result;
+
+  @override
+  void initState() {
+    super.initState();
+    _result = _send();
+  }
+
+  Future<String> _send() async {
+    final client = http.Client();
+    try {
+      final token = await widget.user.getIdToken();
+      if (token == null) throw StateError('Sign-in expired');
+      final request =
+          http.MultipartRequest('POST', widget.endpoint)
+            ..followRedirects = false
+            ..headers['Authorization'] = 'Bearer $token'
+            ..fields['channelId'] = widget.channelId
+            ..fields['purpose'] = widget.avatar ? 'avatar' : 'post'
+            ..files.add(
+              await http.MultipartFile.fromPath(
+                'file',
+                widget.path,
+                filename: widget.filename,
+              ),
+            );
+      final response = await client
+          .send(request)
+          .timeout(const Duration(minutes: 3));
+      final body = await response.stream.bytesToString().timeout(
+        const Duration(seconds: 20),
+      );
+      if (response.statusCode == 413)
+        return 'This file is too large to upload.';
+      if (response.statusCode == 422)
+        return 'This file did not pass the content review.';
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return 'Could not upload this file. Please try again.';
+      }
+      final data = jsonDecode(body);
+      if (data is! Map) return 'Could not confirm the upload.';
+      switch (data['status']) {
+        case 'published':
+          return widget.avatar ? 'Channel photo updated.' : 'Post published.';
+        case 'pending':
+          return 'Upload received. It will appear after content review.';
+        case 'rejected':
+          return 'This file did not pass the content review.';
+        default:
+          return 'Could not confirm the upload.';
+      }
+    } catch (_) {
+      return 'Could not confirm the upload. Check your channel before retrying.';
+    } finally {
+      client.close();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<String>(
+    future: _result,
+    builder: (context, snapshot) {
+      final finished = snapshot.connectionState == ConnectionState.done;
+      return PopScope(
+        canPop: finished,
+        child: AlertDialog(
+          title: Text(finished ? 'Channel upload' : 'Uploading…'),
+          content:
+              finished
+                  ? Text(snapshot.data ?? 'Could not upload this file.')
+                  : const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      LinearProgressIndicator(),
+                      SizedBox(height: 12),
+                      Text(
+                        'The file is submitted for content review before it appears publicly.',
+                      ),
+                    ],
+                  ),
+          actions: [
+            if (finished)
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Close'),
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class MayaCommunityApi {
+  static Uri uri(String path, [Map<String, String>? query]) {
+    final resolver = Uri.tryParse(MayaResolvedMedia.endpoint);
+    final root =
+        resolver != null && resolver.hasAuthority && resolver.path.contains('/')
+            ? Uri(
+              scheme: resolver.scheme,
+              host: resolver.host,
+              port: resolver.hasPort ? resolver.port : null,
+              path: resolver.path.substring(0, resolver.path.lastIndexOf('/')),
+            ).toString()
+            : '$kBackendBaseUrl/social';
+    return Uri.parse('$root/community$path').replace(queryParameters: query);
+  }
+
+  static String videoKey(String id, String source) {
+    if (!_isSocialLink(source) &&
+        RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id) &&
+        ((Uri.tryParse(source)?.host == 'mayajaal.online') ||
+            (Uri.tryParse(source)?.host.endsWith('.mayajaal.online') ?? false)))
+      return 'maya_$id';
+    final uri = Uri.tryParse(source);
+    String canonical = source;
+    if (uri != null) {
+      if (uri.host.contains('instagram.com')) {
+        canonical =
+            'https://www.instagram.com${uri.path.replaceAll(RegExp(r'/+$'), '')}/';
+      } else if (uri.host == 'youtu.be' || uri.host.endsWith('youtube.com')) {
+        final ytId =
+            uri.host == 'youtu.be'
+                ? (uri.pathSegments.isEmpty ? null : uri.pathSegments.first)
+                : uri.queryParameters['v'];
+        canonical =
+            ytId == null
+                ? uri.replace(query: '', fragment: '').toString()
+                : 'https://www.youtube.com/watch?v=$ytId';
+      } else {
+        canonical = uri.replace(fragment: '').toString();
+      }
+    }
+    return 'external_${crypto.sha256.convert(utf8.encode(canonical))}';
+  }
+
+  static Future<Map<String, dynamic>> request(
+    String path, {
+    String method = 'GET',
+    Map<String, dynamic>? body,
+    Map<String, String>? query,
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw const HttpException('Sign in to use comments.');
+    Future<http.Response> send(bool force) async {
+      final token = await user.getIdToken(force);
+      final req = http.Request(method, uri(path, query));
+      req.headers.addAll({
+        'Authorization': 'Bearer $token',
+        'Content-Type': 'application/json',
+      });
+      if (body != null) req.body = jsonEncode(body);
+      final client = http.Client();
+      try {
+        return await http.Response.fromStream(
+          await client.send(req).timeout(const Duration(seconds: 20)),
+        ).timeout(const Duration(seconds: 20));
+      } finally {
+        client.close();
+      }
+    }
+
+    var response = await send(false);
+    if (response.statusCode == 401) response = await send(true);
+    if (response.statusCode != 200) {
+      String message =
+          response.statusCode == 404
+              ? 'Comments service is not installed yet.'
+              : 'Could not update comments. Please retry.';
+      try {
+        final data = jsonDecode(response.body);
+        if (data is Map &&
+            data['detail'] is String &&
+            !(response.statusCode == 404 && data['detail'] == 'Not Found'))
+          message = data['detail'];
+      } catch (_) {}
+      throw HttpException(message);
+    }
+    return Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+  }
+}
+
+Future<void> showMayaComments(BuildContext context, String videoKey) =>
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppThemes.kCardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => MayaCommentsSheet(videoKey: videoKey),
+    );
+
+class MayaCommentsSheet extends StatefulWidget {
+  const MayaCommentsSheet({super.key, required this.videoKey});
+  final String videoKey;
+  @override
+  State<MayaCommentsSheet> createState() => _MayaCommentsSheetState();
+}
+
+class _MayaCommentsSheetState extends State<MayaCommentsSheet> {
+  final _text = TextEditingController();
+  final _focus = FocusNode();
+  final _busyReactions = <String>{};
+  List<Map<String, dynamic>> _comments = [];
+  Map<String, dynamic>? _reply;
+  Timer? _poll;
+  String _error = '';
+  bool _loading = true,
+      _sending = false,
+      _canModerate = false,
+      _moreLoading = false,
+      _pagesExpanded = false,
+      _fetching = false;
+  int? _before;
+  int _generation = 0;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+    _poll = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (mounted &&
+          (ModalRoute.of(context)?.isCurrent ?? true) &&
+          !_moreLoading &&
+          !_pagesExpanded &&
+          !_fetching)
+        unawaited(_load());
+    });
+  }
+
+  Future<void> _load({bool more = false}) async {
+    if (more && (_before == null || _moreLoading)) return;
+    _pagesExpanded = more;
+    _fetching = true;
+    final generation = ++_generation;
+    if (more && mounted) setState(() => _moreLoading = true);
+    try {
+      final data = await MayaCommunityApi.request(
+        '/${widget.videoKey}',
+        query: more ? {'before': '$_before'} : null,
+      );
+      if (!mounted || generation != _generation) return;
+      final rows =
+          (data['comments'] as List? ?? [])
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+      setState(() {
+        if (more) {
+          final seen = _comments.map((e) => e['id']).toSet();
+          _comments = [..._comments, ...rows.where((e) => seen.add(e['id']))];
+        } else {
+          _comments = rows;
+        }
+        _before = (data['next_before'] as num?)?.toInt();
+        _canModerate = data['can_moderate'] == true;
+        _error = '';
+        _loading = false;
+        _moreLoading = false;
+      });
+    } catch (e) {
+      if (mounted && generation == _generation)
+        setState(() {
+          _error =
+              e is HttpException
+                  ? e.message
+                  : 'Could not load comments. Please retry.';
+          _loading = false;
+          _moreLoading = false;
+        });
+    } finally {
+      if (generation == _generation) _fetching = false;
+    }
+  }
+
+  Future<void> _send() async {
+    if (_sending || _text.text.trim().isEmpty) return;
+    setState(() => _sending = true);
+    try {
+      await MayaCommunityApi.request(
+        '/${widget.videoKey}/comments',
+        method: 'POST',
+        body: {'text': _text.text.trim(), 'parent_id': _reply?['id']},
+      );
+      if (!mounted) return;
+      _text.clear();
+      setState(() => _reply = null);
+      await _load();
+    } catch (e) {
+      _notice(e);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  void _notice(Object error) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(error is HttpException ? error.message : 'Please retry.'),
+      ),
+    );
+  }
+
+  Future<void> _react(Map<String, dynamic> item, int value) async {
+    final id = '${item['id']}';
+    if (!_busyReactions.add(id)) return;
+    try {
+      await MayaCommunityApi.request(
+        '/${widget.videoKey}/comments/$id/reaction',
+        method: 'POST',
+        body: {'value': item['reaction'] == value ? 0 : value},
+      );
+      await _load();
+    } catch (e) {
+      _notice(e);
+    } finally {
+      _busyReactions.remove(id);
+    }
+  }
+
+  Future<void> _pin(Map<String, dynamic> item) async {
+    if (!_canModerate) return;
+    Haptic.medium();
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      builder:
+          (c) => SafeArea(
+            child: ListTile(
+              leading: const Icon(Icons.push_pin_outlined),
+              title: Text(
+                item['pinned'] == true ? 'Unpin comment' : 'Pin comment',
+              ),
+              subtitle: const Text('Pinned comments appear at the top'),
+              onTap: () => Navigator.pop(c, true),
+            ),
+          ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await MayaCommunityApi.request(
+        '/${widget.videoKey}/pin',
+        method: 'POST',
+        body: {'comment_id': item['pinned'] == true ? null : item['id']},
+      );
+      await _load();
+    } catch (e) {
+      _notice(e);
+    }
+  }
+
+  Widget _tile(Map<String, dynamic> item, {bool reply = false}) =>
+      MayaCommentTile(
+        key: ValueKey(item['id']),
+        item: item,
+        reply: reply,
+        canModerate: _canModerate,
+        onPin: () => _pin(item),
+        onReact: (value) => _react(item, value),
+        onReply: () {
+          setState(() => _reply = item);
+          _focus.requestFocus();
+        },
+      );
+  @override
+  void dispose() {
+    _generation++;
+    _poll?.cancel();
+    _text.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    child: DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: .78,
+      minChildSize: .4,
+      maxChildSize: .95,
+      builder:
+          (context, scroll) => Column(
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.only(top: 12),
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              ListTile(
+                title: Text(
+                  tr('comments'),
+                  style: const TextStyle(
+                    fontFamily: 'Roboto',
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                subtitle:
+                    _canModerate
+                        ? const Text(
+                          'Hold a comment for 2 seconds to pin or unpin',
+                          style: TextStyle(fontFamily: 'Roboto', fontSize: 11),
+                        )
+                        : null,
+                trailing: IconButton(
+                  tooltip: 'Close',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child:
+                    _loading
+                        ? const Center(child: CircularProgressIndicator())
+                        : RefreshIndicator(
+                          onRefresh: _load,
+                          child: ListView(
+                            controller: scroll,
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.all(16),
+                            children: [
+                              if (_error.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Column(
+                                    children: [
+                                      Text(_error),
+                                      TextButton(
+                                        onPressed: _load,
+                                        child: const Text('Retry'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              if (_comments.isEmpty && _error.isEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.all(24),
+                                  child: Text(
+                                    'No comments yet. Start the conversation.',
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                              for (final item in _comments) ...[
+                                _tile(item),
+                                for (final reply
+                                    in (item['replies'] as List? ?? [])
+                                        .whereType<Map>())
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 30),
+                                    child: _tile(
+                                      Map<String, dynamic>.from(reply),
+                                      reply: true,
+                                    ),
+                                  ),
+                              ],
+                              if (_before != null)
+                                TextButton(
+                                  onPressed:
+                                      _moreLoading
+                                          ? null
+                                          : () => _load(more: true),
+                                  child: Text(
+                                    _moreLoading
+                                        ? 'Loading…'
+                                        : 'Load older comments',
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+              ),
+              if (_reply != null)
+                ListTile(
+                  dense: true,
+                  title: Text('Replying to ${_reply!['name']}'),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(() => _reply = null),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 8, 12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _text,
+                        focusNode: _focus,
+                        maxLength: 1500,
+                        minLines: 1,
+                        maxLines: 4,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: InputDecoration(
+                          hintText: tr('add_comment'),
+                          counterText: '',
+                          filled: true,
+                          fillColor: Colors.black26,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(18),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Send comment',
+                      color: _mayaMint,
+                      onPressed: _sending ? null : _send,
+                      icon:
+                          _sending
+                              ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                              : const Icon(Icons.send_rounded),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+    ),
+  );
+}
+
+class MayaCommentTile extends StatefulWidget {
+  const MayaCommentTile({
+    super.key,
+    required this.item,
+    required this.canModerate,
+    required this.onPin,
+    required this.onReact,
+    required this.onReply,
+    this.reply = false,
+  });
+  final Map<String, dynamic> item;
+  final bool canModerate, reply;
+  final VoidCallback onPin, onReply;
+  final ValueChanged<int> onReact;
+  @override
+  State<MayaCommentTile> createState() => _MayaCommentTileState();
+}
+
+class _MayaCommentTileState extends State<MayaCommentTile> {
+  Timer? _hold;
+  Offset? _down;
+  void _cancel() {
+    _hold?.cancel();
+    _down = null;
+  }
+
+  @override
+  void dispose() {
+    _cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    return Listener(
+      onPointerDown:
+          widget.canModerate
+              ? (event) {
+                _cancel();
+                _down = event.position;
+                _hold = Timer(const Duration(seconds: 2), () {
+                  if (mounted) widget.onPin();
+                });
+              }
+              : null,
+      onPointerMove: (event) {
+        if (_down != null && (event.position - _down!).distance > 10) _cancel();
+      },
+      onPointerUp: (_) => _cancel(),
+      onPointerCancel: (_) => _cancel(),
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            CircleAvatar(
+              radius: widget.reply ? 13 : 17,
+              backgroundColor: _mayaMint.withOpacity(.15),
+              child: Text(
+                ('${item['name'] ?? ''}'.trim().isEmpty
+                    ? 'U'
+                    : '${item['name']}'.characters.first),
+                style: const TextStyle(fontFamily: 'Roboto', color: _mayaMint),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (item['pinned'] == true)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 4),
+                      child: Row(
+                        children: [
+                          Icon(Icons.push_pin, size: 12, color: _mayaMint),
+                          SizedBox(width: 4),
+                          Text(
+                            'Pinned by creator',
+                            style: TextStyle(
+                              fontFamily: 'Roboto',
+                              fontSize: 11,
+                              color: _mayaMint,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  Text(
+                    '${item['name'] ?? 'MayaJaal user'}',
+                    style: const TextStyle(
+                      fontFamily: 'Roboto',
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12,
+                      color: Colors.white70,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${item['text'] ?? ''}',
+                    style: const TextStyle(
+                      fontFamily: 'Roboto',
+                      fontSize: 14,
+                      height: 1.4,
+                    ),
+                  ),
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
+                    children: [
+                      TextButton.icon(
+                        onPressed: () => widget.onReact(1),
+                        style: TextButton.styleFrom(
+                          foregroundColor:
+                              item['reaction'] == 1
+                                  ? _mayaMint
+                                  : Colors.white60,
+                        ),
+                        icon: const Icon(Icons.thumb_up_outlined, size: 16),
+                        label: Text('${item['likes'] ?? 0}'),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => widget.onReact(-1),
+                        style: TextButton.styleFrom(
+                          foregroundColor:
+                              item['reaction'] == -1
+                                  ? _mayaMint
+                                  : Colors.white60,
+                        ),
+                        icon: const Icon(Icons.thumb_down_outlined, size: 16),
+                        label: Text('${item['dislikes'] ?? 0}'),
+                      ),
+                      TextButton(
+                        onPressed: widget.onReply,
+                        child: Text(tr('reply')),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class MayaCommentSettings extends StatefulWidget {
+  const MayaCommentSettings({super.key});
+  @override
+  State<MayaCommentSettings> createState() => _MayaCommentSettingsState();
+}
+
+class _MayaCommentSettingsState extends State<MayaCommentSettings> {
+  final _words = TextEditingController();
+  bool _profanity = true, _loading = true, _saving = false;
+  String _error = '';
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final data = await MayaCommunityApi.request('/settings');
+      if (!mounted) return;
+      setState(() {
+        _words.text = (data['words'] as List? ?? []).join('\n');
+        _profanity = data['profanity'] != false;
+        _loading = false;
+        _error = '';
+      });
+    } catch (e) {
+      if (mounted)
+        setState(() {
+          _loading = false;
+          _error = e is HttpException ? e.message : 'Could not load settings.';
+        });
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    try {
+      final words =
+          _words.text
+              .split(RegExp(r'[,\n]'))
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList();
+      await MayaCommunityApi.request(
+        '/settings',
+        method: 'PUT',
+        body: {'words': words, 'profanity': _profanity},
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Comment settings saved')));
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted)
+        setState(
+          () =>
+              _error =
+                  e is HttpException ? e.message : 'Could not save settings.',
+        );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _words.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(tr('comment_settings'))),
+    body:
+        _loading
+            ? const Center(child: CircularProgressIndicator())
+            : ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                const Text(
+                  'Control comments on videos you own',
+                  style: TextStyle(
+                    fontFamily: 'Roboto',
+                    fontWeight: FontWeight.w700,
+                    fontSize: 20,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Your blocked words apply to all your MayaJaal videos and replies. Matching comments are hidden, and new matches cannot be posted.',
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _profanity,
+                  onChanged: (v) => setState(() => _profanity = v),
+                  title: const Text('Block common abusive words'),
+                  subtitle: const Text('Basic Hindi and English word filter'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _words,
+                  maxLines: 8,
+                  decoration: const InputDecoration(
+                    labelText: 'Blocked words or phrases',
+                    helperText:
+                        'One per line or separated by commas · up to 100',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                if (_error.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      _error,
+                      style: const TextStyle(color: AppThemes.kRed),
+                    ),
+                  ),
+                const SizedBox(height: 20),
+                FilledButton(
+                  onPressed:
+                      _saving || _error.contains('not installed')
+                          ? null
+                          : _save,
+                  child: Text(_saving ? 'Saving…' : tr('save_changes')),
+                ),
+                if (_error.isNotEmpty)
+                  TextButton(onPressed: _load, child: const Text('Retry')),
+              ],
+            ),
+  );
+}
+
+class MayaFavoritesTile extends StatefulWidget {
+  const MayaFavoritesTile({super.key});
+  @override
+  State<MayaFavoritesTile> createState() => _MayaFavoritesTileState();
+}
+
+class _MayaFavoritesTileState extends State<MayaFavoritesTile> {
+  List<Map<String, dynamic>> _saved = [];
+  int _index = 0;
+  Timer? _rotate;
+  String get _uid => FirebaseAuth.instance.currentUser?.uid ?? 'guest';
+  @override
+  void initState() {
+    super.initState();
+    WatchHistory.savedChanges.addListener(_changed);
+    unawaited(_load(cloud: true));
+    _rotate = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (mounted &&
+          _saved.length > 1 &&
+          TickerMode.of(context) &&
+          (ModalRoute.of(context)?.isCurrent ?? true)) {
+        setState(() => _index = (_index + 1) % _saved.length);
+      }
+    });
+  }
+
+  void _changed() {
+    unawaited(_load());
+  }
+
+  Future<void> _load({bool cloud = false}) async {
+    final uid = _uid;
+    final prefs = await SharedPreferences.getInstance();
+    var saved = WatchHistory.localRecords(prefs, 'saved_videos_v1_$uid');
+    if (mounted && uid == _uid)
+      setState(() {
+        _saved = saved;
+        _index = _saved.isEmpty ? 0 : _index % _saved.length;
+      });
+    if (cloud && uid != 'guest') {
+      try {
+        final snapshot = await FirebaseDatabase.instance
+            .ref('users/$uid/savedVideos')
+            .get()
+            .timeout(const Duration(seconds: 8));
+        final items =
+            snapshot.children
+                .map((c) => c.value)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList();
+        final map = <String, Map<String, dynamic>>{};
+        for (final item in [...saved, ...items]) {
+          map[WatchHistory.recordKey(item)] = item;
+        }
+        saved =
+            map.values.toList()..sort(
+              (a, b) => ((b['savedAt'] as num?)?.toInt() ??
+                      WatchHistory.recordedAt(b))
+                  .compareTo(
+                    (a['savedAt'] as num?)?.toInt() ??
+                        WatchHistory.recordedAt(a),
+                  ),
+            );
+        if (mounted && uid == _uid) {
+          await prefs.setString('saved_videos_v1_$uid', jsonEncode(saved));
+          if (mounted)
+            setState(() {
+              _saved = saved;
+              _index = _saved.isEmpty ? 0 : _index % _saved.length;
+            });
+        }
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void dispose() {
+    WatchHistory.savedChanges.removeListener(_changed);
+    _rotate?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = _saved.isEmpty ? null : _saved[_index % _saved.length];
+    return GestureDetector(
+      onTap: () {
+        SoundService.playClick();
+        Haptic.light();
+        Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => const SavedVideosScreen()))
+            .then((_) => _load());
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppThemes.kCardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppThemes.kBorder),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 48,
+              height: 24,
+              child:
+                  item == null
+                      ? const Icon(
+                        Icons.star_rounded,
+                        color: AppThemes.kGreen,
+                        size: 24,
+                      )
+                      : ClipRRect(
+                        borderRadius: BorderRadius.circular(5),
+                        child: KeyedSubtree(
+                          key: ValueKey(WatchHistory.recordKey(item)),
+                          child: buildMediaThumbnail(
+                            _storedVideoThumbnail(item),
+                            '${item['title'] ?? 'Saved video'}',
+                            '${item['streamUrl'] ?? ''}',
+                            sourceUrl: '${item['url'] ?? ''}',
+                            loopPreview: true,
+                          ),
+                        ),
+                      ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              tr('favorites'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              _saved.isEmpty ? 'Saved' : '${_saved.length} saved',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.white.withOpacity(.5),
+                fontSize: 8.5,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final Map<String, Map<String, String>> mayaCoreLocales = {
+  "English": {
+    "settings": "Settings",
+    "dark_theme": "Theme",
+    "language": "Language",
+    "downloads": "Downloads",
+    "watch_history": "Recent videos",
+    "favorites": "Favorites",
+    "play": "Play",
+    "save": "Save",
+    "download": "Download",
+    "comments": "Comments",
+    "reply": "Reply",
+    "add_comment": "Add a comment…",
+    "comment_settings": "Comment controls",
+    "save_changes": "Save changes",
+    "views": "views",
+  },
+  "Hindi": {
+    "settings": "सेटिंग्स",
+    "dark_theme": "थीम",
+    "language": "भाषा",
+    "downloads": "डाउनलोड",
+    "watch_history": "हाल के वीडियो",
+    "favorites": "पसंदीदा",
+    "play": "चलाएँ",
+    "save": "सहेजें",
+    "download": "डाउनलोड",
+    "comments": "टिप्पणियाँ",
+    "reply": "जवाब दें",
+    "add_comment": "टिप्पणी लिखें…",
+    "comment_settings": "टिप्पणी नियंत्रण",
+    "save_changes": "बदलाव सहेजें",
+    "views": "व्यूज़",
+  },
+  "Bengali": {
+    "settings": "সেটিংস",
+    "dark_theme": "থিম",
+    "language": "ভাষা",
+    "downloads": "ডাউনলোড",
+    "watch_history": "সাম্প্রতিক ভিডিও",
+    "favorites": "পছন্দের",
+    "play": "চালান",
+    "save": "সংরক্ষণ",
+    "download": "ডাউনলোড",
+    "comments": "মন্তব্য",
+    "reply": "উত্তর",
+    "add_comment": "মন্তব্য লিখুন…",
+    "comment_settings": "মন্তব্য নিয়ন্ত্রণ",
+    "save_changes": "পরিবর্তন সংরক্ষণ",
+    "views": "বার দেখা",
+  },
+  "Tamil": {
+    "settings": "அமைப்புகள்",
+    "dark_theme": "தீம்",
+    "language": "மொழி",
+    "downloads": "பதிவிறக்கங்கள்",
+    "watch_history": "சமீபத்திய காணொளிகள்",
+    "favorites": "பிடித்தவை",
+    "play": "இயக்கு",
+    "save": "சேமி",
+    "download": "பதிவிறக்கு",
+    "comments": "கருத்துகள்",
+    "reply": "பதில்",
+    "add_comment": "கருத்தைச் சேர்க்கவும்…",
+    "comment_settings": "கருத்துக் கட்டுப்பாடுகள்",
+    "save_changes": "மாற்றங்களைச் சேமி",
+    "views": "பார்வைகள்",
+  },
+  "Telugu": {
+    "settings": "సెట్టింగ్‌లు",
+    "dark_theme": "థీమ్",
+    "language": "భాష",
+    "downloads": "డౌన్‌లోడ్‌లు",
+    "watch_history": "ఇటీవలి వీడియోలు",
+    "favorites": "ఇష్టమైనవి",
+    "play": "ప్లే",
+    "save": "సేవ్",
+    "download": "డౌన్‌లోడ్",
+    "comments": "వ్యాఖ్యలు",
+    "reply": "ప్రత్యుత్తరం",
+    "add_comment": "వ్యాఖ్య రాయండి…",
+    "comment_settings": "వ్యాఖ్య నియంత్రణలు",
+    "save_changes": "మార్పులు సేవ్ చేయి",
+    "views": "వీక్షణలు",
+  },
+  "Marathi": {
+    "settings": "सेटिंग्ज",
+    "dark_theme": "थीम",
+    "language": "भाषा",
+    "downloads": "डाउनलोड",
+    "watch_history": "अलीकडील व्हिडिओ",
+    "favorites": "आवडते",
+    "play": "प्ले करा",
+    "save": "जतन करा",
+    "download": "डाउनलोड",
+    "comments": "टिप्पण्या",
+    "reply": "उत्तर द्या",
+    "add_comment": "टिप्पणी लिहा…",
+    "comment_settings": "टिप्पणी नियंत्रण",
+    "save_changes": "बदल जतन करा",
+    "views": "दृश्ये",
+  },
+  "Gujarati": {
+    "settings": "સેટિંગ્સ",
+    "dark_theme": "થીમ",
+    "language": "ભાષા",
+    "downloads": "ડાઉનલોડ્સ",
+    "watch_history": "તાજેતરના વિડિઓ",
+    "favorites": "મનપસંદ",
+    "play": "ચલાવો",
+    "save": "સાચવો",
+    "download": "ડાઉનલોડ",
+    "comments": "ટિપ્પણીઓ",
+    "reply": "જવાબ",
+    "add_comment": "ટિપ્પણી લખો…",
+    "comment_settings": "ટિપ્પણી નિયંત્રણ",
+    "save_changes": "ફેરફારો સાચવો",
+    "views": "વ્યૂઝ",
+  },
+  "Kannada": {
+    "settings": "ಸೆಟ್ಟಿಂಗ್‌ಗಳು",
+    "dark_theme": "ಥೀಮ್",
+    "language": "ಭಾಷೆ",
+    "downloads": "ಡೌನ್‌ಲೋಡ್‌ಗಳು",
+    "watch_history": "ಇತ್ತೀಚಿನ ವೀಡಿಯೊಗಳು",
+    "favorites": "ಮೆಚ್ಚಿನವುಗಳು",
+    "play": "ಪ್ಲೇ ಮಾಡಿ",
+    "save": "ಉಳಿಸಿ",
+    "download": "ಡೌನ್‌ಲೋಡ್",
+    "comments": "ಕಾಮೆಂಟ್‌ಗಳು",
+    "reply": "ಪ್ರತ್ಯುತ್ತರ",
+    "add_comment": "ಕಾಮೆಂಟ್ ಬರೆಯಿರಿ…",
+    "comment_settings": "ಕಾಮೆಂಟ್ ನಿಯಂತ್ರಣಗಳು",
+    "save_changes": "ಬದಲಾವಣೆಗಳನ್ನು ಉಳಿಸಿ",
+    "views": "ವೀಕ್ಷಣೆಗಳು",
+  },
+  "Malayalam": {
+    "settings": "ക്രമീകരണങ്ങൾ",
+    "dark_theme": "തീം",
+    "language": "ഭാഷ",
+    "downloads": "ഡൗൺലോഡുകൾ",
+    "watch_history": "സമീപകാല വീഡിയോകൾ",
+    "favorites": "പ്രിയപ്പെട്ടവ",
+    "play": "പ്ലേ ചെയ്യുക",
+    "save": "സംരക്ഷിക്കുക",
+    "download": "ഡൗൺലോഡ്",
+    "comments": "അഭിപ്രായങ്ങൾ",
+    "reply": "മറുപടി",
+    "add_comment": "അഭിപ്രായം എഴുതുക…",
+    "comment_settings": "അഭിപ്രായ നിയന്ത്രണങ്ങൾ",
+    "save_changes": "മാറ്റങ്ങൾ സംരക്ഷിക്കുക",
+    "views": "കാഴ്ചകൾ",
+  },
+  "Punjabi": {
+    "settings": "ਸੈਟਿੰਗਾਂ",
+    "dark_theme": "ਥੀਮ",
+    "language": "ਭਾਸ਼ਾ",
+    "downloads": "ਡਾਊਨਲੋਡ",
+    "watch_history": "ਹਾਲੀਆ ਵੀਡੀਓ",
+    "favorites": "ਮਨਪਸੰਦ",
+    "play": "ਚਲਾਓ",
+    "save": "ਸੰਭਾਲੋ",
+    "download": "ਡਾਊਨਲੋਡ",
+    "comments": "ਟਿੱਪਣੀਆਂ",
+    "reply": "ਜਵਾਬ",
+    "add_comment": "ਟਿੱਪਣੀ ਲਿਖੋ…",
+    "comment_settings": "ਟਿੱਪਣੀ ਨਿਯੰਤਰਣ",
+    "save_changes": "ਬਦਲਾਅ ਸੰਭਾਲੋ",
+    "views": "ਵਿਊਜ਼",
+  },
+  "Urdu": {
+    "settings": "ترتیبات",
+    "dark_theme": "تھیم",
+    "language": "زبان",
+    "downloads": "ڈاؤن لوڈز",
+    "watch_history": "حالیہ ویڈیوز",
+    "favorites": "پسندیدہ",
+    "play": "چلائیں",
+    "save": "محفوظ کریں",
+    "download": "ڈاؤن لوڈ",
+    "comments": "تبصرے",
+    "reply": "جواب دیں",
+    "add_comment": "تبصرہ لکھیں…",
+    "comment_settings": "تبصرے کے اختیارات",
+    "save_changes": "تبدیلیاں محفوظ کریں",
+    "views": "مناظر",
+  },
+  "Nepali": {
+    "settings": "सेटिङहरू",
+    "dark_theme": "थिम",
+    "language": "भाषा",
+    "downloads": "डाउनलोडहरू",
+    "watch_history": "हालका भिडियोहरू",
+    "favorites": "मनपर्ने",
+    "play": "चलाउनुहोस्",
+    "save": "सुरक्षित गर्नुहोस्",
+    "download": "डाउनलोड",
+    "comments": "टिप्पणीहरू",
+    "reply": "जवाफ",
+    "add_comment": "टिप्पणी लेख्नुहोस्…",
+    "comment_settings": "टिप्पणी नियन्त्रण",
+    "save_changes": "परिवर्तन सुरक्षित गर्नुहोस्",
+    "views": "हेराइहरू",
+  },
+  "Arabic": {
+    "settings": "الإعدادات",
+    "dark_theme": "المظهر",
+    "language": "اللغة",
+    "downloads": "التنزيلات",
+    "watch_history": "الفيديوهات الأخيرة",
+    "favorites": "المفضلة",
+    "play": "تشغيل",
+    "save": "حفظ",
+    "download": "تنزيل",
+    "comments": "التعليقات",
+    "reply": "رد",
+    "add_comment": "أضف تعليقًا…",
+    "comment_settings": "إعدادات التعليقات",
+    "save_changes": "حفظ التغييرات",
+    "views": "مشاهدة",
+  },
+  "Persian": {
+    "settings": "تنظیمات",
+    "dark_theme": "پوسته",
+    "language": "زبان",
+    "downloads": "دانلودها",
+    "watch_history": "ویدیوهای اخیر",
+    "favorites": "علاقه‌مندی‌ها",
+    "play": "پخش",
+    "save": "ذخیره",
+    "download": "دانلود",
+    "comments": "دیدگاه‌ها",
+    "reply": "پاسخ",
+    "add_comment": "دیدگاه بنویسید…",
+    "comment_settings": "کنترل دیدگاه‌ها",
+    "save_changes": "ذخیره تغییرات",
+    "views": "بازدید",
+  },
+  "Spanish": {
+    "settings": "Ajustes",
+    "dark_theme": "Tema",
+    "language": "Idioma",
+    "downloads": "Descargas",
+    "watch_history": "Vídeos recientes",
+    "favorites": "Favoritos",
+    "play": "Reproducir",
+    "save": "Guardar",
+    "download": "Descargar",
+    "comments": "Comentarios",
+    "reply": "Responder",
+    "add_comment": "Añade un comentario…",
+    "comment_settings": "Controles de comentarios",
+    "save_changes": "Guardar cambios",
+    "views": "vistas",
+  },
+  "French": {
+    "settings": "Paramètres",
+    "dark_theme": "Thème",
+    "language": "Langue",
+    "downloads": "Téléchargements",
+    "watch_history": "Vidéos récentes",
+    "favorites": "Favoris",
+    "play": "Lire",
+    "save": "Enregistrer",
+    "download": "Télécharger",
+    "comments": "Commentaires",
+    "reply": "Répondre",
+    "add_comment": "Ajouter un commentaire…",
+    "comment_settings": "Contrôle des commentaires",
+    "save_changes": "Enregistrer",
+    "views": "vues",
+  },
+  "Portuguese": {
+    "settings": "Configurações",
+    "dark_theme": "Tema",
+    "language": "Idioma",
+    "downloads": "Downloads",
+    "watch_history": "Vídeos recentes",
+    "favorites": "Favoritos",
+    "play": "Reproduzir",
+    "save": "Salvar",
+    "download": "Baixar",
+    "comments": "Comentários",
+    "reply": "Responder",
+    "add_comment": "Adicione um comentário…",
+    "comment_settings": "Controles de comentários",
+    "save_changes": "Salvar alterações",
+    "views": "visualizações",
+  },
+  "German": {
+    "settings": "Einstellungen",
+    "dark_theme": "Design",
+    "language": "Sprache",
+    "downloads": "Downloads",
+    "watch_history": "Letzte Videos",
+    "favorites": "Favoriten",
+    "play": "Abspielen",
+    "save": "Speichern",
+    "download": "Herunterladen",
+    "comments": "Kommentare",
+    "reply": "Antworten",
+    "add_comment": "Kommentar schreiben…",
+    "comment_settings": "Kommentareinstellungen",
+    "save_changes": "Änderungen speichern",
+    "views": "Aufrufe",
+  },
+  "Italian": {
+    "settings": "Impostazioni",
+    "dark_theme": "Tema",
+    "language": "Lingua",
+    "downloads": "Download",
+    "watch_history": "Video recenti",
+    "favorites": "Preferiti",
+    "play": "Riproduci",
+    "save": "Salva",
+    "download": "Scarica",
+    "comments": "Commenti",
+    "reply": "Rispondi",
+    "add_comment": "Aggiungi un commento…",
+    "comment_settings": "Controlli dei commenti",
+    "save_changes": "Salva modifiche",
+    "views": "visualizzazioni",
+  },
+  "Russian": {
+    "settings": "Настройки",
+    "dark_theme": "Тема",
+    "language": "Язык",
+    "downloads": "Загрузки",
+    "watch_history": "Недавние видео",
+    "favorites": "Избранное",
+    "play": "Смотреть",
+    "save": "Сохранить",
+    "download": "Скачать",
+    "comments": "Комментарии",
+    "reply": "Ответить",
+    "add_comment": "Добавьте комментарий…",
+    "comment_settings": "Управление комментариями",
+    "save_changes": "Сохранить изменения",
+    "views": "просмотров",
+  },
+  "Ukrainian": {
+    "settings": "Налаштування",
+    "dark_theme": "Тема",
+    "language": "Мова",
+    "downloads": "Завантаження",
+    "watch_history": "Нещодавні відео",
+    "favorites": "Обране",
+    "play": "Відтворити",
+    "save": "Зберегти",
+    "download": "Завантажити",
+    "comments": "Коментарі",
+    "reply": "Відповісти",
+    "add_comment": "Додайте коментар…",
+    "comment_settings": "Керування коментарями",
+    "save_changes": "Зберегти зміни",
+    "views": "переглядів",
+  },
+  "Turkish": {
+    "settings": "Ayarlar",
+    "dark_theme": "Tema",
+    "language": "Dil",
+    "downloads": "İndirilenler",
+    "watch_history": "Son videolar",
+    "favorites": "Favoriler",
+    "play": "Oynat",
+    "save": "Kaydet",
+    "download": "İndir",
+    "comments": "Yorumlar",
+    "reply": "Yanıtla",
+    "add_comment": "Yorum ekleyin…",
+    "comment_settings": "Yorum kontrolleri",
+    "save_changes": "Değişiklikleri kaydet",
+    "views": "görüntüleme",
+  },
+  "Indonesian": {
+    "settings": "Setelan",
+    "dark_theme": "Tema",
+    "language": "Bahasa",
+    "downloads": "Unduhan",
+    "watch_history": "Video terbaru",
+    "favorites": "Favorit",
+    "play": "Putar",
+    "save": "Simpan",
+    "download": "Unduh",
+    "comments": "Komentar",
+    "reply": "Balas",
+    "add_comment": "Tambahkan komentar…",
+    "comment_settings": "Kontrol komentar",
+    "save_changes": "Simpan perubahan",
+    "views": "penayangan",
+  },
+  "Malay": {
+    "settings": "Tetapan",
+    "dark_theme": "Tema",
+    "language": "Bahasa",
+    "downloads": "Muat turun",
+    "watch_history": "Video terkini",
+    "favorites": "Kegemaran",
+    "play": "Main",
+    "save": "Simpan",
+    "download": "Muat turun",
+    "comments": "Komen",
+    "reply": "Balas",
+    "add_comment": "Tambah komen…",
+    "comment_settings": "Kawalan komen",
+    "save_changes": "Simpan perubahan",
+    "views": "tontonan",
+  },
+  "Vietnamese": {
+    "settings": "Cài đặt",
+    "dark_theme": "Giao diện",
+    "language": "Ngôn ngữ",
+    "downloads": "Tệp tải xuống",
+    "watch_history": "Video gần đây",
+    "favorites": "Yêu thích",
+    "play": "Phát",
+    "save": "Lưu",
+    "download": "Tải xuống",
+    "comments": "Bình luận",
+    "reply": "Trả lời",
+    "add_comment": "Thêm bình luận…",
+    "comment_settings": "Kiểm soát bình luận",
+    "save_changes": "Lưu thay đổi",
+    "views": "lượt xem",
+  },
+  "Thai": {
+    "settings": "การตั้งค่า",
+    "dark_theme": "ธีม",
+    "language": "ภาษา",
+    "downloads": "ดาวน์โหลด",
+    "watch_history": "วิดีโอล่าสุด",
+    "favorites": "รายการโปรด",
+    "play": "เล่น",
+    "save": "บันทึก",
+    "download": "ดาวน์โหลด",
+    "comments": "ความคิดเห็น",
+    "reply": "ตอบกลับ",
+    "add_comment": "เพิ่มความคิดเห็น…",
+    "comment_settings": "การควบคุมความคิดเห็น",
+    "save_changes": "บันทึกการเปลี่ยนแปลง",
+    "views": "ครั้ง",
+  },
+  "Chinese": {
+    "settings": "设置",
+    "dark_theme": "主题",
+    "language": "语言",
+    "downloads": "下载内容",
+    "watch_history": "最近的视频",
+    "favorites": "收藏",
+    "play": "播放",
+    "save": "保存",
+    "download": "下载",
+    "comments": "评论",
+    "reply": "回复",
+    "add_comment": "添加评论…",
+    "comment_settings": "评论管理",
+    "save_changes": "保存更改",
+    "views": "次观看",
+  },
+  "Japanese": {
+    "settings": "設定",
+    "dark_theme": "テーマ",
+    "language": "言語",
+    "downloads": "ダウンロード",
+    "watch_history": "最近の動画",
+    "favorites": "お気に入り",
+    "play": "再生",
+    "save": "保存",
+    "download": "ダウンロード",
+    "comments": "コメント",
+    "reply": "返信",
+    "add_comment": "コメントを追加…",
+    "comment_settings": "コメント管理",
+    "save_changes": "変更を保存",
+    "views": "回視聴",
+  },
+  "Korean": {
+    "settings": "설정",
+    "dark_theme": "테마",
+    "language": "언어",
+    "downloads": "다운로드",
+    "watch_history": "최근 동영상",
+    "favorites": "즐겨찾기",
+    "play": "재생",
+    "save": "저장",
+    "download": "다운로드",
+    "comments": "댓글",
+    "reply": "답글",
+    "add_comment": "댓글 추가…",
+    "comment_settings": "댓글 관리",
+    "save_changes": "변경사항 저장",
+    "views": "조회",
+  },
+  "Swahili": {
+    "settings": "Mipangilio",
+    "dark_theme": "Mandhari",
+    "language": "Lugha",
+    "downloads": "Vipakuliwa",
+    "watch_history": "Video za karibuni",
+    "favorites": "Vipendwa",
+    "play": "Cheza",
+    "save": "Hifadhi",
+    "download": "Pakua",
+    "comments": "Maoni",
+    "reply": "Jibu",
+    "add_comment": "Ongeza maoni…",
+    "comment_settings": "Udhibiti wa maoni",
+    "save_changes": "Hifadhi mabadiliko",
+    "views": "mitazamo",
+  },
+};
+final Map<String, String> mayaLanguageNames = {
+  "English": "English",
+  "Hindi": "हिन्दी",
+  "Bengali": "বাংলা",
+  "Tamil": "தமிழ்",
+  "Telugu": "తెలుగు",
+  "Marathi": "मराठी",
+  "Gujarati": "ગુજરાતી",
+  "Kannada": "ಕನ್ನಡ",
+  "Malayalam": "മലയാളം",
+  "Punjabi": "ਪੰਜਾਬੀ",
+  "Urdu": "اردو",
+  "Nepali": "नेपाली",
+  "Arabic": "العربية",
+  "Persian": "فارسی",
+  "Spanish": "Español",
+  "French": "Français",
+  "Portuguese": "Português",
+  "German": "Deutsch",
+  "Italian": "Italiano",
+  "Russian": "Русский",
+  "Ukrainian": "Українська",
+  "Turkish": "Türkçe",
+  "Indonesian": "Bahasa Indonesia",
+  "Malay": "Bahasa Melayu",
+  "Vietnamese": "Tiếng Việt",
+  "Thai": "ไทย",
+  "Chinese": "中文",
+  "Japanese": "日本語",
+  "Korean": "한국어",
+  "Swahili": "Kiswahili",
+};
+const mayaThemeColors = <String, Color>{
+  'Cyber Emerald': Color(0xFF69E6A6),
+  'Quantum Blue': Color(0xFF72C8F1),
+  'Neon Violet': Color(0xFFC2AAFF),
+  'Obsidian Stealth': Color(0xFFCED4DC),
+  'Ocean Teal': Color(0xFF61D5CA),
+  'Champagne Gold': Color(0xFFE7C885),
+  'Rose Quartz': Color(0xFFEBA4BF),
+  'Arctic Sky': Color(0xFFA7D8FF),
+  'Sunset Coral': Color(0xFFFFB29D),
+  'Midnight Indigo': Color(0xFFA5B4FC),
+};
+
+class MayaChannelPostEntry extends StatefulWidget {
+  const MayaChannelPostEntry({super.key, required this.source});
+  final Uri source;
+  @override
+  State<MayaChannelPostEntry> createState() => _MayaChannelPostEntryState();
+}
+
+class _MayaChannelPostEntryState extends State<MayaChannelPostEntry> {
+  late Future<List<Map<String, dynamic>>> _data = _load();
+  Future<List<Map<String, dynamic>>> _load() async {
+    final id = Uri.encodeComponent(_mayaChannelId(widget.source)!);
+    final post = Uri.encodeComponent(widget.source.queryParameters['post']!);
+    return Future.wait([
+      MayaChannelsApi.request('/$id'),
+      MayaChannelsApi.request('/$id/posts/$post'),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      FutureBuilder<List<Map<String, dynamic>>>(
+        future: _data,
+        builder: (context, snapshot) {
+          if (snapshot.hasData) {
+            final channel = snapshot.data![0], post = snapshot.data![1];
+            return NativeVideoPlayerScreen(
+              videoUrl: '${post['media'] ?? ''}',
+              title:
+                  '${post['text'] ?? ''}'.isEmpty
+                      ? '${post['filename'] ?? 'Channel video'}'
+                      : '${post['text']}',
+              uploader: '${channel['name']}',
+              sourcePageUrl: widget.source.toString(),
+              videoId: '${post['id']}',
+              thumbnailUrl: '${post['thumbnail'] ?? ''}',
+              channelId: '${channel['id']}',
+              channelPostId: '${post['id']}',
+            );
+          }
+          return Scaffold(
+            appBar: AppBar(title: const Text('Channel video')),
+            body: Center(
+              child:
+                  snapshot.hasError
+                      ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Text(
+                              _channelError(snapshot.error!),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => setState(() => _data = _load()),
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      )
+                      : const CircularProgressIndicator(),
+            ),
+          );
+        },
+      );
+}
+).hasMatch(uri.queryParameters['t'] ?? '');
 
 Widget _mayaLinkScreen(String target) {
   final uri = Uri.tryParse(target);
