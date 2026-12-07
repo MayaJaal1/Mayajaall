@@ -1200,6 +1200,13 @@ Future<void> _mayaOpenPremiereGroup(BuildContext context, Map<String,dynamic> ro
     }
     if(editions.isEmpty)throw StateError('No available editions');
     final episodes=<String,List<Map<String,dynamic>>>{};
+    editions.sort((a,b){
+      final season=((a['season'] as num?)??0).compareTo((b['season'] as num?)??0);
+      if(season!=0)return season;
+      final episode=((a['episodeStart'] as num?)??0).compareTo((b['episodeStart'] as num?)??0);
+      if(episode!=0)return episode;
+      return ((a['episodeEnd'] as num?)??0).compareTo((b['episodeEnd'] as num?)??0);
+    });
     for(final item in editions){episodes.putIfAbsent(item['editionEpisode']?.toString()??item['id'].toString(),()=>[]).add(item);}
     List<Map<String,dynamic>>? choices=episodes.values.first;
     if(episodes.length>1||const {'series','anime'}.contains(row['category'])){
@@ -1477,6 +1484,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   }
 
   String? _seriesKey(Map<String, dynamic> row) {
+    if(row['draft']!=true)return null;
     final name = row['seriesTitle'];
     if (name is! String || name.trim().isEmpty ||
         !const {'series', 'anime'}.contains(row['category'])) return null;
@@ -1492,7 +1500,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   }
 
   String _details(Map<String, dynamic> row) {
-    if(row['premiereGroup'] is String){
+    if(row['premiereGroup'] is String||row['_localEditions'] is List){
       final qualities=(row['qualities'] as List? ?? const []).join(' / ');
       final languages=(row['languages'] as List? ?? const []).join(' / ');
       return [if(const {'series','anime'}.contains(row['category']))'${row['episodeCount']??1} episodes',if(qualities.isNotEmpty)qualities,if(languages.isNotEmpty)languages].join(' · ');
@@ -1569,7 +1577,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
             const Positioned(right:8,bottom:8,child:Icon(Icons.play_circle_fill,color:Colors.white,size:27,shadows:[Shadow(color:Colors.black,blurRadius:8)])),
           ]))),
           const SizedBox(height:7),
-          Text(group==null?row['title'] as String:_episodeLabel(row),maxLines:4,overflow:TextOverflow.ellipsis,
+          Text(group==null?(row['seriesTitle']?.toString().trim().isNotEmpty==true?row['seriesTitle'] as String:row['title'] as String):_episodeLabel(row),maxLines:4,overflow:TextOverflow.ellipsis,
             style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
           if(row['releaseDate'] is String) Text(row['releaseDate'] as String,style:const TextStyle(fontSize:10,color:Colors.white70)),
           const SizedBox(height:4),
