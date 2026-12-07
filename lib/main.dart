@@ -1068,7 +1068,8 @@ Widget buildMediaThumbnail(
 // 🆕 TERABOX API RESOLVER (With Cookie Support)
 // ═══════════════════════════════════════════════════════════════════════════════
 class TeraBoxResolver {
-  static const endpoint = String.fromEnvironment('MAYAJAAL_TERABOX_RESOLVER');
+  static const endpoint = String.fromEnvironment('MAYAJAAL_TERABOX_RESOLVER',
+    defaultValue: '$kBackendBaseUrl/api/terabox/resolve');
   static const hosts = {'terabox.com','1024terabox.com','freeterabox.com',
     'teraboxapp.com','terabox.club','terabox.link','1024tera.com','terabox.app',
     '4funbox.com','mirrobox.com','nephobox.com','terabox.fun','teraboxlink.com',
@@ -1092,8 +1093,8 @@ class TeraBoxResolver {
 
   static Future<Map<String, String>> resolve(String teraboxUrl) async {
     try {
-      final api = Uri.tryParse(endpoint);
-      if (api == null || api.scheme != 'https' || api.host.isEmpty) {
+      final api = Uri.tryParse(endpoint.trim().isEmpty ? '$kBackendBaseUrl/api/terabox/resolve' : endpoint);
+      if (api == null || api.scheme != 'https' || api.host.isEmpty || api.userInfo.isNotEmpty) {
         return {
           'success': 'false',
           'error': 'TeraBox resolver is not configured in this app build.',
@@ -1118,7 +1119,7 @@ class TeraBoxResolver {
         if (data['success'] == true &&
             videoUrl != null &&
             videoUrl.scheme == 'https' &&
-            videoUrl.host.isNotEmpty) {
+            videoUrl.host.isNotEmpty && videoUrl.userInfo.isEmpty) {
           return {
             'success': 'true',
             'videoUrl': videoUrl.toString(),
@@ -1132,6 +1133,14 @@ class TeraBoxResolver {
               ? (data['download_url']?.toString() ?? '') : '',
           };
         }
+      }
+      if (response.statusCode != 200) {
+        try {
+          final data = jsonDecode(response.body);
+          if (data is Map && data['error'] is String && (data['error'] as String).length <= 200) {
+            return {'success':'false','error':data['error'] as String};
+          }
+        } catch (_) {}
       }
       if (response.statusCode == 429) {
         return {'success':'false','error':'TeraBox request limit reached. Try again later.'};
