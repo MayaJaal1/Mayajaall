@@ -25,6 +25,36 @@ class MayaTelegramCountry {
   }
 }
 class MayaTelegramUi{
+  static Map<String,dynamic> createCommunityFields({
+    required String title,required String description,required bool channel,
+  }){
+    final name=title.trim(),about=description.trim();
+    if(name.isEmpty||name.runes.length>128)throw const FormatException('Enter a name of 1–128 characters.');
+    if(about.runes.length>255)throw const FormatException('Description must be at most 255 characters.');
+    return {'title':name,'is_forum':false,'is_channel':channel,
+      'description':about,'location':null,'message_auto_delete_time':0,'for_import':false};
+  }
+
+  static String communityCreationError(int? code,String raw){
+    final reason=raw.trim().toUpperCase();
+    if(reason.contains('CHANNELS_TOO_MUCH')||reason.contains('CHANNELS_ADMIN_PUBLIC_TOO_MUCH')||
+       reason.contains('USER_CHANNELS_TOO_MUCH')||reason.contains('CHAT_CREATE_LIMIT'))
+      return 'Telegram has reached your account’s channel or group limit. Leave an unused community or try later.';
+    if(code==429||reason.contains('FLOOD_WAIT')||reason.contains('PEER_FLOOD')||reason.contains('TOO MANY REQUESTS'))
+      return 'Telegram is temporarily limiting creation requests. Try again later.';
+    if(reason.contains('USER_RESTRICTED')||reason.contains('CHAT_WRITE_FORBIDDEN')||
+       reason.contains('CHANNEL_CREATE_FORBIDDEN')||code==403)
+      return 'Telegram has restricted this account from creating this community. Check your account in Telegram.';
+    if(reason.contains('CHAT_TITLE_EMPTY')||reason.contains('TITLE_INVALID')||reason.contains('TITLE IS EMPTY'))
+      return 'Enter a valid channel or group name.';
+    if(reason.contains('DESCRIPTION_TOO_LONG'))return 'Shorten the description and retry.';
+    if(code==401)return 'Your Telegram session is no longer authorized. Sign in again.';
+    if(reason.contains('UNKNOWN FUNCTION')||reason.contains('UNKNOWN CONSTRUCTOR')||reason.contains('PARSE'))
+      return 'Telegram integration could not process the creation request. Update MayaJaal and retry.';
+    return code==null?'Telegram could not confirm community creation. Check My Channels before retrying.':
+      'Telegram could not create this community (code $code). Check your connection and account, then retry.';
+  }
+
   /// Include a banner in short eligible community feeds as well as longer feeds.
   static bool communityBannerIndex(int index) => index >= 0 && index % 5 == 0;
 

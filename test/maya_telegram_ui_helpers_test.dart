@@ -1,6 +1,20 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_telegram_ui_helpers.dart';
 void main(){
+  test('Telegram creation request includes the full native schema',(){
+    final channel=MayaTelegramUi.createCommunityFields(title:' My channel ',description:' About ',channel:true);
+    expect(channel,{'title':'My channel','description':'About','is_channel':true,
+      'is_forum':false,'location':null,'message_auto_delete_time':0,'for_import':false});
+    expect(MayaTelegramUi.createCommunityFields(title:'My group',description:'',channel:false)['is_channel'],false);
+    expect(()=>MayaTelegramUi.createCommunityFields(title:' ',description:'',channel:true),throwsFormatException);
+  });
+  test('creation errors distinguish limits and integration errors without leaking raw server text',(){
+    expect(MayaTelegramUi.communityCreationError(400,'CHANNELS_TOO_MUCH'),contains('limit'));
+    expect(MayaTelegramUi.communityCreationError(429,'FLOOD_WAIT_60'),contains('temporarily'));
+    expect(MayaTelegramUi.communityCreationError(403,'USER_RESTRICTED'),contains('restricted'));
+    expect(MayaTelegramUi.communityCreationError(400,'Unknown function'),contains('integration'));
+    expect(MayaTelegramUi.communityCreationError(400,'private data'),isNot(contains('private data')));
+  });
   test('normal bot actions supported and unsupported actions disabled',(){
     final rows=MayaTelegramUi.buttonRows({'rows':[[{'text':'Next','type':{'@type':'inlineKeyboardButtonTypeCallback','data':'YQ=='}},{'text':'Open','type':{'@type':'inlineKeyboardButtonTypeUrl','url':'https://example.org'}},{'text':'Login','type':{'@type':'inlineKeyboardButtonTypeLoginUrl'}}]]});
     expect(rows.single.map((b)=>b['supported']),[true,true,false]);

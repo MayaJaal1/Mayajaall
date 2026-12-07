@@ -28,36 +28,75 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
       (status?['@type']=='chatMemberStatusAdministrator'&&rights is Map&&rights[key]==true);
   }
   Future<void> _createCommunity(bool channel)async{
-    if(!_valid||_manageBusy||_browseBusy)return;
-    var name = '', description = '';
-    final confirmed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (page) => Scaffold(
-      appBar: AppBar(title: Text(channel ? 'New channel' : 'New group'), actions: [
-        TextButton(onPressed: () {
-          if (name.trim().isEmpty) {
-            ScaffoldMessenger.of(page).showSnackBar(const SnackBar(content: Text('Enter a name first.')));
-            return;
-          }
-          Navigator.pop(page, true);
-        }, child: const Text('Create')),
-      ]),
-      body: SafeArea(child: ListView(padding: const EdgeInsets.all(18), children: [
-        TextField(autofocus: true, maxLength: 128, onChanged: (text) => name = text,
-          decoration: InputDecoration(labelText: channel ? 'Channel name' : 'Group name')),
-        const SizedBox(height: 12),
-        TextField(minLines: 5, maxLines: null, maxLength: 255, onChanged: (text) => description = text,
-          decoration: const InputDecoration(labelText: 'Description (optional)', alignLabelWithHint: true)),
-      ])),
-    )));
-    if (!_valid || confirmed != true || name.trim().isEmpty) return;
+    if(!_valid||_manageBusy||_browseBusy||_state!='authorizationStateReady')return;
+    final session=_td;
+    final kind=channel?'channel':'group';
+    var name='',description='',error='';
+    var creating=false,uncertain=false;
     setState(()=>_manageBusy=true);
+    Map<String,dynamic>? created;
     try{
-      final chat=await _td.request('createNewSupergroupChat',{'title':name.trim(),'is_channel':channel,'description':description.trim(),'is_forum':false,'for_import':false});
-      if(!_valid||chat['id'] is! int)return;
-      if (channel) _ownedChannels[chat['id'] as int] = true;
-      setState(()=>_chats=[chat,..._chats.where((c)=>c['id']!=chat['id'])]);
-      await _loadMessages(chat);
-    }catch(_){_communityNotice('Telegram could not create the community. Check account limits.');}
-    finally{if(_valid)setState(()=>_manageBusy=false);}
+      created=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(route)=>StatefulBuilder(
+        builder:(page,update)=>PopScope(
+          canPop:!creating,
+          child:Scaffold(
+            appBar:AppBar(title:Text('New $kind'),actions:[
+              TextButton(onPressed:creating||uncertain?null:() async {
+                Map<String,dynamic> fields;
+                try{
+                  fields=MayaTelegramUi.createCommunityFields(title:name,description:description,channel:channel);
+                } on FormatException catch(e){update(()=>error=e.message);return;}
+                if(!_valid||!identical(session,_td)||session.auth!='authorizationStateReady'){
+                  update(()=>error='Sign in to Telegram again before creating a $kind.');return;
+                }
+                update((){creating=true;error='';});
+                try{
+                  final chat=await session.request('createNewSupergroupChat',fields,const Duration(seconds:60));
+                  if(chat['id'] is! int||chat['@type']!='chat')throw const FormatException('Telegram returned an unexpected response. Refresh your chats before retrying.');
+                  if(page.mounted&&_valid&&identical(session,_td)&&session.auth=='authorizationStateReady'){
+                    Navigator.of(page).pop(chat);
+                  }
+                }on TimeoutException{
+                  if(page.mounted)update((){uncertain=true;error='Telegram did not confirm creation. Close this page and refresh My Channels before trying again.';});
+                }on StateError catch(e){
+                  if(page.mounted)update(()=>error=e.message.toString());
+                }on FormatException catch(e){
+                  if(page.mounted)update((){uncertain=true;error=e.message;});
+                }catch(_){
+                  if(page.mounted)update((){uncertain=true;error='Connection interrupted. Refresh your chats before trying again.';});
+                }finally{
+                  if(page.mounted)update(()=>creating=false);
+                }
+              },child:Text(creating?'Creating…':'Create')),
+            ]),
+            body:SafeArea(child:ListView(padding:const EdgeInsets.all(18),children:[
+              Center(child:CircleAvatar(radius:38,backgroundColor:AppThemes.kCardBg,
+                child:Icon(channel?Icons.campaign_outlined:Icons.group_add_outlined,size:36,color:AppThemes.kGreen))),
+              const SizedBox(height:20),
+              TextField(autofocus:true,enabled:!creating&&!uncertain,maxLength:128,onChanged:(text)=>name=text,
+                decoration:InputDecoration(labelText:channel?'Channel name':'Group name')),
+              const SizedBox(height:12),
+              TextField(enabled:!creating&&!uncertain,minLines:4,maxLines:6,maxLength:255,onChanged:(text)=>description=text,
+                decoration:const InputDecoration(labelText:'Description (optional)',alignLabelWithHint:true)),
+              Text('Created directly in your Telegram account. You can add a public username, photo and members from Manage after creation.',
+                style:const TextStyle(color:Colors.white60,height:1.4)),
+              if(creating)const Padding(padding:EdgeInsets.only(top:18),child:LinearProgressIndicator()),
+              if(error.isNotEmpty)Padding(padding:const EdgeInsets.only(top:16),
+                child:Text(error,style:const TextStyle(color:Colors.orangeAccent,height:1.4))),
+            ])),
+          ),
+        ),
+      )));
+      if(!_valid||!identical(session,_td)||created==null)return;
+      final id=created['id'] as int;
+      _ownedChannels[id]=true;
+      setState((){
+        _search.clear();_searchResults=[];_chatFilter='All';
+        _chats=[created!,..._chats.where((chat)=>chat['id']!=id)];
+      });
+      _communityNotice(channel?'Channel created on Telegram.':'Group created on Telegram.');
+      await _loadMessages(created);
+    }finally{if(_valid)setState(()=>_manageBusy=false);}
   }
   Future<void> _manageCommunity()async{
     final id=_chatId;

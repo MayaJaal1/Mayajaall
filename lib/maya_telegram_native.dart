@@ -138,6 +138,9 @@ class _TdSession {
           final guidance = MayaTelegramUi.registrationError(message);
           if (guidance != null) throw StateError(guidance);
         }
+        if(type=='createNewSupergroupChat'){
+          throw StateError(MayaTelegramUi.communityCreationError(code is int?code:null,message));
+        }
         throw StateError(code is int ? 'Telegram request failed (code $code)' : 'Telegram request failed');
       }
       return result;
@@ -2150,11 +2153,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if (_chatId == null && widget.groupsOnly)
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-          child: SizedBox(width: double.infinity, child: FilledButton.icon(
-            onPressed: _browseBusy || _manageBusy ? null : () => unawaited(_createCommunity(true)),
-            icon: const Icon(Icons.campaign_outlined),
-            label: const Text('New channel'),
-          )),
+          child: Row(children:[
+            Expanded(child:FilledButton.icon(
+              onPressed:_browseBusy||_manageBusy?null:()=>unawaited(_createCommunity(true)),
+              icon:const Icon(Icons.campaign_outlined),label:const Text('New channel'))),
+            const SizedBox(width:8),
+            Expanded(child:OutlinedButton.icon(
+              onPressed:_browseBusy||_manageBusy?null:()=>unawaited(_createCommunity(false)),
+              icon:const Icon(Icons.group_add_outlined),label:const Text('New group'))),
+          ]),
         ),
       if (_chatId == null)
         SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -2543,10 +2550,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               if (action == 'sync') {
                 await _syncTelegramContacts();
               } else {
-                await _createCommunity(false);
+                await _createCommunity(action=='channel');
               }
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'channel', child: Text('New channel')),
               PopupMenuItem(value: 'group', child: Text('New group')),
               PopupMenuItem(value: 'sync', child: Text('Sync contacts')),
             ],
