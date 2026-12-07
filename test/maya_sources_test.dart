@@ -194,6 +194,18 @@ void main() {
     expect(media?.format, 'mp4');
     expect(media?.url.host, 'cdn.example.com');
   });
+  test('OpenFile resolves rendered public video URLs and verifies bytes', () async {
+    final source = Uri.https('openfile.one', '/s/abcdefgh1234');
+    final client = MockClient((request) async {
+      if (request.url == source) return page('<div id="root"></div>');
+      expect(request.url.host, 'cdn.example.com');
+      return http.Response.bytes(mediaBytes, 200, headers: {'content-type':'video/mp4'});
+    });
+    final media = await MayaOpenFileResolver.resolve(source, client: client,
+      renderedLinks: (uri) async => ['blob:https://openfile.one/not-a-file','https://127.0.0.1/video.mp4','https://cdn.example.com/file']);
+    expect(media?.format, 'mp4');
+    expect(media?.url.host, 'cdn.example.com');
+  });
   test('OpenFile does not follow links on password-protected pages', () async {
     final source = Uri.https('openfile.one', '/s/abcdefgh1234');
     final client = MockClient((request) async {

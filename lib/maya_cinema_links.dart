@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:html/parser.dart' as html;
+import 'package:webview_flutter/webview_flutter.dart';
 import 'maya_cinema_media.dart';
 import 'maya_catalog_data.dart';
 
@@ -162,8 +163,87 @@ class MayaOpenFileResolver {
       const {'openfile.one', 'www.openfile.one'}.contains(uri.host) &&
       !uri.hasFragment && RegExp(r'^/s/[A-Za-z0-9_-]{8,128}/?$').hasMatch(uri.path);
 
-  static Future<MayaCinemaMedia?> resolve(Uri uri, {http.Client? client}) async {
+  static Future<MayaCinemaMedia?> resolve(Uri uri, {
+    http.Client? client, Future<List<String>> Function(Uri)? renderedLinks,
+  }) async {
     if (!isShareUri(uri)) return null;
-    return MayaCinemaLinkResolver.resolve([uri], source: uri, client: client);
+    final direct = await MayaCinemaLinkResolver.resolve([uri], source: uri, client: client);
+    if (direct != null) return direct;
+    if (client != null && renderedLinks == null) return null;
+    List<String> links;
+    try { links = await (renderedLinks ?? _readPublicPlayer)(uri); }
+    catch (_) { return null; }
+    final candidates = links.take(12).map((raw) => MayaCatalogProviders.publicMediaUri(raw, uri))
+      .whereType<Uri>().where((u) => u != uri);
+    if (candidates.isEmpty) return null;
+    return MayaCinemaLinkResolver.resolve(candidates, source: uri, client: client);
   }
+
+  // Read the ordinary rendered page; never export cookies or bypass login.
+  static Future<List<String>> _readPublicPlayer(Uri source) async {
+    final controller = WebViewController();
+    var failed = false;
+    try {
+      await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+      await controller.setNavigationDelegate(NavigationDelegate(
+        onNavigationRequest: (request) {
+          if (!request.isMainFrame) return NavigationDecision.navigate;
+          final next = Uri.tryParse(request.url);
+          return isShareUri(next) && next!.pathSegments[1] == source.pathSegments[1]
+              ? NavigationDecision.navigate : NavigationDecision.prevent;
+        },
+        onWebResourceError: (error) {
+          if (error.isForMainFrame == true) failed = true;
+        },
+      ));
+      await controller.loadRequest(source);
+      final deadline = DateTime.now().add(const Duration(seconds: 18));
+      while (!failed && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        try {
+          final raw = await controller.runJavaScriptReturningResult(_publicVideoScript)
+            .timeout(const Duration(seconds: 2));
+          dynamic decoded = jsonDecode(raw.toString());
+          if (decoded is String) decoded = jsonDecode(decoded);
+          if (decoded is! Map) continue;
+          if (decoded['blocked'] == true) return const [];
+          final links = decoded['links'];
+          if (links is List && links.isNotEmpty) return links.whereType<String>().toList();
+        } catch (_) {}
+      }
+      return const [];
+    } finally {
+      try { await controller.loadHtmlString('<html></html>').timeout(const Duration(seconds: 2)); } catch (_) {}
+    }
+  }
+
+  static const _publicVideoScript = r'''
+(() => {
+  const result = {blocked:false, links:[]};
+  if (!['openfile.one','www.openfile.one'].includes(location.hostname) ||
+      !location.pathname.startsWith('/s/')) return JSON.stringify(result);
+  if (document.querySelector('input[type="password"],form[action*="login"],.cf-turnstile,.g-recaptcha,.h-captcha,[data-sitekey]') ||
+      /verify you are human|access denied|password required/i.test(document.title)) {
+    result.blocked=true; return JSON.stringify(result);
+  }
+  const add = raw => {
+    try {
+      const url = new URL(raw, location.href);
+      if (url.protocol !== 'https:' || url.username || url.password || url.hash ||
+          /(^|[/_.-])(ads?|vast|preroll)([/_.-]|$)/i.test(url.pathname)) return;
+      if (!result.links.includes(url.href)) result.links.push(url.href);
+    } catch (_) {}
+  };
+  for (const v of document.querySelectorAll('video')) {
+    if (v.mediaKeys) { result.blocked=true; result.links=[]; return JSON.stringify(result); }
+    if (v.closest('.video-ads,.ima-ad-container,.vjs-ad-playing,.jw-flag-ads,.plyr--ads')) continue;
+    if (v.currentSrc) add(v.currentSrc);
+    if (v.getAttribute('src')) add(v.getAttribute('src'));
+    for (const s of v.querySelectorAll('source[src]')) add(s.getAttribute('src'));
+  }
+  for (const a of document.querySelectorAll('a[download][href],a#downloadbtn[href],a.download-button[href]')) add(a.href);
+  for (const meta of document.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"]')) add(meta.content);
+  return JSON.stringify(result);
+})()
+''';
 }

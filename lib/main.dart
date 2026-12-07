@@ -8109,11 +8109,13 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   }
 
   Future<void> _prepareOpenFile() async {
-    if (!mounted) return;
-    setState(() { _isResolving = true; _resolveError = ''; });
+    if (!mounted || _isResolving) return;
+    setState(() { _isResolving = true; _resolveError = ''; _streamUrl = ''; });
     MayaCinemaMedia? media;
+    var sessionValid = false;
     try {
-      if (await SecurityGuard.validateSession()) {
+      sessionValid = await SecurityGuard.validateSession();
+      if (sessionValid) {
         media = await MayaOpenFileResolver.resolve(Uri.parse(widget.targetUrl));
       }
     } catch (_) {}
@@ -8123,7 +8125,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       _isResolving = false;
       _openFileMedia = result;
       if (result == null) {
-        _resolveError = 'OpenFile did not provide a public playable video. Reopen the link to retry.';
+        _resolveError = sessionValid
+          ? 'OpenFile did not return a supported public video. Try again.'
+          : 'Session verification unavailable. Check your connection and try again.';
         return;
       }
       _streamUrl = result.url.toString();
@@ -8637,6 +8641,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           const SizedBox(height:12),
           if(widget.localTelegramPlayer==null||widget.localTelegramPlayer!.telegramAdsAllowed) const MayaAdSlot(key:ValueKey('waiting_above_play')),
           const SizedBox(height:8),
+          if (_isOpenFile && _resolveError.isNotEmpty)
+             OutlinedButton.icon(onPressed: _prepareOpenFile, icon: const Icon(Icons.refresh), label: const Text('RETRY OPENFILE')),
           Text(canPlay?'Tap Play on the preview to watch.':_resolveError.isNotEmpty?'Video unavailable.':_isResolving?'Loading video details…':'Preparing your video…',
             textAlign:TextAlign.center,style:const TextStyle(color:Colors.white60,fontSize:12)),
           const SizedBox(height:12),
