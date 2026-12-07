@@ -69,6 +69,9 @@ class _TdSession {
   String auth = '';
   String deliveryHint = '';
   bool smsCodeExpected = false;
+  bool telegramCodeExpected = false;
+  bool nextCodeIsSms = false;
+  static const _smsCodeTypes = ['authenticationCodeTypeSms', 'authenticationCodeTypeSmsWord', 'authenticationCodeTypeSmsPhrase'];
   DateTime? resendAfter;
   bool resendAvailable = false;
   Map? registrationTerms;
@@ -106,15 +109,20 @@ class _TdSession {
 
   void _auth(String value, [Map? details]) {
     auth = value;
-    if (value != 'authorizationStateWaitCode') smsCodeExpected = false;
+    if (value != 'authorizationStateWaitCode') {
+      smsCodeExpected = false;
+      telegramCodeExpected = false;
+      nextCodeIsSms = false;
+    }
     if (value != 'authorizationStateReady') syncedContactNames.clear();
     if (details != null) {
       deliveryHint = MayaTelegramUi.otpHint(details);
       final info = details['code_info'];
       final codeType = info is Map ? info['type'] : null;
-      smsCodeExpected = value == 'authorizationStateWaitCode' &&
-          codeType is Map &&
-          const ['authenticationCodeTypeSms', 'authenticationCodeTypeSmsWord', 'authenticationCodeTypeSmsPhrase', 'authenticationCodeTypeFirebaseAndroid', 'authenticationCodeTypeFirebaseIos'].contains(codeType['@type']);
+      final nextCodeType = info is Map ? info['next_type'] : null;
+      smsCodeExpected = value == 'authorizationStateWaitCode' && codeType is Map && _smsCodeTypes.contains(codeType['@type']);
+      telegramCodeExpected = value == 'authorizationStateWaitCode' && codeType is Map && codeType['@type'] == 'authenticationCodeTypeTelegramMessage';
+      nextCodeIsSms = value == 'authorizationStateWaitCode' && nextCodeType is Map && _smsCodeTypes.contains(nextCodeType['@type']);
       resendAvailable = value == 'authorizationStateWaitEmailCode' ||
           (value == 'authorizationStateWaitCode' && info is Map && info['next_type'] is Map);
       final seconds = info is Map && info['timeout'] is int ? info['timeout'] as int : 0;
@@ -2721,6 +2729,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   @override Widget build(BuildContext context){
     final phone=_state=='authorizationStateWaitPhoneNumber';
     final smsOtp = _state == 'authorizationStateWaitCode' && _td.smsCodeExpected;
+    final telegramOtp = _state == 'authorizationStateWaitCode' && _td.telegramCodeExpected;
+    final smsFallback = _state == 'authorizationStateWaitCode' && _td.nextCodeIsSms;
+    final hindi = Localizations.localeOf(context).languageCode == 'hi';
     final password=_state=='authorizationStateWaitPassword';
     final email=_state=='authorizationStateWaitEmailAddress';
     final registration = _state == 'authorizationStateWaitRegistration';
@@ -2868,8 +2879,21 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             )),
             if (phone) const Padding(padding: EdgeInsets.only(top: 12), child: Text('New here? Use the same Continue button. If your number is not registered, account setup will open after verification.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
             if (_state == 'authorizationStateWaitCode' || _state == 'authorizationStateWaitEmailCode') ...[
-              Padding(padding: const EdgeInsets.only(top: 12), child: Text(smsOtp ? 'Telegram is sending an SMS. Tap the verification code suggested by your keyboard or Android autofill, then tap Verify and continue. If no suggestion appears, enter the SMS code manually.' : _td.deliveryHint.isEmpty ? 'Check the delivery method shown by Telegram, then enter the code here.' : _td.deliveryHint, textAlign: TextAlign.center)),
-              if (_td.resendAvailable)
+              if (smsOtp || telegramOtp)
+                Padding(padding: const EdgeInsets.only(top: 14), child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Icon(smsOtp ? Icons.sms_outlined : Icons.send_rounded, color: AppThemes.kGreen),
+                  const SizedBox(width: 8),
+                  Flexible(child: Text(smsOtp ? (hindi ? 'OTP मोबाइल SMS पर भेजा गया है' : 'Code sent by SMS') : (hindi ? 'OTP Telegram ऐप में भेजा गया है' : 'Code sent to Telegram'), style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white))),
+                ])),
+              Padding(padding: const EdgeInsets.only(top: 12), child: Text(smsOtp ? (hindi ? 'कीबोर्ड में दिख रहा OTP चुनें और Verify दबाएँ। नहीं दिखे तो मोबाइल के SMS से कोड डालें।' : 'Tap the code suggested by your keyboard, then tap Verify. If there is no suggestion, enter the code from your SMS.') : telegramOtp ? (hindi ? 'Telegram ऐप में Telegram की आधिकारिक चैट खोलें। वहाँ से कोड लेकर यहाँ डालें।' : 'Open the official Telegram chat on a device where you are already logged in. Enter the code here.') : _td.deliveryHint.isEmpty ? 'Check the delivery method shown by Telegram, then enter the code here.' : _td.deliveryHint, textAlign: TextAlign.center)),
+              if (smsFallback) ...[
+                const SizedBox(height: 12),
+                SizedBox(width: double.infinity, child: OutlinedButton.icon(
+                  onPressed: _busy || _resendSeconds > 0 ? null : _resendCode,
+                  icon: const Icon(Icons.sms_outlined),
+                  label: Text(_resendSeconds > 0 ? (hindi ? 'SMS के लिए ${_resendSeconds}s रुकें' : 'SMS available in ${_resendSeconds}s') : (hindi ? 'SMS से OTP मँगाएँ' : 'Send code by SMS')),
+                )),
+              ] else if (_td.resendAvailable)
                 TextButton.icon(onPressed: _busy || _resendSeconds > 0 ? null : _resendCode,
                   icon: const Icon(Icons.refresh_rounded, size: 18),
                   label: Text(_resendSeconds > 0 ? 'Resend code in ${_resendSeconds}s' : 'Resend verification code'))
