@@ -34,6 +34,8 @@ class MayaAds {
   static bool configuring = false;
   static String sdkStatus = 'Not initialized';
   static final deliveryStatus = ValueNotifier<String>('No ad request yet');
+  static final probeStatus = ValueNotifier<String>('Not checked yet');
+  static DateTime? lastProbeAt;
   // Separate playback diagnostics from banner callbacks. Keep a bounded, local-only history.
   static final videoStatus = ValueNotifier<String>('No video ad attempted');
   static final videoHistory = ValueNotifier<List<String>>(<String>[]);
@@ -148,6 +150,11 @@ class MayaAds {
     await p.setBool(_consentKey, allowed);
     consent = allowed;
     if (!allowed) _qualifiedExit = null;
+    if (!allowed) {
+      slotStatuses.value = <String, String>{};
+      probeStatus.value = 'Not checked for current privacy choice';
+      lastProbeAt = null;
+    }
     if (_startPermitted || _inmobiPermitted || !allowed) await _configure(allowed); else changes.value++;
   }
   static Future<bool> retryAds() async {
@@ -162,7 +169,9 @@ class MayaAds {
       return false;
     }
     _lastManualRetry = now;
-    await _configure(true);
+    slotStatuses.value = <String, String>{};
+    // A ready SDK does not need to be reinitialized to recreate visible slots.
+    if (!sdkReady) await _configure(true);
     if (!canShow) return false;
     retryGeneration++;
     changes.value++;
@@ -171,10 +180,15 @@ class MayaAds {
   static Future<String> checkStartDelivery() async {
     await load();
     if (!canShow || !_startPermitted) return 'Start.io unavailable or not permitted';
+    probeStatus.value = 'Checking live interstitial delivery…';
+    String outcome;
     try {
-      return await _bridge.invokeMethod<String>('checkStartDelivery').timeout(const Duration(seconds: 35))
+      outcome = await _bridge.invokeMethod<String>('checkStartDelivery').timeout(const Duration(seconds: 35))
         ?? 'No diagnostic result returned';
-    } catch (_) { return 'Delivery check unavailable. Verify connection and installed version.'; }
+    } catch (_) { outcome = 'Delivery check unavailable. Verify connection and installed version.'; }
+    lastProbeAt = DateTime.now();
+    probeStatus.value = outcome;
+    return outcome;
   }
   static bool _videoTransitionBusy = false;
   static bool _visibleRoute(BuildContext context) => context.mounted &&
@@ -335,13 +349,18 @@ class _AdsSettingsState extends State<_AdsSettings> {
         OutlinedButton(onPressed: busy ? null : () => _choose(false), child: const Text('Decline optional ad data processing')),
       ],
       if (busy) const LinearProgressIndicator(),
-      if (message.isNotEmpty) Text(message, style: const TextStyle(color: Colors.white70)),
+      if (message.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: SelectableText(message, style: const TextStyle(color: Colors.white70))),
       const SizedBox(height: 24),
-      const Text('Start.io delivery diagnostics (local)', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
+      const Text('Start.io • Advertising status', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700)),
+      const Text('SDK ready means the SDK can request ads, not that an advertiser has returned one. No-fill or network errors can still occur.', style: TextStyle(color: Colors.white70, height: 1.4)),
+      const SizedBox(height: 12),
       SelectableText(MayaAds.eligibilityStatus),
       SelectableText('Build: ads ${MayaAds.enabled ? 'enabled' : 'disabled'} · Start.io ${MayaAds.startEnabled ? 'enabled' : 'disabled'}'),
       ValueListenableBuilder<String>(valueListenable: MayaAds.deliveryStatus,
         builder: (_, status, __) => SelectableText(status)),
+      const SizedBox(height: 12),
+      const Text('Recent ad placement results', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+      const Text('Results are recorded on the screens where ads are requested; they are not live impressions on this settings page.', style: TextStyle(color: Colors.white54, fontSize: 12)),
       ValueListenableBuilder<Map<String, String>>(valueListenable: MayaAds.slotStatuses,
         builder: (_, slots, __) => SelectableText(slots.isEmpty ? 'No visible ad slot requested yet.' :
           slots.entries.map((e) => '${e.key}: ${e.value}').join('\n'),
@@ -350,7 +369,7 @@ class _AdsSettingsState extends State<_AdsSettings> {
         setState(() { busy = true; message = ''; });
         try {
           final ready = await MayaAds.retryAds();
-          if (mounted) setState(() => message = ready ? 'SDK ready. Return to a screen with an ad slot.' :
+          if (mounted) setState(() => message = ready ? 'Connection ready. Return to Home or the player to refresh visible ad slots. Delivery depends on Start.io inventory.' :
             'Ad retry unavailable or unsuccessful. Check status above; retry after 60 seconds.');
         } finally { if (mounted) setState(() => busy = false); }
       }, child: const Text('Retry Start.io connection')),
@@ -359,7 +378,17 @@ class _AdsSettingsState extends State<_AdsSettings> {
         final outcome = await MayaAds.checkStartDelivery();
         if (mounted) setState(() { busy = false; message = outcome; });
       }, child: const Text('Check real Start.io delivery')),
-      const Text('Checks live interstitial delivery without showing an ad. Banner availability can differ. Smart OTA test 1.', style: TextStyle(color: Colors.white54, fontSize: 12)),
+      ValueListenableBuilder<String>(valueListenable: MayaAds.probeStatus, builder: (_, result, __) => Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: const Color(0xff14221c), borderRadius: BorderRadius.circular(12)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Latest real delivery check', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6), SelectableText(result),
+          if (MayaAds.lastProbeAt != null) Text('Checked: ${MayaAds.lastProbeAt!.toLocal()}', style: const TextStyle(color: Colors.white54, fontSize: 12)),
+        ]),
+      )),
+      const SizedBox(height: 8),
+      const Text('This checks an actual interstitial request without displaying it. Banner availability may differ. If requests fail on both Wi-Fi and mobile data, verify app approval, app ID and delivery status in the Start.io publisher dashboard.', style: TextStyle(color: Colors.white54, fontSize: 12)),
       const SizedBox(height: 20),
       const Text('Playback ad diagnostics (local)', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
       ValueListenableBuilder<List<String>>(
@@ -478,8 +507,10 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
         _record(MayaAds.deliveryStatus.value);
       }
       if (call.method == 'sdkRetry') {
-        // Start.io owns banner retry timing; do not tear down a retrying view.
+        // Start.io owns banner retry timing; do not request a second ad from this callback.
         _timeout?.cancel();
+        // Keep the native view attached. The next SDK callback can recover the slot.
+        if (_creativeLoaded) setState(() => _creativeLoaded = false);
       }
       if (call.method == 'loaded') {
         _timeout?.cancel();
