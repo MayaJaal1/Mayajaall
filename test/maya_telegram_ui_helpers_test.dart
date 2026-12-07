@@ -1,6 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_telegram_ui_helpers.dart';
 void main(){
+  test('device-local Telegram reference preserves account and message identity',(){
+    final uri=MayaTelegramUi.historyReference(123,-100123456,1048576)!;
+    final parsed=MayaTelegramUi.parseHistoryReference(uri)!;
+    expect(parsed.account,123);expect(parsed.chat,-100123456);expect(parsed.message,1048576);
+    expect(MayaTelegramUi.parseHistoryReference(Uri.parse('https://history/123/-100123456/1048576')),isNull);
+    expect(MayaTelegramUi.historyReference(0,1,2),isNull);
+  });
   test('recent searches are unique, ordered and bounded',(){
     expect(MayaTelegramUi.recentSearches(['Movies','News'],' movies '),['movies','News']);
     expect(MayaTelegramUi.recentSearches(List.generate(25,(i)=>'Search '+i.toString()),'new').length,20);

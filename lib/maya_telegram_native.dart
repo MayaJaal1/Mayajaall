@@ -2453,6 +2453,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }catch(_){await range.close();rethrow;}
   }
   Future<Map<String,dynamic>> _resolvePremiereMessage() async {
+    // Device-local history references never enter the MayaJaal backend.
+    final local=MayaTelegramUi.parseHistoryReference(Uri.tryParse(widget.messageUrl));
+    if(local!=null){
+      final me=await _td.request('getMe',const {},const Duration(seconds:8));
+      if(!_valid||me['id']!=local.account)throw StateError('Telegram video access unavailable: sign in to the original Telegram account');
+      final message=await _td.request('getMessage',{'chat_id':local.chat,'message_id':local.message},const Duration(seconds:12));
+      if(!_valid||message['id']!=local.message||message['chat_id']!=local.chat)throw StateError('Telegram video access unavailable');
+      return {'message':message};
+    }
     // Use only the viewer's existing Telegram permissions; no join requests.
     final info=await _td.request('getMessageLinkInfo',{'url':widget.messageUrl}, const Duration(seconds: 12));
     if(!_valid)throw StateError('Screen closed');
@@ -2506,7 +2515,17 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final share = widget.shareVideo ?? (sourceChat is int && sourceMessage is int
           ? (BuildContext page) => _copyVideoPostLink(page, sourceChat, sourceMessage, typed)
           : null);
+      String historySource='';
+      if(sourceChat is int&&sourceMessage is int){
+        try {
+          final me=await _td.request('getMe',const {},const Duration(seconds:5));
+          if(!_valid||generation!=_videoOpenGeneration||!identical(_range,range))return;
+          if(me['id'] is int)historySource=MayaTelegramUi.historyReference(me['id'] as int,sourceChat,sourceMessage)?.toString()??'';
+        }catch(_){}
+      }
+      if(!_valid||generation!=_videoOpenGeneration||!identical(_range,range))return;
       final player = NativeVideoPlayerScreen(
+        telegramHistorySource:historySource,
         videoUrl: url.toString(), title: title,
         uploader: _chatTitle.isNotEmpty ? _chatTitle : 'Telegram',
         sourcePageUrl: '', videoId: '', privateTelegram: true,

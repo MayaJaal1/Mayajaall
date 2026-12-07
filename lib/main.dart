@@ -1037,6 +1037,9 @@ Widget buildMediaThumbnail(
   void Function(String base64Thumb)? onFrameCaptured,
 }) {
   final cinemaSource=Uri.tryParse(sourceUrl);
+  if(MayaTelegramUi.parseHistoryReference(cinemaSource)!=null){
+    return const ColoredBox(color:Colors.black,child:Center(child:Icon(Icons.play_circle_outline,color:AppThemes.kGreen)));
+  }
   if(loopPreview&&cinemaSource!=null&&MayaCatalogSource.isWatchUri(cinemaSource))return MayaCinemaLoopPreview(source:cinemaSource,title:title,poster:thumb??'',fit:fit);
   if (loopPreview && (videoUrl.isNotEmpty || _isSocialLink(sourceUrl))) {
     return VideoLoopThumbnail(
@@ -3631,6 +3634,7 @@ class WatchHistory {
 
   static DatabaseReference get _rtdb => FirebaseDatabase.instance.ref();
 
+  static bool isLocalTelegram(Map item)=>MayaTelegramUi.parseHistoryReference(Uri.tryParse(item['url']?.toString()??''))!=null;
   static String recordKey(Map<String, dynamic> item) {
     final url = item['url']?.toString() ?? '';
     if (_isSocialLink(url)) return MayaCommunityApi.videoKey('', url);
@@ -3800,6 +3804,7 @@ class WatchHistory {
   }
 
   static Future<void> syncWatchRecordCloud(Map<String, dynamic> item) {
+    if(isLocalTelegram(item))return Future<void>.value();
     final uid = _uid;
     final next = _cloudWriteChain.then((_) async {
       if (uid == 'guest' || _uid != uid) return;
@@ -3837,6 +3842,7 @@ class WatchHistory {
     bool isAdd,
   ) async {
     savedChanges.value++;
+    if(isLocalTelegram(item))return;
     final uid = _uid;
     if (uid == 'guest') return;
     try {
@@ -3871,6 +3877,7 @@ class WatchHistory {
     bool savedChanged = false;
 
     for (final item in history) {
+      if(isLocalTelegram(item))continue;
       final id = (item['id'] ?? '').toString();
       final title = (item['title'] ?? '').toString();
       if (id.isNotEmpty && VideoNameResolver.isBadTitle(title, id)) {
@@ -3883,6 +3890,7 @@ class WatchHistory {
     }
 
     for (final item in saved) {
+      if(isLocalTelegram(item))continue;
       final id = (item['id'] ?? '').toString();
       final title = (item['title'] ?? '').toString();
       if (id.isNotEmpty && VideoNameResolver.isBadTitle(title, id)) {
@@ -11647,8 +11655,8 @@ class _SavedVideosScreenState extends State<SavedVideosScreen> {
           if (mounted) {
             setState(() {
               _saved = WatchHistory.mergeRecords(
-                cloudList,
-                limit: cloudList.length,
+                [...cloudList,...WatchHistory.localRecords(prefs,key).where(WatchHistory.isLocalTelegram)],
+                limit: cloudList.length+WatchHistory.localRecords(prefs,key).where(WatchHistory.isLocalTelegram).length,
               );
               _loading = false;
             });
@@ -11882,7 +11890,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     setState(() => _history.removeAt(index));
     await prefs.setString(key, jsonEncode(_history));
 
-    if (uid != null && uid != 'guest') {
+    if (uid != null && uid != 'guest' && !WatchHistory.isLocalTelegram(item)) {
       final safeKey = (item['id'] ?? '').toString();
       if (safeKey.isNotEmpty) {
         await FirebaseDatabase.instance
@@ -11942,10 +11950,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           backgroundColor: AppThemes.kCardBg,
           content: Text(
-            '✅ Video Saved to Cloud!',
+            WatchHistory.isLocalTelegram(item)?'Telegram video saved on this device.':'✅ Video Saved to Cloud!',
             style: TextStyle(color: AppThemes.kGreen),
           ),
         ),
@@ -12675,6 +12683,12 @@ Duration _mayaSourceDuration(dynamic seconds, [String label = '']) {
 
 Widget _mayaPlaybackEntry(String source) {
   final local = Uri.tryParse(source);
+  if(MayaTelegramUi.parseHistoryReference(local)!=null){
+    final uid=FirebaseAuth.instance.currentUser?.uid;
+    if(uid!=null)return MayaTelegramNativeScreen(uid:uid,messageUrl:source,title:'Telegram video',videosOnly:true);
+    return const Scaffold(body:Center(child:Text('Sign in to open saved Telegram videos.')));
+  }
+  if(MayaTelegramUi.postLink(local)!=null)return _mayaLinkScreen(source);
   if (_mayaCatalogShareId(local) != null || (local != null && _isMayaCatalogAlias(local))) {
     return _mayaLinkScreen(source);
   }
@@ -12718,6 +12732,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final String playbackFormat;
   final bool startFullscreen;
   final bool privateTelegram;
+  final String telegramHistorySource;
   final Future<void> Function(BuildContext)? onTelegramShare;
   final bool telegramAdsAllowed;
   final bool restorePaused;
@@ -12745,6 +12760,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.playbackFormat = '',
     this.startFullscreen = false,
     this.privateTelegram = false,
+    this.telegramHistorySource='',
     this.onTelegramShare,
     this.telegramAdsAllowed=false,
     this.restorePaused=false,
@@ -13135,7 +13151,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     if (_cinema) unawaited(_loadNextEpisode());
     if (widget.startFullscreen) WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)_toggleSmartFullscreen();});
-    if (!widget.privateTelegram && !_channelVideo) _loadUserPrefs();
+    if ((!widget.privateTelegram && !_channelVideo)||widget.telegramHistorySource.isNotEmpty) _loadUserPrefs();
     if (!widget.privateTelegram) unawaited(_loadCommunity());
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => unawaited(_startInitialPlayback()),
@@ -13301,10 +13317,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
   }
 
+  Map<String,dynamic> get _telegramHistoryRecord {
+    final ref=MayaTelegramUi.parseHistoryReference(Uri.tryParse(widget.telegramHistorySource));
+    return {'url':widget.telegramHistorySource,'id':ref==null?'':'tg_local_'+ref.account.toString()+'_'+ref.chat.toString()+'_'+ref.message.toString(),
+      'title':widget.title,'uploader':'Telegram','thumbnail':'','streamUrl':'','time':DateTime.now().toIso8601String()};
+  }
   Future<void> _recordStarted() async {
     if (_recordedPlayback) return;
     _recordedPlayback = true;
-    if (widget.privateTelegram) return;
+    if (widget.privateTelegram) {
+      if(widget.telegramHistorySource.isNotEmpty&&FirebaseAuth.instance.currentUser?.uid==_watchOwner)await WatchHistory.recordPlayback(_telegramHistoryRecord);
+      return;
+    }
     if (_channelVideo) {
       unawaited(
         MayaChannelsApi.request(
@@ -13583,7 +13607,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         (FirebaseAuth.instance.currentUser?.uid ?? 'guest') == uid;
     final prefs = await SharedPreferences.getInstance();
     final key = 'watch_history_v2_$uid';
-    final current = WatchHistory.recordKey({
+    final current = WatchHistory.recordKey(widget.privateTelegram?_telegramHistoryRecord:{
       'id': widget.videoId, 'url': widget.sourcePageUrl,
     });
     List<Map<String, dynamic>> visible(Iterable<Map<String, dynamic>> rows) =>
@@ -13624,7 +13648,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           ).any(
             (item) =>
                 WatchHistory.recordKey(item) ==
-                WatchHistory.recordKey({
+                WatchHistory.recordKey(widget.privateTelegram?_telegramHistoryRecord:{
                   'id': widget.videoId,
                   'url': widget.sourcePageUrl,
                 }),
@@ -15037,7 +15061,23 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _toggleSave() async {
-    if(widget.privateTelegram)return;
+    if(widget.privateTelegram){
+      final uid=FirebaseAuth.instance.currentUser?.uid;
+      if(uid==null||uid!=_watchOwner||widget.telegramHistorySource.isEmpty)return;
+      final item=_telegramHistoryRecord;
+      final prefs=await SharedPreferences.getInstance();
+      if(!mounted||FirebaseAuth.instance.currentUser?.uid!=uid)return;
+      final key='saved_videos_v1_$uid';
+      final rows=WatchHistory.localRecords(prefs,key);
+      final id=WatchHistory.recordKey(item);
+      final existed=rows.any((r)=>WatchHistory.recordKey(r)==id);
+      rows.removeWhere((r)=>WatchHistory.recordKey(r)==id);
+      if(!existed)rows.insert(0,{...item,'savedAt':DateTime.now().millisecondsSinceEpoch});
+      await prefs.setString(key,jsonEncode(rows));
+      WatchHistory.savedChanges.value++;
+      if(mounted&&FirebaseAuth.instance.currentUser?.uid==uid){setState(()=>_isSaved=!existed);_showFeedback(existed?'Removed from saved videos':'Telegram video saved on this device');}
+      return;
+    }
     if (_channelVideo) {
       try {
         await MayaChannelsApi.request(
@@ -15558,6 +15598,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ),
                 const SizedBox(height: 12),
+                if(widget.privateTelegram&&widget.telegramHistorySource.isNotEmpty)Row(children:[
+                  _playerAction(_isSaved?Icons.bookmark:Icons.bookmark_outline,tr('save'),_toggleSave,active:_isSaved),
+                ]),
                 if (!widget.privateTelegram) Row(
                   children: [
                     _playerAction(

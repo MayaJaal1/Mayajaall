@@ -25,6 +25,19 @@ class MayaTelegramCountry {
   }
 }
 class MayaTelegramUi{
+  static Uri? historyReference(int account,int chat,int message){
+    if(account<=0||chat==0||message<=0)return null;
+    return Uri(scheme:'maya-telegram',host:'history',path:'/'+account.toString()+'/'+chat.toString()+'/'+message.toString());
+  }
+  static ({int account,int chat,int message})? parseHistoryReference(Uri? uri){
+    if(uri==null||uri.scheme!='maya-telegram'||uri.host!='history'||uri.userInfo.isNotEmpty||uri.hasPort||uri.hasQuery||uri.hasFragment||uri.pathSegments.length!=3)return null;
+    final parts=uri.pathSegments.map((v)=>int.tryParse(v)).toList();
+    if(parts.any((x)=>x==null))return null;
+    final a=parts[0]!,c=parts[1]!,m=parts[2]!;
+    if(a<=0||c==0||m<=0)return null;
+    return (account:a,chat:c,message:m);
+  }
+
   static List<String> recentSearches(Iterable<String> previous,String query){
     final clean=query.trim();
     if(clean.length<2)return previous.take(20).toList();
