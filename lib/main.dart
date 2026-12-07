@@ -15150,7 +15150,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     showModalBottomSheet<void>(context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,builder:(sheet)=>SafeArea(child:ConstrainedBox(
       constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(sheet).height*.7),child:ListView(shrinkWrap:true,children:[
         ListTile(title:Text(language?'Available language editions':'Available source qualities'),subtitle:const Text('Separate source files · language labels from Telegram captions')),
-        if(language)ListTile(leading:const Icon(Icons.audiotrack),title:const Text('Audio tracks in current video'),onTap:(){Navigator.pop(sheet);_showActualAudioTracks();}),
+        if(language)ListTile(leading:const Icon(Icons.music_note),title:const Text('Audio tracks in current video'),onTap:(){Navigator.pop(sheet);_showActualAudioTracks();}),
         for(final row in ordered)ListTile(
           title:Text(language?_premiereLanguageLabel(row):_premiereQualityLabel(row)),
           subtitle:Text('${language?_premiereQualityLabel(row):_premiereLanguageLabel(row)} · ${((row['size'] as num? ?? 0)/1048576).toStringAsFixed(0)} MiB'),

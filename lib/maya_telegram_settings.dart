@@ -31,14 +31,14 @@ extension _MayaGramSettings on _MayaTelegramNativeScreenState {
               ('profile','Edit profile',Icons.edit_outlined),
               ('notifications','Notifications and sounds',Icons.notifications_outlined),
               ('privacy','Privacy and security',Icons.shield_outlined),
-              ('sessions','Active sessions',Icons.devices_outlined),
-              ('storage','Telegram cache',Icons.storage_outlined),
+              ('sessions','Active sessions',Icons.phone_android_outlined),
+              ('storage','Telegram cache',Icons.sd_storage_outlined),
               ('search','Clear recent searches',Icons.history),
-              ('proxy','Connection and proxy',Icons.lan_outlined),
+              ('proxy','Connection and proxy',Icons.link),
             ])ListTile(leading:Icon(entry.$3,color:AppThemes.kGreen),title:Text(entry.$2),
               trailing:const Icon(Icons.chevron_right),onTap:()=>Navigator.pop(page,entry.$1)),
             const Divider(),
-            ListTile(leading:const Icon(Icons.account_circle_outlined),title:Text(name),subtitle:const Text('Current Telegram account'),trailing:const Icon(Icons.check,color:AppThemes.kGreen)),
+            ListTile(leading:const Icon(Icons.person_outline),title:Text(name),subtitle:const Text('Current Telegram account'),trailing:const Icon(Icons.check,color:AppThemes.kGreen)),
             ListTile(leading:const Icon(Icons.logout,color:Colors.redAccent),title:const Text('Log out',style:TextStyle(color:Colors.redAccent)),onTap:()=>Navigator.pop(page,'logout')),
           ])),
         )));
@@ -70,7 +70,7 @@ extension _MayaGramSettings on _MayaTelegramNativeScreenState {
 
   Future<void> _editMayaGramProfile(_TdSession session,Map<String,dynamic> me,String username)async{
     final selection=await showModalBottomSheet<String>(context:context,builder:(sheet)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
-      for(final entry in const [('name','Edit name',Icons.person_outline),('username','Edit username',Icons.alternate_email),('bio','Edit bio',Icons.notes),('photo','Change profile photo',Icons.photo_camera_outlined)])
+      for(final entry in const [('name','Edit name',Icons.person_outline),('username','Edit username',Icons.email_outlined),('bio','Edit bio',Icons.description_outlined),('photo','Change profile photo',Icons.photo_camera_outlined)])
         ListTile(leading:Icon(entry.$3),title:Text(entry.$2),onTap:()=>Navigator.pop(sheet,entry.$1)),
     ])));
     if(selection==null||!_settingsValid(session))return;
@@ -157,7 +157,7 @@ extension _MayaGramSettings on _MayaTelegramNativeScreenState {
     final id=await Navigator.of(context).push<int>(MaterialPageRoute(builder:(page)=>Scaffold(
       appBar:AppBar(title:Text('Active sessions · '+rows.length.toString())),
       body:ListView(children:[
-        for(final row in rows)ListTile(leading:const Icon(Icons.devices_outlined),
+        for(final row in rows)ListTile(leading:const Icon(Icons.phone_android_outlined),
           title:Text((row['device_model']??'Device').toString()+' · '+(row['application_name']??'Telegram').toString()),
           subtitle:Text(row['is_current']==true?'Current session':((row['platform']??'').toString()+' '+(row['system_version']??'').toString()).trim()),
           trailing:row['is_current']==true?const Icon(Icons.check,color:AppThemes.kGreen):const Icon(Icons.logout),
