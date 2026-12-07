@@ -1669,6 +1669,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
   Timer? _refresh,_motion;
   String? _uid;
   bool _busy=false,_foreground=true,_touching=false,_reduce=false;
+  bool _motionForward=true;
   int _generation=0;
   @override void initState(){
     super.initState();
@@ -1691,11 +1692,10 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       final p=_scroll.position;
       if(!p.hasContentDimensions||p.maxScrollExtent<=0||p.isScrollingNotifier.value)return;
       if(_items.length<2)return;
-      final cycle=_items.length*112.0;
-      // Decreasing the scroll offset moves posters from left to right.
-      // Repeated identical cycles make the wrap visually continuous.
-      if(p.maxScrollExtent<cycle*2)return;
-      final x=p.pixels<=1.0?cycle+p.pixels-1.0:p.pixels-1.0;
+      // Bounce the single set of unique titles rather than cloning cards.
+      if(p.pixels<=1.0)_motionForward=true;
+      if(p.pixels>=p.maxScrollExtent-1.0)_motionForward=false;
+      final x=p.pixels+(_motionForward?1.0:-1.0);
       _scroll.jumpTo(x.clamp(0.0,p.maxScrollExtent).toDouble());
     });
   }
@@ -1769,13 +1769,12 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
           child:Text('No verified releases available yet',style:TextStyle(fontSize:12,color:Colors.white60))))),
         if(_items.isNotEmpty) Padding(padding:const EdgeInsets.fromLTRB(12,0,12,4),child:Align(alignment:Alignment.centerLeft,child:Text('TOP 12 · LATEST VERIFIED RELEASES',style:const TextStyle(color:AppThemes.kDimGreen,fontSize:10,fontWeight:FontWeight.w700,letterSpacing:.6)))),
         if(_items.isNotEmpty) Expanded(child:LayoutBuilder(builder:(context,box){
-          final repeat=_items.length<2?1:(box.maxWidth/(_items.length*112)).ceil()+4;
           return Listener(
             onPointerDown:(_)=>_touching=true,onPointerUp:(_)=>_touching=false,onPointerCancel:(_)=>_touching=false,
             child:ListView.builder(controller:_scroll,scrollDirection:Axis.horizontal,
               padding:const EdgeInsets.only(left:10,right:10,bottom:7),itemExtent:112,
-              itemCount:_items.length*repeat,itemBuilder:(context,index){
-                final row=_items[index%_items.length];final id=row['id'] as String;final version=row['thumbnailVersion']?.toString()??'0';
+              itemCount:_items.length,itemBuilder:(context,index){
+                final row=_items[index];final id=row['id'] as String;final version=row['thumbnailVersion']?.toString()??'0';
                 return AnimatedBuilder(animation:_scroll,builder:(context,child){
                   final offset=_scroll.hasClients?_scroll.offset:0.0;
                   final x=index*112.0-offset;
