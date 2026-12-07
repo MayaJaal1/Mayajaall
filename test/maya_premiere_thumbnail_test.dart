@@ -6,6 +6,18 @@ import 'package:http/testing.dart';
 import 'package:mayajaal/maya_premiere_thumbnail.dart';
 
 void main(){
+  test('yearless Fauda series has one poster across seasons and pages',(){
+    Map<String,dynamic> episode(String id,int season,int number,String quality)=>{'id':id,'title':'Fauda S${season}E$number','seriesTitle':'Fauda','category':'series','season':season,'episodeStart':number,'episodeEnd':number,'quality':quality};
+    final first=mayaPremiereGroupRows([episode('a',1,1,'720p'),episode('b',1,2,'720p')]);
+    expect(first.length,1);
+    final merged=mayaPremiereGroupRows([...first,episode('c',2,1,'1080p'),episode('d',1,1,'1080p')]);
+    expect(merged.length,1);
+    expect(merged.single['title'],'Fauda');
+    expect(merged.single['episodeCount'],3);
+    expect(merged.single['editionCount'],4);
+    expect((merged.single['_localEditions'] as List).map((m)=>m['id']).toSet(),{'a','b','c','d'});
+  });
+
   test('Maatrubhumi uploads collapse on an older server and retain source ids',(){
     final rows=[
       <String,dynamic>{'id':'a','category':'movies','title':'Maatrubhumi.2026.1080p.HDTC.Hindi-Clean.x264-HDHUB4u.Ag','quality':'1080p'},
