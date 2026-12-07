@@ -1038,6 +1038,9 @@ Widget buildMediaThumbnail(
 }) {
   final cinemaSource=Uri.tryParse(sourceUrl);
   if(MayaTelegramUi.parseHistoryReference(cinemaSource)!=null){
+    if(thumb!=null&&thumb.isNotEmpty&&!thumb.startsWith('http')){
+      try{return Image.memory(base64Decode(thumb),fit:fit,errorBuilder:(_,__,___)=>const Icon(Icons.play_circle_outline,color:AppThemes.kGreen));}catch(_){}
+    }
     return const ColoredBox(color:Colors.black,child:Center(child:Icon(Icons.play_circle_outline,color:AppThemes.kGreen)));
   }
   if(loopPreview&&cinemaSource!=null&&MayaCatalogSource.isWatchUri(cinemaSource))return MayaCinemaLoopPreview(source:cinemaSource,title:title,poster:thumb??'',fit:fit);
@@ -12733,6 +12736,11 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final bool startFullscreen;
   final bool privateTelegram;
   final String telegramHistorySource;
+  final String telegramCommunitySource;
+  final Future<Map<String,dynamic>> Function(int?)? telegramReaction;
+  final Future<void> Function(BuildContext)? telegramComments;
+  final Future<bool> Function(String)? telegramDownloadAllowed;
+  final Future<String?> Function()? telegramHistoryPoster;
   final Future<void> Function(BuildContext)? onTelegramShare;
   final bool telegramAdsAllowed;
   final bool restorePaused;
@@ -12760,7 +12768,8 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.playbackFormat = '',
     this.startFullscreen = false,
     this.privateTelegram = false,
-    this.telegramHistorySource='',
+    this.telegramHistorySource='',this.telegramCommunitySource='',
+    this.telegramReaction,this.telegramComments,this.telegramDownloadAllowed,this.telegramHistoryPoster,
     this.onTelegramShare,
     this.telegramAdsAllowed=false,
     this.restorePaused=false,
@@ -13036,8 +13045,27 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool _isUnliked = false;
   bool _isSaved = false;
   Map<String, dynamic> _community = {};
-  String get _communityKey =>
-      MayaCommunityApi.videoKey(widget.videoId, widget.sourcePageUrl);
+  bool get _premiereCommunity=>widget.privateTelegram&&widget.telegramCommunitySource.isNotEmpty;
+  bool get _usesPlayerCommunity=>_social||_channelVideo||_cinema||_premiereCommunity||widget.telegramReaction!=null;
+  bool _telegramReactionBusy=false;
+  String _telegramPoster='';
+  String get _communityKey => _premiereCommunity
+      ? MayaCommunityApi.videoKey('',widget.telegramCommunitySource)
+      : MayaCommunityApi.videoKey(widget.videoId, widget.sourcePageUrl);
+  Future<void> _nativeTelegramReaction(int? value)async{
+    if(_telegramReactionBusy||widget.telegramReaction==null||FirebaseAuth.instance.currentUser?.uid!=_watchOwner)return;
+    _telegramReactionBusy=true;
+    try{
+      final data=await widget.telegramReaction!(value);
+      if(mounted&&FirebaseAuth.instance.currentUser?.uid==_watchOwner)setState(()=>_community=data);
+    }catch(_){if(mounted&&value!=null)_showFeedback('Telegram reaction is unavailable for this post.');}
+    finally{_telegramReactionBusy=false;}
+  }
+  Future<void> _openTelegramPlayerComments()async{
+    if(FirebaseAuth.instance.currentUser?.uid!=_watchOwner)return;
+    if(_premiereCommunity){await showMayaComments(context,_communityKey);return;}
+    if(widget.telegramComments!=null)await widget.telegramComments!(context);
+  }
   String _ownerUid = '';
 
   StreamSubscription? _statsSub;
@@ -13152,7 +13180,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (_cinema) unawaited(_loadNextEpisode());
     if (widget.startFullscreen) WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)_toggleSmartFullscreen();});
     if ((!widget.privateTelegram && !_channelVideo)||widget.telegramHistorySource.isNotEmpty) _loadUserPrefs();
-    if (!widget.privateTelegram) unawaited(_loadCommunity());
+    if (!widget.privateTelegram||_premiereCommunity||widget.telegramReaction!=null) unawaited(_loadCommunity());
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => unawaited(_startInitialPlayback()),
     );
@@ -13320,13 +13348,27 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Map<String,dynamic> get _telegramHistoryRecord {
     final ref=MayaTelegramUi.parseHistoryReference(Uri.tryParse(widget.telegramHistorySource));
     return {'url':widget.telegramHistorySource,'id':ref==null?'':'tg_local_'+ref.account.toString()+'_'+ref.chat.toString()+'_'+ref.message.toString(),
-      'title':widget.title,'uploader':'Telegram','thumbnail':'','streamUrl':'','time':DateTime.now().toIso8601String()};
+      'title':widget.title,'uploader':'Telegram','thumbnail':_telegramPoster,'streamUrl':'','time':DateTime.now().toIso8601String()};
   }
   Future<void> _recordStarted() async {
     if (_recordedPlayback) return;
     _recordedPlayback = true;
     if (widget.privateTelegram) {
-      if(widget.telegramHistorySource.isNotEmpty&&FirebaseAuth.instance.currentUser?.uid==_watchOwner)await WatchHistory.recordPlayback(_telegramHistoryRecord);
+      if(widget.telegramHistorySource.isNotEmpty&&FirebaseAuth.instance.currentUser?.uid==_watchOwner){
+        await WatchHistory.recordPlayback(_telegramHistoryRecord);
+        unawaited(()async{
+          try{
+            final poster=await widget.telegramHistoryPoster?.call();
+            if(poster!=null&&poster.isNotEmpty&&mounted&&FirebaseAuth.instance.currentUser?.uid==_watchOwner){
+              _telegramPoster=poster;
+              await WatchHistory.saveThumbnail(widget.telegramHistorySource,poster);
+            }
+          }catch(_){}
+        }());
+      }
+      if(_premiereCommunity&&FirebaseAuth.instance.currentUser?.uid==_watchOwner){
+        unawaited(MayaCommunityApi.request('/$_communityKey/view',method:'POST').then((_)=>_loadCommunity()).catchError((Object _){}));
+      }
       return;
     }
     if (_channelVideo) {
@@ -14689,7 +14731,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _loadCommunity() async {
-    if(widget.privateTelegram)return;
+    if(widget.privateTelegram&&!_premiereCommunity){await _nativeTelegramReaction(null);return;}
     try {
       final data =
           _channelVideo
@@ -14768,7 +14810,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   );
 
   Future<void> _handleLike() async {
-    if(widget.privateTelegram)return;
+    if(widget.privateTelegram){if(_premiereCommunity)await _socialReact(1);else await _nativeTelegramReaction(1);return;}
     if (_social || _channelVideo || _cinema) {
       await _socialReact(1);
       return;
@@ -14791,7 +14833,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _handleDislike() async {
-    if(widget.privateTelegram)return;
+    if(widget.privateTelegram){if(_premiereCommunity)await _socialReact(-1);else await _nativeTelegramReaction(-1);return;}
     if (_social || _channelVideo || _cinema) {
       await _socialReact(-1);
       return;
@@ -14967,7 +15009,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool _downloadOpening = false;
 
   Future<void> _startInAppDownload() async {
-    if(widget.privateTelegram)return;
     if (_downloadOpening || !mounted) return;
     _downloadOpening = true;
     try {
@@ -14985,6 +15026,22 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _startInAppDownloadImpl() async {
+    if(widget.privateTelegram){
+      final check=widget.telegramDownloadAllowed;
+      final uid=FirebaseAuth.instance.currentUser?.uid;
+      final current=Uri.tryParse(_qualityUrl??widget.videoUrl);
+      if(check==null||uid==null||uid!=_watchOwner||current==null||current.scheme!='http'||current.host!='127.0.0.1'||_qualityChanging||_premiereChanging)return;
+      try{
+        if(!await check(_premiereEditionId)||!mounted||FirebaseAuth.instance.currentUser?.uid!=uid)throw StateError('Download unavailable');
+        if(widget.telegramAdsAllowed)await MayaAds.videoTransition(context,placement:'before Telegram download',beforeDisplay:_pauseForDownloadAd);
+        if(!mounted||FirebaseAuth.instance.currentUser?.uid!=uid||ModalRoute.of(context)?.isCurrent!=true)return;
+        if(!await check(_premiereEditionId)||!mounted||FirebaseAuth.instance.currentUser?.uid!=uid)throw StateError('Download unavailable');
+        final transfer=MayaDownloads.start(uid,current,widget.title);
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen()));
+        await transfer;
+      }catch(_){if(mounted)_showFeedback('Telegram download unavailable. Check media permissions and retry.');}
+      return;
+    }
     if (_cinema) {
       final stream = Uri.tryParse(_qualityUrl ?? widget.videoUrl);
       await mayaDownloadCinema(context, Uri.parse(widget.sourcePageUrl), widget.title, widget.thumbnailUrl,
@@ -15200,7 +15257,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
   Future<void> _switchPremiereEdition(Map<String,dynamic> row)async{
     final id=row['id']?.toString()??'',resolve=widget.resolvePremiereEdition;
-    if(id.isEmpty||id==_premiereEditionId||resolve==null||_premiereChanging||_qualityChanging)return;
+    if(id.isEmpty||id==_premiereEditionId||resolve==null||_premiereChanging||_qualityChanging||_downloadOpening)return;
     final oldId=_premiereEditionId,oldUrl=_qualityUrl,oldLabel=_selectedQuality,oldDuration=_sourceDuration;
     final oldPosition=_position,oldPlaying=_playing;
     _premiereChanging=true;
@@ -15564,7 +15621,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     const SizedBox(width: 5),
                     Text(
                       _compactCount(
-                        (_social || _channelVideo || _cinema)
+                        _usesPlayerCommunity
                             ? _community['views']
                             : _stats['views'],
                       ),
@@ -15576,7 +15633,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                     const SizedBox(width: 4),
                     Text(
-                      (_social || _cinema) ? 'app views' : tr('views'),
+                      (_social || _cinema||_premiereCommunity) ? 'app views' : tr('views'),
                       style: const TextStyle(
                         fontFamily: 'Roboto',
                         color: Colors.white38,
@@ -15598,42 +15655,40 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ),
                 const SizedBox(height: 12),
-                if(widget.privateTelegram&&widget.telegramHistorySource.isNotEmpty)Row(children:[
-                  _playerAction(_isSaved?Icons.bookmark:Icons.bookmark_outline,tr('save'),_toggleSave,active:_isSaved),
-                ]),
-                if (!widget.privateTelegram) Row(
+
+                if (!widget.privateTelegram||widget.telegramHistorySource.isNotEmpty) Row(
                   children: [
                     _playerAction(
-                      ((_social || _channelVideo || _cinema)
+                      (_usesPlayerCommunity
                               ? _community['reaction'] == 1
                               : _isLiked)
                           ? Icons.thumb_up
                           : Icons.thumb_up_outlined,
                       _compactCount(
-                        (_social || _channelVideo || _cinema)
+                        _usesPlayerCommunity
                             ? _community['likes']
                             : _stats['likes'],
                       ),
                       _handleLike,
                       active:
-                          (_social || _channelVideo || _cinema)
+                          _usesPlayerCommunity
                               ? _community['reaction'] == 1
                               : _isLiked,
                     ),
                     _playerAction(
-                      ((_social || _channelVideo || _cinema)
+                      (_usesPlayerCommunity
                               ? _community['reaction'] == -1
                               : _isUnliked)
                           ? Icons.thumb_down
                           : Icons.thumb_down_outlined,
                       _compactCount(
-                        (_social || _channelVideo || _cinema)
+                        _usesPlayerCommunity
                             ? _community['dislikes']
                             : _stats['unlikes'],
                       ),
                       _handleDislike,
                       active:
-                          (_social || _channelVideo || _cinema)
+                          _usesPlayerCommunity
                               ? _community['reaction'] == -1
                               : _isUnliked,
                     ),
@@ -15652,10 +15707,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 ),
 
                 const SizedBox(height: 10),
-                if (!widget.privateTelegram && !_channelVideo)
+                if ((!widget.privateTelegram && !_channelVideo)||_premiereCommunity||widget.telegramComments!=null)
                   InkWell(
                     borderRadius: BorderRadius.circular(14),
-                    onTap: () => showMayaComments(context, _communityKey),
+                    onTap: () => widget.privateTelegram?_openTelegramPlayerComments():showMayaComments(context, _communityKey),
                     child: Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
