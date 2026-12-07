@@ -1160,10 +1160,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if (!_valid) return;
     final changed = update['chat_id'];
     if (const {'updateChatLastMessage', 'updateChatReadInbox'}.contains(update['@type'])) {
-      final index = _chats.indexWhere((chat) => chat['id'] == changed);
-      if (index >= 0) setState(() => _chats[index] = {..._chats[index],
-        if (update.containsKey('last_message')) 'last_message': update['last_message'],
-        if (update.containsKey('unread_count')) 'unread_count': update['unread_count'],
+      setState(() {
+        for (final list in [_chats, _searchResults]) {
+          final index = list.indexWhere((chat) => chat['id'] == changed);
+          if (index >= 0) list[index] = {...list[index],
+            if (update.containsKey('last_message')) 'last_message': update['last_message'],
+            if (update.containsKey('unread_count')) 'unread_count': update['unread_count'],
+          };
+        }
       });
       return;
     }
@@ -2218,6 +2222,20 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }catch(_){if(_valid)setState(()=>_status='Telegram could not join this chat, or approval is required.');}
     finally{if(_valid)setState(()=>_manageBusy=false);}
   }
+  String _lastPostTime(BuildContext context, Map<String, dynamic> chat) {
+    final post = chat['last_message'];
+    final seconds = post is Map ? post['date'] : null;
+    if (seconds is! int || seconds <= 0 || seconds > 253402300799) return '';
+    final stamp = DateTime.fromMillisecondsSinceEpoch(seconds * 1000).toLocal();
+    final now = DateTime.now();
+    final labels = MaterialLocalizations.of(context);
+    final time = labels.formatTimeOfDay(TimeOfDay.fromDateTime(stamp),
+      alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context));
+    if (DateUtils.isSameDay(stamp, now)) return time;
+    final date = labels.formatShortDate(stamp);
+    return '$date · $time';
+  }
+
   String _lastPostPreview(Map<String, dynamic> chat) {
     final post = chat['last_message'];
     if (post is! Map<String, dynamic>) return 'No recent messages';
@@ -2285,14 +2303,22 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(_chatId==null&&chats.isEmpty&&!_browseBusy&&!_searching)Padding(padding:const EdgeInsets.all(18),child:Text(widget.groupsOnly?'No matching channels, groups or bot chats.':'No chats found.',textAlign:TextAlign.center)),
       Expanded(child:_chatId==null?ListView.builder(controller:_chatListScroll,key:ValueKey(widget.groupsOnly),itemCount:chats.length,itemBuilder:(context,index){
         final chat=chats[index];
+        final lastPostTime=_lastPostTime(context,chat);
         return Card(margin:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:ListTile(
           leading:_image(chat['photo'] is Map&&chat['photo']['small'] is Map?chat['photo']['small'] as Map:null,
             CircleAvatar(radius:24,backgroundColor:AppThemes.kGreen.withValues(alpha:.13),child:Text((chat['title']?.toString()??'Chat').trim().isEmpty?'?':(chat['title']?.toString()??'Chat').trim().characters.first.toUpperCase(),style:const TextStyle(color:AppThemes.kGreen,fontWeight:FontWeight.w700)))),
 
           title:Text(chat['title']?.toString()??'Chat',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w600,fontSize:16)),
           subtitle: Text(_lastPostPreview(chat), maxLines: 1, overflow: TextOverflow.ellipsis),
-          trailing: (chat['unread_count'] as num? ?? 0) > 0
-            ? Badge(label: Text('${chat['unread_count']}')) : const Icon(Icons.chevron_right),
+          trailing: Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.end,children:[
+            if(lastPostTime.isNotEmpty) Text(lastPostTime,
+              maxLines:1,style:TextStyle(fontSize:11,
+                color:(chat['unread_count'] as num? ?? 0)>0?AppThemes.kGreen:Colors.white60)),
+            if(lastPostTime.isNotEmpty) const SizedBox(height:5),
+            if((chat['unread_count'] as num? ?? 0)>0)
+              Badge(label:Text('${chat['unread_count']}'))
+            else if(lastPostTime.isEmpty) const Icon(Icons.chevron_right),
+          ]),
           onLongPress: _browseBusy ? null : () => unawaited(_chatListOptions(chat)),
           onTap: _browseBusy ? null : () async {
             final user = chat['maya_contact_user'];
