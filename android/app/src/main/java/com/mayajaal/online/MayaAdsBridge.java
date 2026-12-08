@@ -63,17 +63,29 @@ public final class MayaAdsBridge {
     private int startEpoch;
     private MethodChannel.Result deliveryProbe;
     private long lastDeliveryProbe;
+    private static final String START_APP_ID="210201394";
+    private boolean personalizedAllowed;
+    private long consentTimestamp;
+    private Boolean lastReportedPas;
+    private long lastReportedTimestamp;
+    private long startFullLoadedAt;
+    private void reportStartConsent(){
+        final boolean pas=startAllowed && personalizedAllowed;
+        // The saved choice time, not the time a screen or banner is opened.
+        if(lastReportedPas!=null && lastReportedPas==pas && lastReportedTimestamp==consentTimestamp)return;
+        StartAppSDK.setUserConsent(activity,"pas",consentTimestamp>0?consentTimestamp:System.currentTimeMillis(),pas);
+        lastReportedPas=pas;lastReportedTimestamp=consentTimestamp;
+    }
     private boolean initStart() {
         if (!startAllowed || closed) return false;
         try {
             if (!startReady) {
                 StartAppSDK.setTestAdsEnabled(false);
-                StartAppSDK.init(activity, "210201394", false);
+                StartAppSDK.init(activity, START_APP_ID, false);
                 StartAppAd.disableSplash();
                 startReady=true;
             }
-            // Do not claim consent to personalized advertising.
-            StartAppSDK.setUserConsent(activity,"pas",System.currentTimeMillis(),false);
+            reportStartConsent();
             return true;
         } catch (RuntimeException | LinkageError error) { Log.w(TAG,"Start.io init",error); startReady=false; return false; }
     }
@@ -92,12 +104,16 @@ public final class MayaAdsBridge {
                     Map<?,?> cfg=call.arguments instanceof Map ? (Map<?,?>)call.arguments : Collections.emptyMap();
                     startAllowed=MayaAdsMode.START && Boolean.TRUE.equals(cfg.get("start"));
                     inmobiAllowed=MayaAdsMode.INMOBI && Boolean.TRUE.equals(cfg.get("inmobi"));
+                    personalizedAllowed=startAllowed && Boolean.TRUE.equals(cfg.get("personalized"));
+                    Object ts=cfg.get("consentTimestamp");
+                    consentTimestamp=ts instanceof Number?((Number)ts).longValue():0;
                     allowed=MayaAdsMode.ENABLED && (startAllowed || inmobiAllowed);
                     if (!allowed) { withdraw(); result.success(false); }
                     else if(initStart()) { result.success(true); if(inmobiAllowed)ensure(ok->{}); }
                     else ensure(result::success);
                     break;
                 case "checkStartDelivery": checkStartDelivery(result); break;
+                case "startConfiguration": result.success("Package: "+activity.getPackageName()+" | Start.io App ID: "+START_APP_ID+" | Production ads | PAS: "+(startAllowed&&personalizedAllowed?"explicit opt-in":"off")+" | SDK init: "+(startReady?"called successfully":"not ready")); break;
                 case "preload":
                     if(allowed) preloadPrimary(); result.success(null); break;
                 case "showInterstitial": showPrimary(); result.success(null); break;
@@ -142,7 +158,8 @@ public final class MayaAdsBridge {
         finishTransitionLoad("ads disabled");
         if(transitionShow==null){transitionVideo=null;transitionBackup=null;transitionUsingBackup=false;}
         startEpoch++; startFull=null;startLoading=false;
-        if(startReady)safe(()->StartAppSDK.setUserConsent(activity,"pas",System.currentTimeMillis(),false));
+        personalizedAllowed=false;
+        if(startReady)safe(this::reportStartConsent);
         if(ready)safe(()->InMobiSdk.updateGDPRConsent(consent(false)));
         for(Slot slot:new ArrayList<>(slots))slot.stop();
         if(!showingInterstitial){interstitial=null;loadingInterstitial=false;}
@@ -213,6 +230,7 @@ public final class MayaAdsBridge {
     private void loadTransitionBackup(MethodChannel.Result result,String primary){
         if(transitionLoad!=result || transitionUsingBackup)return;
         if(!transitionTriedStatic && startAllowed && startReady){loadTransitionStatic(result,primary);return;}
+        if(!inmobiAllowed){finishTransitionLoad(primary);return;}
         if(transitionTriedInMobi){finishTransitionLoad(primary+"; InMobi already attempted");return;}
         transitionFailure=primary;transitionTriedInMobi=true;transitionUsingBackup=true;transitionVideo=null;
         Log.i(TAG,primary);
@@ -332,24 +350,26 @@ public final class MayaAdsBridge {
     private void preloadPrimary(){
         if(!visible() || !allowed || !frequencyOk() || transitionLoad!=null || transitionShow!=null || startShowing || showingInterstitial || showingReward || pendingReward!=null)return;
         if(!startAllowed || !startReady){ensure(ok->{if(ok)preload();});return;}
+        if(startFull!=null&&!startLoading&&System.currentTimeMillis()-startFullLoadedAt>=60000L)startFull=null;
         if(startLoading || startFull!=null)return;
         startLoading=true; final int epoch=++startEpoch;
         try{
             StartAppAd ad=new StartAppAd(activity);startFull=ad;
             ad.loadAd(new AdEventListener(){
-                public void onReceiveAd(Ad a){ui.post(()->{if(epoch==startEpoch)startLoading=false;});}
-                public void onFailedToReceiveAd(Ad a){ui.post(()->startFallback(epoch));}
+                public void onReceiveAd(Ad a){ui.post(()->{if(epoch==startEpoch){startLoading=false;startFullLoadedAt=System.currentTimeMillis();}});}
+                public void onFailedToReceiveAd(Ad a){ui.post(()->{Log.i(TAG,"Start.io exit interstitial failed: "+adError(a));startFallback(epoch);});}
             });
             ui.postDelayed(()->{if(startLoading)startFallback(epoch);},12000);
         }catch(RuntimeException | LinkageError e){startFallback(epoch);}
     }
     private void startFallback(int epoch){
         if(epoch!=startEpoch)return; startEpoch++;startLoading=false;startFull=null;
-        Log.i(TAG,"Start.io interstitial unavailable; checking InMobi");
-        ensure(ok->{if(ok)preload();});
+        Log.i(TAG,"Start.io interstitial unavailable"+(inmobiAllowed?"; checking approved fallback":"; no fallback enabled"));
+        if(inmobiAllowed)ensure(ok->{if(ok)preload();});
     }
     private void showPrimary(){
         if(!allowed || !visible() || !activity.hasWindowFocus() || !frequencyOk() || transitionLoad!=null || transitionShow!=null || startShowing || showingInterstitial || showingReward || pendingReward!=null)return;
+        if(startFull!=null&&!startLoading&&System.currentTimeMillis()-startFullLoadedAt>=60000L)startFull=null;
         if(startAllowed && startFull!=null && !startLoading){
             StartAppAd ad=startFull;startFull=null; startShowing=true;
             try{
@@ -359,7 +379,7 @@ public final class MayaAdsBridge {
                     public void adClicked(Ad a){}
                     public void adNotDisplayed(Ad a){ui.post(()->startShowing=false);}
                 });
-                if(shown){lastInterstitial=System.currentTimeMillis();return;}
+                if(shown){ui.postDelayed(()->{if(startShowing&&transitionShow==null){safe(ad::close);startShowing=false;}},120000L);return;}
             }catch(RuntimeException | LinkageError e){Log.w(TAG,"Start.io display",e);}
             startShowing=false;
         }
