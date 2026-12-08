@@ -688,7 +688,7 @@ class MayaPosterCache {
     if (_memory.containsKey(key)) return _memory[key];
     final prefs = await SharedPreferences.getInstance();
     final value = prefs.getString('media_poster_v3_$key');
-    if (value != null) _put(key, value);
+    if (value != null && value.isNotEmpty && _key(source) == key) _put(key, value);
     return value;
   }
 
@@ -791,10 +791,22 @@ class _MayaPosterState extends State<_MayaPoster> {
     MayaPosterCache.changed.addListener(_cacheChanged);
     _read();
     unawaited(_loadCached());
-    _posterTimer = Timer.periodic(
-      const Duration(milliseconds: 650),
-      (_) => _recoverVisible(),
-    );
+    _schedulePosterRecovery();
+  }
+
+  void _schedulePosterRecovery() {
+    _posterTimer?.cancel();
+    if (_image != null && !_broken) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_recoverVisible());
+    });
+    _posterTimer = Timer.periodic(const Duration(seconds: 2), (timer) {
+      if (!mounted || _attempted || (_image != null && !_broken)) {
+        timer.cancel();
+        return;
+      }
+      unawaited(_recoverVisible());
+    });
   }
 
   void _cacheChanged() {
@@ -810,12 +822,11 @@ class _MayaPosterState extends State<_MayaPoster> {
   }
 
   Future<void> _loadCached() async {
-    if (widget.sourceUrl.isNotEmpty) {
-      await MayaPosterCache.read(widget.sourceUrl);
-      if (mounted) {
-        _read();
-        setState(() {});
-      }
+    final source = widget.sourceUrl;
+    if (source.isEmpty) return;
+    final cached = await MayaPosterCache.read(source);
+    if (mounted && widget.sourceUrl == source && cached != null && cached != _activeThumb) {
+      setState(_read);
     }
   }
 
@@ -834,6 +845,7 @@ class _MayaPosterState extends State<_MayaPoster> {
       _attempted = false;_persisted=false;
       _read();
       unawaited(_loadCached());
+      _schedulePosterRecovery();
     }
   }
 
@@ -846,9 +858,9 @@ class _MayaPosterState extends State<_MayaPoster> {
       if (thumb.isEmpty) {
         _image = null;
       } else if (thumb.startsWith('http')) {
-        _image = NetworkImage(thumb);
+        _image = ResizeImage.resizeIfNeeded(widget.isSmall ? 360 : 720, null, NetworkImage(thumb));
       } else {
-        _image = MemoryImage(base64Decode(thumb));
+        _image = ResizeImage.resizeIfNeeded(widget.isSmall ? 360 : 720, null, MemoryImage(base64Decode(thumb)));
       }
     } catch (_) {
       _image = null;
@@ -871,7 +883,9 @@ class _MayaPosterState extends State<_MayaPoster> {
     if (!rect.overlaps(viewport)) return;
     _recovering = true;
     try {
-      _attempted = await MayaPosterCache.recover(widget.sourceUrl);
+      final source = widget.sourceUrl;
+      final attempted = await MayaPosterCache.recover(source);
+      if (mounted && widget.sourceUrl == source) _attempted = attempted;
     } finally {
       _recovering = false;
     }
@@ -891,10 +905,16 @@ class _MayaPosterState extends State<_MayaPoster> {
               if(frame!=null&&!_persisted&&widget.sourceUrl.isNotEmpty&&(widget.thumb??'').startsWith('https://')){
                 _persisted=true;WidgetsBinding.instance.addPostFrameCallback((_){unawaited(MayaPosterCache.remember(widget.sourceUrl,widget.thumb!));});
               }
-              return child;
+              if (frame != null) _posterTimer?.cancel();
+              return frame == null && !wasSync ? buildAutoThumbnail(widget.title, isSmall: widget.isSmall) : child;
             },
             errorBuilder: (_, __, ___) {
-              _broken = true;
+              if (!_broken) {
+                _broken = true;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && _broken) _schedulePosterRecovery();
+                });
+              }
               return buildAutoThumbnail(widget.title, isSmall: widget.isSmall);
             },
           );
@@ -3992,7 +4012,11 @@ Future<void> main() async {
     OneSignal.Debug.setLogLevel(OSLogLevel.warn);
     // Suppress unfinished remote welcome templates; push notifications stay enabled.
     OneSignal.initialize(oneSignalAppId);
-    await OneSignal.InAppMessages.paused(true);
+    // Do not wait on the optional in-app-message bridge before painting Flutter.
+    unawaited(() async {
+      try { await OneSignal.InAppMessages.paused(true); }
+      catch (e) { debugPrint('Maya push template pause: ${e.runtimeType}'); }
+    }());
     _mayaPushInit = 'Initialization requested';
     OneSignal.Notifications.addForegroundWillDisplayListener((event) {
       final uid=FirebaseAuth.instance.currentUser?.uid;
