@@ -5795,9 +5795,9 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
               label: 'MayaGram',
             ),
             BottomNavigationBarItem(
-              icon: Icon(Icons.explore_outlined),
-              activeIcon: Icon(Icons.explore, color: AppThemes.kGreen),
-              label: 'World',
+              icon: Icon(Icons.live_tv_rounded),
+              activeIcon: Icon(Icons.live_tv_rounded, color: AppThemes.kGreen),
+              label: 'Live',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.download_outlined),
