@@ -26,6 +26,15 @@ class MayaCinemaSession with WidgetsBindingObserver {
     unawaited(session._resolved(media).catchError((Object error,StackTrace stack)=>session._fail(error,stack)));
     return session;
   }
+  /// A route-owned, already authorized direct stream. Never share signed URLs
+  /// through the global catalog cache, and never start playback here.
+  static MayaCinemaSession prepareAuthorizedDirect(Uri source,MayaCinemaMedia media) {
+    final session=MayaCinemaSession._(source,MayaCatalogRepository.shared,null,null);
+    WidgetsBinding.instance.addObserver(session);
+    unawaited(session.media.then<void>((_) {},onError:(Object _,StackTrace __){}));
+    unawaited(session._resolved(media).catchError((Object error,StackTrace stack)=>session._fail(error,stack)));
+    return session;
+  }
   static final _sessions = <String, MayaCinemaSession>{};
   static final _workingServers=<String,String>{};
   static final _serverTiming=<String,({int ms,DateTime at})>{};
