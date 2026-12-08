@@ -1813,7 +1813,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       int? page=1;
       for(var attempt=0;attempt<12&&page!=null&&mayaPremiereGroupRows(rows).length<12;attempt++){
         final current=page;
-        final response=await getPage({'category':'all','page':'$current','ready':'1','sort':'release','grouped':'1'});
+        final response=await getPage({'category':'all','page':'$current','ready':'1','sort':'release','grouped':'1','featured':'1'});
         if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
         if(response.statusCode==401||response.statusCode==403){setState(()=>_items=[]);return;}
         if(response.statusCode!=200||response.bodyBytes.length>512*1024)return;
