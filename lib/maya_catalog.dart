@@ -1921,6 +1921,10 @@ Map<String,dynamic> _premiereDisplayRow(Map row) {
 }
 
 Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
+  final editorial=Uri.tryParse(row['editorialPoster']?.toString()??'');
+  if(editorial!=null&&editorial.scheme=='https'&&editorial.port==443&&editorial.userInfo.isEmpty&&!editorial.hasQuery&&!editorial.hasFragment&&
+     ((editorial.host=='image.tmdb.org'&&RegExp(r'^/t/p/(?:w\d+|original)/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(editorial.path))||
+      (editorial.host=='static.tvmaze.com'&&RegExp(r'^/uploads/images/[A-Za-z0-9_]+/\d+/\d+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(editorial.path))))return editorial.toString();
   final query = mayaPremiereArtworkQuery(row);
   final normalized = mayaPremiereArtworkKey(query.title);
   if (normalized.length < 3) return null;
@@ -2007,6 +2011,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
     if (oldWidget.uid != widget.uid || oldWidget.id != widget.id ||
         oldWidget.version != widget.version || oldWidget.ownerPreview != widget.ownerPreview || oldWidget.row['category'] != widget.row['category'] ||
         oldWidget.row['thumbnailAvailable'] != widget.row['thumbnailAvailable'] ||
+        oldWidget.row['editorialPoster'] != widget.row['editorialPoster'] ||
         mayaPremiereArtworkQuery(oldWidget.row) != mayaPremiereArtworkQuery(widget.row)) {
       _reload(reset:true);
     }
