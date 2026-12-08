@@ -1907,17 +1907,9 @@ final _mayaPremiereThumbnails = MayaPremiereThumbnailLoader();
 final _premierePosterLookups = <String, (DateTime, Future<String?>)>{};
 
 Map<String,dynamic> _premiereDisplayRow(Map row) {
-  final result = Map<String,dynamic>.from(row);
-  if (result['category'] != 'video') return result;
-  final title = result['title']?.toString() ?? '';
-  if (RegExp(r'\b(?:S\d{1,3}(?:[ ._-]*E\d{1,4})?|\d{1,2}x\d{1,4}|Season[ ._-]*\d+|Episodes?[ ._-]*\d+|Ep[ ._-]*\d+)\b', caseSensitive: false).hasMatch(title)) {
-    result['category'] = 'series';
-  } else if (mayaPremiereArtworkQuery(result).year.isNotEmpty &&
-      RegExp(r'\b(?:1080p|720p|2160p|480p|4k)\b', caseSensitive: false).hasMatch(title) &&
-      RegExp(r'\b(?:HDTC|HDRip|WEB[ ._-]?(?:DL|Rip)|BluRay|HEVC|x26[45]|HDTS)\b', caseSensitive: false).hasMatch(title)) {
-    result['category'] = 'movies';
-  }
-  return result;
+  // The server is the authority for category, including explicit hashtags.
+  // Never promote an unclassified video to a series/movie from its filename.
+  return Map<String,dynamic>.from(row);
 }
 
 Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
