@@ -69,6 +69,7 @@ public final class MayaAdsBridge {
     private Boolean lastReportedPas;
     private long lastReportedTimestamp;
     private long startFullLoadedAt;
+    private StartAppAd activeExitAd;
     private void reportStartConsent(){
         final boolean pas=startAllowed && personalizedAllowed;
         // The saved choice time, not the time a screen or banner is opened.
@@ -371,20 +372,21 @@ public final class MayaAdsBridge {
         if(!allowed || !visible() || !activity.hasWindowFocus() || !frequencyOk() || transitionLoad!=null || transitionShow!=null || startShowing || showingInterstitial || showingReward || pendingReward!=null)return;
         if(startFull!=null&&!startLoading&&System.currentTimeMillis()-startFullLoadedAt>=60000L)startFull=null;
         if(startAllowed && startFull!=null && !startLoading){
-            StartAppAd ad=startFull;startFull=null; startShowing=true;
+            StartAppAd ad=startFull;startFull=null; startShowing=true;activeExitAd=ad;
             try{
                 boolean shown=ad.showAd(new AdDisplayListener(){
-                    public void adDisplayed(Ad a){ui.post(()->lastInterstitial=System.currentTimeMillis());}
-                    public void adHidden(Ad a){ui.post(()->startShowing=false);}
+                    public void adDisplayed(Ad a){ui.post(()->{if(activeExitAd==ad)lastInterstitial=System.currentTimeMillis();});}
+                    public void adHidden(Ad a){ui.post(()->finishExitAd(ad));}
                     public void adClicked(Ad a){}
-                    public void adNotDisplayed(Ad a){ui.post(()->startShowing=false);}
+                    public void adNotDisplayed(Ad a){ui.post(()->{Log.i(TAG,"Start.io exit display failed: "+adError(a));finishExitAd(ad);});}
                 });
-                if(shown){ui.postDelayed(()->{if(startShowing&&transitionShow==null){safe(ad::close);startShowing=false;}},120000L);return;}
+                if(shown){ui.postDelayed(()->{if(activeExitAd==ad){safe(ad::close);finishExitAd(ad);}},120000L);return;}
             }catch(RuntimeException | LinkageError e){Log.w(TAG,"Start.io display",e);}
-            startShowing=false;
+            finishExitAd(ad);
         }
         showInterstitial();
     }
+    private void finishExitAd(StartAppAd ad){if(activeExitAd==ad){activeExitAd=null;startShowing=false;}}
     private void showOfferwall(MethodChannel.Result result){
         if(!canTransition() || !startAllowed || !startReady || transitionLoad!=null || transitionShow!=null){result.success("unavailable");return;}
         if(System.currentTimeMillis()-lastTransitionRequest<30000){result.success("cooldown");return;}
