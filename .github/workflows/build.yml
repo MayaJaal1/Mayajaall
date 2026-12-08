@@ -699,14 +699,14 @@ jobs:
           else
             patch_status=$?
           fi
-          # Fall back only on the explicit native incompatibility reported by Shorebird.
+          # Fall back only on explicit native or asset incompatibility reported by Shorebird.
           # Manual patch jobs, network failures and other errors remain failures.
           if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/main ]] ||
-             ! grep -Fq 'Not publishing: native code changed since the release' "$patch_log"; then
+             ! grep -Eq 'Not publishing: (native code|assets|native code and assets) changed since the release' "$patch_log"; then
             exit "$patch_status"
           fi
           [[ "$MAYA_NEW_RELEASE_NUMBER" -gt "$MAYAJAAL_BUILD_NUMBER" ]] || { echo "::error::New APK version must exceed the OTA base"; exit 1; }
-          echo "::notice::Native changes require a new OTA base; building a signed APK instead of an incompatible patch."
+          echo "::notice::Native or asset changes require a new OTA base; building a signed APK instead of an incompatible patch."
           shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYA_NEW_RELEASE_NAME" --build-number="$MAYA_NEW_RELEASE_NUMBER" -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYA_NEW_RELEASE_NUMBER"
           {
             echo "MAYA_UPDATE_MODE=shorebird_release"
