@@ -1111,7 +1111,7 @@ class TeraBoxResolver {
         RegExp(r'^[A-Za-z0-9_-]{1,200}$').hasMatch(uri.queryParameters['surl'] ?? ''));
   }
 
-  static Future<Map<String, String>> resolve(String teraboxUrl) async {
+  static Future<Map<String, String>> resolve(String teraboxUrl, {bool refresh = false}) async {
     try {
       final api = Uri.tryParse(endpoint.trim().isEmpty ? '$kBackendBaseUrl/api/terabox/resolve' : endpoint);
       if (api == null || api.scheme != 'https' || api.host.isEmpty || api.userInfo.isNotEmpty) {
@@ -1130,7 +1130,7 @@ class TeraBoxResolver {
         if (token != null && token.isNotEmpty) headers['Authorization'] = 'Bearer $token';
       }
       final response = await http
-          .post(api, headers: headers, body: jsonEncode({'url': teraboxUrl}))
+          .post(api, headers: headers, body: jsonEncode({'url': teraboxUrl, if (refresh) 'refresh': true}))
           .timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
@@ -13991,6 +13991,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     if (!mounted || attempt != _playbackAttempt || !_hasError) return;
     final original=Uri.tryParse(widget.sourcePageUrl);
+    // A transient provider failure or expired TeraBox stream may be retried
+    // once. Access denials and unsupported formats are not bypassed.
+    final teraSource = TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl);
+    if (teraSource && (status == 410 || status == 502 || status == 503 || status == 504) &&
+        !_expiryRecoveryUsed && !_refreshingSocialLink) {
+      _expiryRecoveryUsed = true;
+      await _retryVideo(automatic: true);
+      return;
+    }
     // Refresh expired signed MayaJaal URLs once through the same authenticated API.
     if (((_social && status == 410) ||
             (_channelVideo && (status == 403 || status == 410)) ||
@@ -14036,6 +14045,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         message = hindi ? 'वीडियो सर्वर से कनेक्शन नहीं हो पाया। फिर कोशिश करें।'
             : 'Could not connect to the video server. Please retry.';
       }
+    }
+    if (teraSource && (status == 200 || status == 206) &&
+        !message.startsWith('Stream URL returned a page')) {
+      message = 'TeraBox video could not be played. Tap Retry to refresh the source. If it still fails, the media format or provider stream may be unsupported.';
     }
     setState(() => _streamError = message);
   }
@@ -14153,6 +14166,25 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       }
     }
     final sourcePage = Uri.tryParse(widget.sourcePageUrl);
+    if (refreshLink && TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl)) {
+      // Refresh only through the authenticated provider integration. Do not
+      // reuse a stale stream or bypass provider access restrictions.
+      final result = await TeraBoxResolver.resolve(widget.sourcePageUrl, refresh: true);
+      if (!mounted || attempt != _playbackAttempt) return;
+      final fresh = Uri.tryParse(result['videoUrl'] ?? '');
+      if (result['success'] != 'true' || fresh == null ||
+          fresh.scheme != 'https' || fresh.host.isEmpty || fresh.userInfo.isNotEmpty) {
+        setState(() {
+          _hasError = true;
+          _streamError = result['error'] ?? 'TeraBox could not refresh the video. Please retry.';
+        });
+        return;
+      }
+      realVideoUrl = fresh.toString();
+      _qualityUrl = realVideoUrl;
+      _playbackFormat = result['format'] ?? '';
+      _playbackHeaders = const {};
+    }
     if (_openFile && (refreshLink || realVideoUrl.isEmpty)) {
       MayaCinemaMedia? media;
       try { media = await MayaOpenFileResolver.resolve(sourcePage!); } catch (_) {}
