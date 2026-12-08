@@ -416,6 +416,7 @@ class MayaAdSlot extends StatefulWidget {
 class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
   bool foreground = true, failed = false;
   bool _creativeLoaded = false;
+  bool _waitingForSdkRetry = false;
   MethodChannel? _channel;
   int? _viewId;
   Timer? _timeout;
@@ -494,6 +495,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     _channel = null;
     _viewId = null;
     _creativeLoaded = false;
+    _waitingForSdkRetry = false;
   }
   void _onView(int id) {
     if (!mounted) return;
@@ -507,13 +509,21 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
         _record(MayaAds.deliveryStatus.value);
       }
       if (call.method == 'sdkRetry') {
-        // Start.io owns banner retry timing; do not request a second ad from this callback.
-        _timeout?.cancel();
-        // Keep the native view attached. The next SDK callback can recover the slot.
-        if (_creativeLoaded) setState(() => _creativeLoaded = false);
+        // Allow SDK-managed retries, but never leave an empty slot stuck forever.
+        // Recreate only after the normal backoff if the SDK cannot recover.
+        if (!_waitingForSdkRetry) {
+          _waitingForSdkRetry = true;
+          _timeout?.cancel();
+          _timeout = Timer(const Duration(minutes: 2), () {
+            if (mounted && _viewId == id && !_creativeLoaded) {
+              _failed('Start.io: no banner delivered during SDK retry window');
+            }
+          });
+        }
       }
       if (call.method == 'loaded') {
         _timeout?.cancel();
+        _waitingForSdkRetry = false;
         _attempt = 0;
         if (!_creativeLoaded) setState(() => _creativeLoaded = true);
         MayaAds.deliveryStatus.value = '${call.arguments ?? 'Ad network'}: ${widget.nativeAd ? 'Native ad loaded' : widget.mrec ? 'MREC loaded' : widget.cover ? 'Cover loaded' : 'Banner loaded'}';
