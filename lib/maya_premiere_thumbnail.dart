@@ -200,9 +200,14 @@ String mayaPremiereGroupKey(Map row) {
   final category=row['category']?.toString()??'';
   final q=mayaPremiereArtworkQuery(Map<String,dynamic>.from(row));
   final key=mayaPremiereArtworkKey(q.title);
-  final explicitSeries=const {'series','anime'}.contains(category)&&
-      (row['seriesTitle']?.toString().trim().isNotEmpty??false);
-  if(key.length>=3&&(q.year.isNotEmpty||explicitSeries)&&const {'movies','series','anime'}.contains(category)){
+  final series=const {'series','anime'}.contains(category);
+  final explicitSeries=series&&((row['seriesTitle']?.toString().trim().isNotEmpty??false)||row['episodeStart'] is int);
+  // A season's release year is not a new show. Keep movie years and
+  // distinct adaptation names; never override a canonical backend group.
+  if(key.length>=3&&explicitSeries){
+    return 'local:'+category+':'+key+':'+(row['season'] is int?'':q.year);
+  }
+  if(key.length>=3&&q.year.isNotEmpty&&category=='movies'){
     return 'local:'+category+':'+key+':'+q.year;
   }
   return 'id:'+row['id'].toString();
@@ -233,9 +238,16 @@ List<Map<String,dynamic>> mayaPremiereGroupRows(Iterable<Map<String,dynamic>> ro
         .allMatches(label.replaceAll('_',' ')).map((x){final v=x.group(0)!.toLowerCase();return v[0].toUpperCase()+v.substring(1);}).toSet().toList();
       final series=const {'series','anime'}.contains(m['category']);
       final episode=m['episodeStart'];
-      final ep=series?(episode is int?(m['season']??'-').toString()+':'+episode.toString()+':'+(m['episodeEnd']??episode).toString():'single:'+m['id'].toString()):'movie';
+      final ep=series?(episode is int?jsonEncode([m['season'],episode,m['episodeEnd']??episode,if(m['episodePart'] is int)m['episodePart']]):'single:'+m['id'].toString()):'movie';
       return <String,dynamic>{...m,'languages':m['languages']??langs,'editionEpisode':ep};
-    }).toList();
+    }).toList()..sort((a,b){
+      int number(Map row,String field)=>row[field] is int?row[field] as int:99999;
+      final season=number(a,'season').compareTo(number(b,'season'));
+      if(season!=0)return season;
+      final episode=number(a,'episodeStart').compareTo(number(b,'episodeStart'));
+      if(episode!=0)return episode;
+      return number(a,'episodePart').compareTo(number(b,'episodePart'));
+    });
     result.add({...primary,'title':query.title,'year':int.tryParse(query.year),'seriesTitle':null,
       '_localEditions':editions,'editionCount':editions.length,
       'episodeCount':editions.map((m)=>m['editionEpisode']).toSet().length,
