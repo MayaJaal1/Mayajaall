@@ -1810,6 +1810,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       // verification batch does not mean there are no playable later entries.
       final seen=<String>{};
       final rows=<Map<String,dynamic>>[];
+      final coldStart=_items.isEmpty;
       int? page=1;
       for(var attempt=0;attempt<12&&page!=null&&mayaPremiereGroupRows(rows).length<12;attempt++){
         final current=page;
@@ -1820,6 +1821,11 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
         final data=jsonDecode(response.body);
         if(data is! Map||data['success']!=true||data['items'] is! List||data['ownerPreview']==true)return;
         rows.addAll((data['items'] as List).whereType<Map>().where((row)=>!_premiereRowDeleted(uid,row)&&row['draft']!=true&&row['playbackAvailable']==true&&row['id'] is String&&row['title'] is String&&seen.add(row['id'] as String)).map(_premiereDisplayRow));
+        // Show the first verified titles immediately; do not wait for all pages.
+        if(coldStart&&rows.isNotEmpty){
+          final visible=mayaPremiereGroupRows(rows.where((row)=>!_premiereRowDeleted(uid,row))).take(12).toList();
+          if(visible.isNotEmpty)setState(()=>_items=visible);
+        }
         final next=data['nextPage'];
         page=next is int&&next>current?next:null;
       }
@@ -1922,6 +1928,10 @@ class _PremierePublicArtworkCache {
   static const _limit=40*1024*1024;
   static const _maxImage=2*1024*1024;
   static final _pending=<String,Future<Uint8List?>>{};
+  // Public editorial artwork only: small bounded in-memory cache above disk.
+  static final _memory=<String,Uint8List>{};
+  static int _memoryBytes=0;
+  static const _memoryLimit=8*1024*1024;
   static Future<Directory>? _directory;
   static Future<void> _writes=Future<void>.value();
   static Future<Directory> _dir()=>_directory??=() async {
@@ -1973,12 +1983,33 @@ class _PremierePublicArtworkCache {
   static Future<void> remember(String key,String url)async{
     if(allowed(Uri.tryParse(url)))await _write(key,'url',Uint8List.fromList(utf8.encode(url)));
   }
-  static Future<Uint8List?> image(String url){
+  static Uri? _imageUri(String url){
     final original=Uri.tryParse(url);
-    if(original==null||!allowed(original))return Future.value(null);
-    final uri=original.host=='image.tmdb.org'?original.replace(path:original.path.replaceFirst(RegExp(r'/t/p/[^/]+/'),'/t/p/w500/')):original;
+    if(original==null||!allowed(original))return null;
+    return original.host=='image.tmdb.org'?original.replace(path:original.path.replaceFirst(RegExp(r'/t/p/[^/]+/'),'/t/p/w500/')):original;
+  }
+  static Uint8List? peekImage(String url){
+    final uri=_imageUri(url);
+    return uri==null?null:_memory[uri.toString()];
+  }
+  static void _rememberImage(String key,Uint8List data){
+    final prior=_memory.remove(key);
+    if(prior!=null)_memoryBytes-=prior.length;
+    while(_memory.isNotEmpty&&(_memory.length>=40||_memoryBytes+data.length>_memoryLimit)){
+      _memoryBytes-=_memory.remove(_memory.keys.first)!.length;
+    }
+    if(data.length<=_memoryLimit){_memory[key]=data;_memoryBytes+=data.length;}
+  }
+  static Future<Uint8List?> image(String url){
+    final uri=_imageUri(url);
+    if(uri==null)return Future.value(null);
     final key=uri.toString();
-    return _pending.putIfAbsent(key,()=>_load(uri,key).whenComplete((){_pending.remove(key);}));
+    final cached=_memory[key];
+    if(cached!=null){_rememberImage(key,cached);return Future.value(cached);}
+    return _pending.putIfAbsent(key,()=>_load(uri,key).then((data){
+      if(data!=null)_rememberImage(key,data);
+      return data;
+    }).whenComplete((){_pending.remove(key);}));
   }
   static Future<Uint8List?> _load(Uri uri,String key)async{
     final saved=await _read(key,'img',const Duration(days:14),_maxImage);
@@ -2150,7 +2181,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
               if(smaller==online)return fallback();
               return Image.network(smaller,fit:widget.fit,gaplessPlayback:false,
                 errorBuilder:(_,__,___)=>fallback());
-            }):FutureBuilder<Uint8List?>(key:ValueKey(_artwork),future:_artwork,builder:(context,art){
+            }):FutureBuilder<Uint8List?>(key:ValueKey(_artwork),future:_artwork,initialData:_PremierePublicArtworkCache.peekImage(online),builder:(context,art){
               if(FirebaseAuth.instance.currentUser?.uid!=widget.uid)return const SizedBox.shrink();
               final bytes=art.data;
               if(bytes==null)return fallback();
