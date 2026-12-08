@@ -8138,15 +8138,33 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         final uri = Uri.parse(widget.targetUrl);
         _rawId = uri.pathSegments.isNotEmpty ? uri.pathSegments.last : 'stream';
         _token = uri.queryParameters['t'] ?? uri.queryParameters['s'] ?? '';
-        _videoTitle = _rawId;
+        if (VideoNameResolver.isBadTitle(_videoTitle, _rawId)) _videoTitle = 'Loading video name…';
         _streamUrl = '';
       } catch (_) {
         _rawId = 'stream';
         _streamUrl = '';
       }
       _startCountdown();
-      _secureInit();
+      unawaited(_loadCachedMayaPreview());
+      unawaited(_secureInit());
     }
+  }
+
+  Future<void> _loadCachedMayaPreview() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final item in WatchHistory.localRecords(prefs, WatchHistory._historyKey)) {
+        if (item['url'] != widget.targetUrl) continue;
+        final title = (item['title'] ?? item['name'] ?? item['filename'] ?? '').toString().trim();
+        final thumb = _storedVideoThumbnail(item);
+        if (!mounted) return;
+        setState(() {
+          if (_videoTitle == 'Loading video name…' && !VideoNameResolver.isBadTitle(title, _rawId)) _videoTitle = title;
+          if (_thumbnailUrl.isEmpty && thumb.isNotEmpty) _thumbnailUrl = thumb;
+        });
+        break;
+      }
+    } catch (_) {}
   }
 
   Future<void> _prepareOpenFile() async {
@@ -8236,13 +8254,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     if (!mounted || _isResolving) return;
     setState(() { _isResolving = true; _resolveError = ''; });
     try {
-    final cachedThumb = await WatchHistory.getCachedThumbnail(widget.targetUrl);
-    if (mounted) {
-      setState(() {
-        if (cachedThumb.isNotEmpty) _thumbnailUrl = cachedThumb;
-      });
-    }
-
     final ok = await SecurityGuard.validateSession();
     if (!ok) {
       if (mounted) {
@@ -8254,12 +8265,14 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       return;
     }
 
+    unawaited(_loadOptionalMayaDetails());
     await _fetchStreamMetadata();
     } catch (_) {
       if (mounted) setState(() => _resolveError = 'Video details could not be loaded. Retry.');
     } finally {
       if (mounted) setState(() {
         _isResolving = false;
+        if (_videoTitle == 'Loading video name…') _videoTitle = 'MayaJaal Video';
         if (_streamUrl.isEmpty && _resolveError.isEmpty) {
           _resolveError = 'The server did not provide a playable video URL. Retry or check the original link.';
         }
@@ -8336,7 +8349,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   }
 
   Future<void> _fetchStreamMetadata() async {
-    bool apiSuccess = false;
     try {
       final path = '/api/stream-info/${Uri.encodeComponent(_rawId)}';
       final apiUrl = Uri.parse('$kBackendBaseUrl$path').replace(
@@ -8396,7 +8408,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               if(_previewDuration.isEmpty&&duration is num&&duration>0) _previewDuration='${duration.toInt()~/60}m ${duration.toInt()%60}s';
               final language=data['language']??data['audioLanguage'];
               if(language is String)_previewLanguage=language;
-              if(data['sizeBytes'] is int&&(data['sizeBytes'] as int)>0)_videoSize=VideoMetaResolver.formatSize(data['sizeBytes'] as int);
+              final bytes=int.tryParse((data['sizeBytes']??data['size']??'').toString())??0;
+               if(bytes>0)_videoSize=VideoMetaResolver.formatSize(bytes);
               final apiThumb = _storedVideoThumbnail(data);
               if (apiThumb.isNotEmpty) {
                 _thumbnailUrl = apiThumb;
@@ -8404,55 +8417,42 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             });
           }
 
-          await _saveStreamUrlToCache(_streamUrl);
-          apiSuccess = newUrl.isNotEmpty;
-
-          if (VideoNameResolver.isBadTitle(_videoTitle, _rawId)) {
-            final real = await VideoNameResolver.resolve(_rawId);
-            if (real.isNotEmpty && mounted) {
-              setState(() => _videoTitle = real);
-            }
-          }
+          if (newUrl.isNotEmpty) unawaited(_saveStreamUrlToCache(newUrl));
         }
       }
     } catch (_) {}
+  }
 
-    if (!apiSuccess) {
-      final real = await VideoNameResolver.resolve(_rawId);
-      if (real.isNotEmpty && mounted) {
-        setState(() => _videoTitle = real);
-      }
-    } else if (VideoNameResolver.isBadTitle(_videoTitle, _rawId)) {
-      final real = await VideoNameResolver.resolve(_rawId);
-      if (real.isNotEmpty && mounted) {
-        setState(() => _videoTitle = real);
-      }
-    }
-
-    final ownerData = await VideoOwnerResolver.resolve(_rawId);
-    if (ownerData.isNotEmpty && mounted) {
-      setState(() {
-        _uploaderName = ownerData['display'] ?? _uploaderName;
-        _ownerUid = ownerData['uid'] ?? '';
-        _isOwnerVerified =
-            (ownerData['name'] ?? '').isNotEmpty && _ownerUid.isNotEmpty;
-      });
-    }
-
+  Future<void> _loadOptionalMayaDetails() async {
     try {
-      final meta = await VideoMetaResolver.resolveMeta(_rawId);
-      if (meta.isNotEmpty && mounted) {
-        final sizeBytes = (meta['sizeBytes'] ?? 0) as int;
-        final createdAt = (meta['createdAt'] ?? 0) as int;
+      final snap = await FirebaseDatabase.instance.ref('links/$_rawId').once()
+          .timeout(const Duration(seconds: 6));
+      final raw = snap.snapshot.value;
+      if (mounted && raw is Map) {
+        final title = [raw['filename'],raw['title'],raw['name'],raw['file_name']]
+            .map((v)=>v?.toString().trim()??'')
+            .firstWhere((v)=>!VideoNameResolver.isBadTitle(v,_rawId),orElse:()=>'');
+        final size = int.tryParse((raw['size']??raw['fileSize']??raw['sizeBytes']??'').toString())??0;
+        final created = int.tryParse((raw['createdAt']??raw['uploadedAt']??'').toString())??0;
+        final uploader = (raw['uploader']??'').toString().trim();
         setState(() {
-          if (sizeBytes > 0) {
-            _videoSize = VideoMetaResolver.formatSize(sizeBytes);
-          }
-          if (createdAt > 0) {
-            _videoAge = VideoMetaResolver.formatAge(createdAt);
-          }
+          if (title.isNotEmpty && (_videoTitle == 'Loading video name…' || VideoNameResolver.isBadTitle(_videoTitle,_rawId))) _videoTitle=title;
+          if (size>0 && _videoSize.isEmpty) _videoSize=VideoMetaResolver.formatSize(size);
+          if (created>0) _videoAge=VideoMetaResolver.formatAge(created);
+          if (uploader.isNotEmpty && _uploaderName=='@mayajaal') _uploaderName=uploader;
         });
       }
+    } catch (_) {}
+    try {
+      if (!mounted) return;
+      final ownerData = await VideoOwnerResolver.resolve(_rawId).timeout(const Duration(seconds: 5));
+      if (!mounted || ownerData.isEmpty) return;
+      setState(() {
+        final display=ownerData['display']??'';
+        if(display.isNotEmpty&&display!='@mayajaal') _uploaderName=display;
+        _ownerUid=ownerData['uid']??'';
+        _isOwnerVerified=(ownerData['name']??'').isNotEmpty&&_ownerUid.isNotEmpty;
+      });
     } catch (_) {}
   }
 
