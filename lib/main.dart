@@ -652,7 +652,142 @@ class MayaPosterCache {
     _metadataBusy = true;
     try {
       final uri = Uri.tryParse(source);
-      if (_isSocialLink(source)) {
+      final uid=FirebaseAuth.instance.currentUser?.uid;
+      final stored = await WatchHistory.getCachedThumbnail(source);
+      if (_key(source) != key || FirebaseAuth.instance.currentUser?.uid!=uid) return false;
+      if (stored.isNotEmpty && !stored.startsWith('http')) {
+        await remember(source, stored);
+        if (peek(source) != null) return true;
+      }
+      if (MayaTelegramUi.parseHistoryReference(uri)!=null) {
+        final image=await mayaTelegramHistoryThumbnail(source);
+        if (_key(source)==key && FirebaseAuth.instance.currentUser?.uid==uid && image!=null && image.isNotEmpty) {
+          await remember(source,image);
+          if (_key(source)==key && FirebaseAuth.instance.currentUser?.uid==uid) await WatchHistory.saveThumbnail(source,image,replaceLocalTelegram:true);
+        }
+      } else if (TeraBoxResolver.isTeraBoxLink(source)) {
+        final media=await TeraBoxResolver.resolve(source);
+        if (_key(source)==key && FirebaseAuth.instance.currentUser?.uid==uid) await remember(source,media['thumbnail']??'');
+      } else if (uri!=null && _isMayaVideoLink(uri) && uri.pathSegments.length==2 &&
+          RegExp(r'^[A-Za-z0-9_-]{1,128}
+        final media = await MayaResolvedMedia.load(Uri.parse(source));
+        await remember(source, media.thumbnail);
+      } else if (uri != null && MayaCatalogSource.isWatchUri(uri)) {
+        final detail=await MayaCatalogRepository.shared.detail(uri);
+        await remember(source,detail.title.poster);
+      } else if (uri != null &&
+          _isMayaJaalHost(uri.host) &&
+          uri.pathSegments.length == 2 &&
+          uri.pathSegments.first == 'channel' &&
+          (uri.queryParameters['post'] ?? '').isNotEmpty) {
+        final post = await MayaChannelsApi.request(
+          '/${Uri.encodeComponent(uri.pathSegments[1])}/posts/${Uri.encodeComponent(uri.queryParameters['post']!)}',
+        );
+        await remember(source, '${post['thumbnail'] ?? ''}');
+      }
+    } catch (_) {
+    } finally {
+      _metadataBusy = false;
+    }
+    return true;
+  }
+
+  static final _memory = <String, String>{};
+  static final _pending = <String>{};
+  static Future<void> _writes = Future<void>.value();
+  static String _key(String source) =>
+      '${FirebaseAuth.instance.currentUser?.uid ?? 'guest'}:${MayaCommunityApi.videoKey('', source)}';
+  static String? peek(String source) =>
+      source.isEmpty ? null : _memory[_key(source)];
+  static Future<String?> read(String source) async {
+    if (source.isEmpty) return null;
+    final key = _key(source);
+    if (_memory.containsKey(key)) return _memory[key];
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getString('media_poster_v3_$key');
+    if (value != null && value.isNotEmpty && _key(source) == key) _put(key, value);
+    return value;
+  }
+
+  static void _put(String key, String value) {
+    if (_memory[key] == value) return;
+    if (_memory.length >= 100) _memory.remove(_memory.keys.first);
+    _memory[key] = value;
+    changed.value++;
+  }
+
+  static Future<void> remember(String source, String image) async {
+    if (source.isEmpty || image.isEmpty) return;
+    if (MayaTelegramUi.parseHistoryReference(Uri.tryParse(source))!=null && image.startsWith('http')) return;
+    final uid=FirebaseAuth.instance.currentUser?.uid;
+    final key = _key(source);
+    if (!_pending.add(key)) return;
+    final client = http.Client();
+    ui.Codec? codec;
+    ui.Image? picture;
+    try {
+      final cached = await read(source);
+      if (cached != null || _key(source)!=key || FirebaseAuth.instance.currentUser?.uid!=uid) return;
+      List<int> bytes;
+      if (image.startsWith('https://')) {
+        final response = await client
+            .send(http.Request('GET', Uri.parse(image)))
+            .timeout(const Duration(seconds: 8));
+        if (response.statusCode != 200 ||
+            !(response.headers['content-type'] ?? '').startsWith('image/'))
+          return;
+        bytes = <int>[];
+        await for (final chunk in response.stream.timeout(
+          const Duration(seconds: 8),
+        )) {
+          bytes.addAll(chunk);
+          if (bytes.length > 4 * 1024 * 1024) return;
+        }
+      } else {
+        bytes = base64Decode(image);
+      }
+      codec = await ui.instantiateImageCodec(
+        Uint8List.fromList(bytes),
+        targetWidth: 360,
+        allowUpscaling: false,
+      );
+      picture = (await codec.getNextFrame()).image;
+      final data = await picture.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null || data.lengthInBytes > 512 * 1024) return;
+      final value = base64Encode(data.buffer.asUint8List());
+      if (_key(source)!=key || FirebaseAuth.instance.currentUser?.uid!=uid) return;
+      _put(key, value);
+      final next = _writes.then((_) async {
+        final prefs = await SharedPreferences.getInstance();
+        final keys = prefs.getStringList('media_poster_v3_index') ?? <String>[];
+        keys.remove(key);
+        keys.insert(0, key);
+        await prefs.setString('media_poster_v3_$key', value);
+        for (final old in keys.skip(100)) {
+          await prefs.remove('media_poster_v3_$old');
+        }
+        await prefs.setStringList(
+          'media_poster_v3_index',
+          keys.take(100).toList(),
+        );
+      });
+      _writes = next.catchError((Object _) {});
+      await next;
+    } catch (_) {
+    } finally {
+      client.close();
+      picture?.dispose();
+      codec?.dispose();
+      _pending.remove(key);
+    }
+  }
+}
+
+).hasMatch(uri.pathSegments.last)) {
+        final snap=await FirebaseDatabase.instance.ref('links/${uri.pathSegments.last}').once().timeout(const Duration(seconds:5));
+        final row=snap.snapshot.value;
+        if (_key(source)==key && FirebaseAuth.instance.currentUser?.uid==uid && row is Map) await remember(source,_storedVideoThumbnail(row));
+      } else if (_isSocialLink(source)) {
         final media = await MayaResolvedMedia.load(Uri.parse(source));
         await remember(source, media.thumbnail);
       } else if (uri != null && MayaCatalogSource.isWatchUri(uri)) {
@@ -1058,10 +1193,8 @@ Widget buildMediaThumbnail(
 }) {
   final cinemaSource=Uri.tryParse(sourceUrl);
   if(MayaTelegramUi.parseHistoryReference(cinemaSource)!=null){
-    if(thumb!=null&&thumb.isNotEmpty&&!thumb.startsWith('http')){
-      try{return Image.memory(base64Decode(thumb),fit:fit,errorBuilder:(_,__,___)=>const Icon(Icons.play_circle_outline,color:AppThemes.kGreen));}catch(_){}
-    }
-    return const ColoredBox(color:Colors.black,child:Center(child:Icon(Icons.play_circle_outline,color:AppThemes.kGreen)));
+    return _MayaPoster(thumb:thumb!=null&&!thumb.startsWith('http')?thumb:'',
+      title:title,sourceUrl:sourceUrl,isSmall:isSmall,fit:fit);
   }
   if(loopPreview&&cinemaSource!=null&&MayaCatalogSource.isWatchUri(cinemaSource))return MayaCinemaLoopPreview(source:cinemaSource,title:title,poster:thumb??'',fit:fit);
   if (loopPreview && (videoUrl.isNotEmpty || _isSocialLink(sourceUrl))) {
@@ -3806,7 +3939,7 @@ class WatchHistory {
         final List decoded = jsonDecode(raw);
         for (final item in decoded) {
           if (item is Map && item['url'] == url) {
-            final t = (item['thumbnail'] ?? '').toString();
+            final t = _storedVideoThumbnail(item);
             if (t.isNotEmpty) return t;
           }
         }
@@ -3832,7 +3965,7 @@ class WatchHistory {
     return '';
   }
 
-  static Future<void> saveThumbnail(String url, String base64Thumb) {
+  static Future<void> saveThumbnail(String url, String base64Thumb,{bool replaceLocalTelegram=false}) {
     final uid = _uid;
     if (url.isEmpty || base64Thumb.isEmpty) return Future<void>.value();
     return _exclusive(() async {
@@ -3844,7 +3977,9 @@ class WatchHistory {
           for (final item in records) {
             if (item['url'] == url &&
                 (_storedVideoThumbnail(item).isEmpty ||
-                    _storedVideoThumbnail(item).startsWith('https://'))) {
+                    _storedVideoThumbnail(item).startsWith('https://') ||
+                    (replaceLocalTelegram && isLocalTelegram(item) &&
+                     base64Thumb.length>_storedVideoThumbnail(item).length))) {
               item['thumbnail'] = base64Thumb;
               changed = item;
             }
@@ -13164,7 +13299,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool get _premiereCommunity=>widget.privateTelegram&&widget.telegramCommunitySource.isNotEmpty;
   bool get _usesPlayerCommunity=>_social||_channelVideo||_cinema||_premiereCommunity||widget.telegramReaction!=null;
   bool _telegramReactionBusy=false;
-  String _telegramPoster='';
+  late String _telegramPoster=widget.privateTelegram?widget.thumbnailUrl:'';
   String get _communityKey => _premiereCommunity
       ? MayaCommunityApi.videoKey('',widget.telegramCommunitySource)
       : MayaCommunityApi.videoKey(widget.videoId, widget.sourcePageUrl);
@@ -13477,7 +13612,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             final poster=await widget.telegramHistoryPoster?.call();
             if(poster!=null&&poster.isNotEmpty&&mounted&&FirebaseAuth.instance.currentUser?.uid==_watchOwner){
               _telegramPoster=poster;
-              await WatchHistory.saveThumbnail(widget.telegramHistorySource,poster);
+              await WatchHistory.saveThumbnail(widget.telegramHistorySource,poster,replaceLocalTelegram:true);
             }
           }catch(_){}
         }());
