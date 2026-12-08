@@ -669,7 +669,11 @@ class MayaPosterCache {
         final media=await TeraBoxResolver.resolve(source);
         if (_key(source)==key && FirebaseAuth.instance.currentUser?.uid==uid) await remember(source,media['thumbnail']??'');
       } else if (uri!=null && _isMayaVideoLink(uri) && uri.pathSegments.length==2 &&
-          RegExp(r'^[A-Za-z0-9_-]{1,128}
+          RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(uri.pathSegments.last)) {
+        final snap=await FirebaseDatabase.instance.ref('links/${uri.pathSegments.last}').once().timeout(const Duration(seconds:5));
+        final row=snap.snapshot.value;
+        if (_key(source)==key && FirebaseAuth.instance.currentUser?.uid==uid && row is Map) await remember(source,_storedVideoThumbnail(row));
+      } else if (_isSocialLink(source)) {
         final media = await MayaResolvedMedia.load(Uri.parse(source));
         await remember(source, media.thumbnail);
       } else if (uri != null && MayaCatalogSource.isWatchUri(uri)) {
@@ -769,121 +773,6 @@ class MayaPosterCache {
         await prefs.setStringList(
           'media_poster_v3_index',
           keys.take(100).toList(),
-        );
-      });
-      _writes = next.catchError((Object _) {});
-      await next;
-    } catch (_) {
-    } finally {
-      client.close();
-      picture?.dispose();
-      codec?.dispose();
-      _pending.remove(key);
-    }
-  }
-}
-
-).hasMatch(uri.pathSegments.last)) {
-        final snap=await FirebaseDatabase.instance.ref('links/${uri.pathSegments.last}').once().timeout(const Duration(seconds:5));
-        final row=snap.snapshot.value;
-        if (_key(source)==key && FirebaseAuth.instance.currentUser?.uid==uid && row is Map) await remember(source,_storedVideoThumbnail(row));
-      } else if (_isSocialLink(source)) {
-        final media = await MayaResolvedMedia.load(Uri.parse(source));
-        await remember(source, media.thumbnail);
-      } else if (uri != null && MayaCatalogSource.isWatchUri(uri)) {
-        final detail=await MayaCatalogRepository.shared.detail(uri);
-        await remember(source,detail.title.poster);
-      } else if (uri != null &&
-          _isMayaJaalHost(uri.host) &&
-          uri.pathSegments.length == 2 &&
-          uri.pathSegments.first == 'channel' &&
-          (uri.queryParameters['post'] ?? '').isNotEmpty) {
-        final post = await MayaChannelsApi.request(
-          '/${Uri.encodeComponent(uri.pathSegments[1])}/posts/${Uri.encodeComponent(uri.queryParameters['post']!)}',
-        );
-        await remember(source, '${post['thumbnail'] ?? ''}');
-      }
-    } catch (_) {
-    } finally {
-      _metadataBusy = false;
-    }
-    return true;
-  }
-
-  static final _memory = <String, String>{};
-  static final _pending = <String>{};
-  static Future<void> _writes = Future<void>.value();
-  static String _key(String source) =>
-      '${MayaJaalAccount.cachedUid ?? 'guest'}:${MayaCommunityApi.videoKey('', source)}';
-  static String? peek(String source) =>
-      source.isEmpty ? null : _memory[_key(source)];
-  static Future<String?> read(String source) async {
-    if (source.isEmpty) return null;
-    final key = _key(source);
-    if (_memory.containsKey(key)) return _memory[key];
-    final prefs = await SharedPreferences.getInstance();
-    final value = prefs.getString('media_poster_v3_$key');
-    if (value != null && value.isNotEmpty && _key(source) == key) _put(key, value);
-    return value;
-  }
-
-  static void _put(String key, String value) {
-    if (_memory[key] == value) return;
-    if (_memory.length >= 60) _memory.remove(_memory.keys.first);
-    _memory[key] = value;
-    changed.value++;
-  }
-
-  static Future<void> remember(String source, String image) async {
-    if (source.isEmpty || image.isEmpty) return;
-    final key = _key(source);
-    if (!_pending.add(key)) return;
-    final client = http.Client();
-    ui.Codec? codec;
-    ui.Image? picture;
-    try {
-      final cached = await read(source);
-      if (cached != null) return;
-      List<int> bytes;
-      if (image.startsWith('https://')) {
-        final response = await client
-            .send(http.Request('GET', Uri.parse(image)))
-            .timeout(const Duration(seconds: 8));
-        if (response.statusCode != 200 ||
-            !(response.headers['content-type'] ?? '').startsWith('image/'))
-          return;
-        bytes = <int>[];
-        await for (final chunk in response.stream.timeout(
-          const Duration(seconds: 8),
-        )) {
-          bytes.addAll(chunk);
-          if (bytes.length > 4 * 1024 * 1024) return;
-        }
-      } else {
-        bytes = base64Decode(image);
-      }
-      codec = await ui.instantiateImageCodec(
-        Uint8List.fromList(bytes),
-        targetWidth: 360,
-        allowUpscaling: false,
-      );
-      picture = (await codec.getNextFrame()).image;
-      final data = await picture.toByteData(format: ui.ImageByteFormat.png);
-      if (data == null || data.lengthInBytes > 512 * 1024) return;
-      final value = base64Encode(data.buffer.asUint8List());
-      _put(key, value);
-      final next = _writes.then((_) async {
-        final prefs = await SharedPreferences.getInstance();
-        final keys = prefs.getStringList('media_poster_v3_index') ?? <String>[];
-        keys.remove(key);
-        keys.insert(0, key);
-        await prefs.setString('media_poster_v3_$key', value);
-        for (final old in keys.skip(60)) {
-          await prefs.remove('media_poster_v3_$old');
-        }
-        await prefs.setStringList(
-          'media_poster_v3_index',
-          keys.take(60).toList(),
         );
       });
       _writes = next.catchError((Object _) {});
