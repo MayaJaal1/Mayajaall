@@ -1347,6 +1347,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   Timer? _retryCatalog;
   int _retryCount = 0;
   int _emptyPages = 0;
+  final _allMoreCategories = <String>{};
   bool get _catalogVisible => mounted && (ModalRoute.of(context)?.isCurrent ?? false) && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   void _nearCatalogEnd() {
     if (!_catalogVisible || _loading || _nextPage == null || _error.isNotEmpty || !_catalogScroll.hasClients) return;
@@ -1434,6 +1435,14 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     if (!quiet && !more) { _retryCount = 0; _emptyPages = 0; }
     _retryCatalog?.cancel();
     final page = more ? _nextPage! : 1;
+    final category = _category;
+    final query = _search.text.trim();
+    final ownerPreview = _ownerPreview;
+    final splitAll = !ownerPreview && category == 'all';
+    final categories = splitAll
+        ? (more ? _allMoreCategories.toList() : <String>['movies','series','anime','video'])
+        : <String>[category];
+    if (categories.isEmpty) return;
     final previousCount = _rows.length;
     final generation = ++_generation;
     setState(() {
@@ -1450,12 +1459,14 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       final token = await user?.getIdToken();
       if (token == null) throw StateError('Sign in required');
       await _loadPremiereDeletions(user!.uid);
-      Future<http.Response> request(bool owner)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{
-        'category':_category,'q':_search.text.trim(),'page':'$page',
-        if(owner)'view':'owner' else 'ready':'1',if(!owner)'sort':'release',if(!owner)'grouped':'1',
+      Future<http.Response> request(String kind)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{
+        'category':kind,'q':query,'page':'$page',
+        if(ownerPreview)'view':'owner' else 'ready':'1',if(!ownerPreview)'sort':'release',if(!ownerPreview)'grouped':'1',
       }),headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
-      // Everyone starts with the same public, reviewed catalog. Owner preview is explicit.
-      final response=await request(_ownerPreview);
+      // Each All-tab category gets its own first page and pagination. A large
+      // series catalog must not crowd movies out of the initial response.
+      final responses=await Future.wait(categories.map(request));
+      final response=responses.firstWhere((r)=>r.statusCode!=200||r.bodyBytes.length>512*1024,orElse:()=>responses.first);
       if (response.statusCode != 200 || response.bodyBytes.length > 512 * 1024) {
         if (!mounted || generation != _generation) return;
         setState(() {
@@ -1476,10 +1487,28 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         if (response.statusCode >= 500 || response.statusCode == 429) _retryIfNeeded();
         return;
       }
-      final data = jsonDecode(response.body);
-      if (data is! Map || data['success'] != true || data['items'] is! List) {
-        throw StateError('Catalog unavailable');
+      final pages=<Map<String,dynamic>>[];
+      for (final result in responses) {
+        final decoded=jsonDecode(result.body);
+        if(decoded is! Map || decoded['success']!=true || decoded['items'] is! List) throw StateError('Catalog unavailable');
+        pages.add(Map<String,dynamic>.from(decoded));
       }
+      final remaining=<String>{};
+      int? combinedNext;
+      for(var i=0;i<pages.length;i++) {
+        final next=pages[i]['nextPage'];
+        if(next is int && next>page) {
+          remaining.add(categories[i]);
+          // Existing catalog pagination advances by one; use the earliest
+          // returned next page so no category is skipped.
+          if(combinedNext==null || next<combinedNext) combinedNext=next;
+        }
+      }
+      final data=<String,dynamic>{...pages.first,
+        'items':pages.expand((p)=>(p['items'] as List)).toList(),
+        'nextPage':combinedNext,
+        'ownerPreviewAvailable':pages.any((p)=>p['ownerPreviewAvailable']==true),
+      };
       if (!mounted || generation != _generation) return;
       if (FirebaseAuth.instance.currentUser?.uid != user?.uid) {
         throw StateError('Account changed');
@@ -1496,6 +1525,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         _rows..clear()..addAll(combined);
         final next = data['nextPage'];
         _nextPage = next is int && next > page ? next : null;
+        _allMoreCategories..clear()..addAll(remaining);
         _loading = false;
         _retryCount = 0;
         _emptyPages = _rows.length <= (more ? previousCount : 0) ? _emptyPages + 1 : 0;
@@ -1578,11 +1608,22 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       final shelf = List<Widget>.of(cards);
       widgets.add(SizedBox(
         height: heightFor(previousCategory) + MediaQuery.textScalerOf(context).scale(125),
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          itemCount: shelf.length,
-          itemBuilder: (_, index) => shelf[index],
-          separatorBuilder: (_, __) => const SizedBox(width: 10),
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (notice) {
+            if (notice.metrics.axis == Axis.horizontal && notice.metrics.extentAfter < 240 &&
+                _catalogVisible && !_loading && _nextPage != null && _error.isEmpty && _emptyPages < 4) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && _catalogVisible && !_loading && _nextPage != null && _error.isEmpty && _emptyPages < 4) unawaited(_load(more: true));
+              });
+            }
+            return false;
+          },
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: shelf.length,
+            itemBuilder: (_, index) => shelf[index],
+            separatorBuilder: (_, __) => const SizedBox(width: 10),
+          ),
         ),
       ));
       cards.clear();
