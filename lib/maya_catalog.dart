@@ -1934,6 +1934,8 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   };
   final task = () async {
     try {
+      final verifiedArtwork=await mayaPremiereTvmazePoster(row);
+      if(verifiedArtwork!=null)return verifiedArtwork;
       final candidates = <Map<String,dynamic>>[];
       void collect(MayaCatalogPage page) {
         candidates.addAll(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
@@ -2038,12 +2040,21 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
         });
         final online=poster.data;
         // Internet artwork wins even when Telegram supplies valid thumbnail bytes.
-        if(online!=null)return Image.network(online,fit:widget.fit,gaplessPlayback:false,
-          errorBuilder:(_,__,___){
-            final smaller=online.replaceFirst('/t/p/w780/','/t/p/w500/');
-            return Image.network(smaller,fit:widget.fit,gaplessPlayback:false,
-              errorBuilder:(_,__,___)=>fallback());
-          });
+        if(online!=null){
+          final image=Image.network(online,fit:widget.fit,gaplessPlayback:false,
+            errorBuilder:(_,__,___){
+              final smaller=online.replaceFirst('/t/p/w780/','/t/p/w500/');
+              if(smaller==online)return fallback();
+              return Image.network(smaller,fit:widget.fit,gaplessPlayback:false,
+                errorBuilder:(_,__,___)=>fallback());
+            });
+          if(Uri.tryParse(online)?.host=='static.tvmaze.com'){
+            return Stack(fit:StackFit.expand,children:[image,Positioned(left:4,bottom:4,child:InkWell(
+              onTap:()=>launchUrl(Uri.https('www.tvmaze.com','/shows/${mayaPremiereTvmazeId(widget.row)}'),mode:LaunchMode.externalApplication),
+              child:const ColoredBox(color:Colors.black87,child:Padding(padding:EdgeInsets.all(3),child:Text('TVmaze',style:TextStyle(fontSize:8,color:Colors.white70))))))]);
+          }
+          return image;
+        }
         return fallback();
       }),
     ),
