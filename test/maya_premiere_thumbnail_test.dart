@@ -111,4 +111,23 @@ void main(){
     expect(mayaPremiereArtworkQuery({'title':'Gondhal (2026) Hindi HDTC 1080p x264 AVC AAC CineVood'}).title,'Gondhal');
   });
 
+
+  test('verified online poster lookup selects the anime rather than live action',() async {
+    expect(mayaPremiereTvmazeId({'title':'One Piece','category':'anime'}),1505);
+    expect(mayaPremiereTvmazeId({'title':'One Piece (Live Action)','category':'series'}),isNull);
+    expect(mayaPremiereTvmazeId({'title':'Vikings','category':'series','year':2013}),29);
+    expect(mayaPremiereTvmazeId({'title':'Vikings: Valhalla','category':'series'}),isNull);
+    expect(mayaPremiereTvmazeId({'title':'Spartacus','category':'series'}),716);
+    final row=<String,dynamic>{'title':'One Piece','category':'anime'};
+    final client=MockClient((request) async {
+      expect(request.url.toString(),'https://api.tvmaze.com/shows/1505');
+      expect(request.headers['Authorization'],isNull);
+      return http.Response('{"id":1505,"image":{"original":"https://static.tvmaze.com/uploads/images/original_untouched/10/123.jpg"}}',200);
+    });
+    expect(await mayaPremiereTvmazePoster(row,client:client),'https://static.tvmaze.com/uploads/images/original_untouched/10/123.jpg');
+    client.close();
+    final invalid=MockClient((_)async=>http.Response('{"id":1505,"image":{"original":"https://example.com/poster.jpg"}}',200));
+    expect(await mayaPremiereTvmazePoster(row,client:invalid),isNull);
+    invalid.close();
+  });
 }
