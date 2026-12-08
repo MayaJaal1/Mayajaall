@@ -147,6 +147,50 @@ String? mayaPremierePosterUrl(Iterable<Map<String,dynamic>> candidates, Map<Stri
 }
 
 
+// A metadata-only lookup for explicitly identified TV adaptations. These IDs
+// are fixed to the public TVmaze show records, never a playback or user URL.
+int? mayaPremiereTvmazeId(Map<String,dynamic> row) {
+  final query=mayaPremiereArtworkQuery(row);
+  final name=mayaPremiereArtworkKey(query.title);
+  final category=row['category']?.toString()??'';
+  if(category=='anime'&&name=='onepiece')return 1505;
+  if(category=='series'&&name=='vikings'&&(query.year.isEmpty||query.year=='2013'))return 29;
+  if(category=='series'&&name=='spartacus'&&(query.year.isEmpty||query.year=='2010'))return 716;
+  return null;
+}
+
+Future<String?> mayaPremiereTvmazePoster(Map<String,dynamic> row,{http.Client? client}) async {
+  final id=mayaPremiereTvmazeId(row);
+  if(id==null)return null;
+  final owned=client==null;
+  final transport=client??http.Client();
+  try{
+    final request=http.Request('GET',Uri.https('api.tvmaze.com','/shows/$id'))
+      ..followRedirects=false
+      ..headers['Accept']='application/json';
+    final response=await transport.send(request).timeout(const Duration(seconds:6));
+    if(response.statusCode!=200||(response.contentLength??0)>256*1024)return null;
+    final bytes=<int>[];
+    await for(final chunk in response.stream.timeout(const Duration(seconds:6))){
+      if(bytes.length+chunk.length>256*1024)return null;
+      bytes.addAll(chunk);
+    }
+    final data=jsonDecode(utf8.decode(bytes));
+    if(data is! Map||data['id']!=id||data['image'] is! Map)return null;
+    final images=data['image'] as Map;
+    for(final candidate in [images['original'],images['medium']]){
+      final uri=Uri.tryParse(candidate?.toString()??'');
+      if(uri!=null&&uri.scheme=='https'&&uri.host=='static.tvmaze.com'&&uri.port==443&&
+        uri.userInfo.isEmpty&&!uri.hasQuery&&!uri.hasFragment&&
+        RegExp(r'^/uploads/images/[a-zA-Z0-9_]+/\d+/\d+\.(?:jpe?g|png|webp)$',caseSensitive:false).hasMatch(uri.path)){
+        return uri.toString();
+      }
+    }
+    return null;
+  }catch(_){return null;}finally{if(owned)transport.close();}
+}
+
+
 // Compatibility with catalog servers that still return individual uploads.
 String mayaPremiereGroupKey(Map row) {
   final local=row['_localEditions'];
