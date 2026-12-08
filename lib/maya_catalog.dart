@@ -1978,7 +1978,7 @@ class _PremierePublicArtworkCache {
     if(original==null||!allowed(original))return Future.value(null);
     final uri=original.host=='image.tmdb.org'?original.replace(path:original.path.replaceFirst(RegExp(r'/t/p/[^/]+/'),'/t/p/w500/')):original;
     final key=uri.toString();
-    return _pending.putIfAbsent(key,()=>_load(uri,key).whenComplete(()=>_pending.remove(key)));
+    return _pending.putIfAbsent(key,()=>_load(uri,key).whenComplete((){_pending.remove(key);}));
   }
   static Future<Uint8List?> _load(Uri uri,String key)async{
     final saved=await _read(key,'img',const Duration(days:14),_maxImage);
@@ -2024,11 +2024,12 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   final kind = switch (row['category']) {
     'movies' => MayaCatalogKind.movies, 'series' || 'anime' => MayaCatalogKind.series, _ => MayaCatalogKind.all,
   };
+  var diskHit=false;
   final task = () async {
     try {
       if(row['draft']!=true){
         final saved=await _PremierePublicArtworkCache.lookup(key);
-        if(saved!=null)return saved;
+        if(saved!=null){diskHit=true;return saved;}
       }
       final verifiedArtwork=await mayaPremiereTvmazePoster(row);
       if(verifiedArtwork!=null)return verifiedArtwork;
@@ -2064,7 +2065,7 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   _premierePosterLookups[key] = (now, task);
   unawaited(task.then((url) {
     if(url==null && identical(_premierePosterLookups[key]?.$2,task)) _premierePosterLookups.remove(key);
-    if(url!=null&&row['draft']!=true)unawaited(_PremierePublicArtworkCache.remember(key,url));
+    if(url!=null&&!diskHit&&row['draft']!=true)unawaited(_PremierePublicArtworkCache.remember(key,url));
   }));
   return task;
 }
@@ -2083,7 +2084,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
     final generation=++_requestGeneration;
     _image=_fetch();
     _poster=_premiereMatchingPoster(widget.row);
-    _artwork=widget.ownerPreview?Future<Uint8List?>.value(null):_poster.then((url)=>url==null?Future<Uint8List?>.value(null):_PremierePublicArtworkCache.image(url));
+    _artwork=widget.ownerPreview?Future<Uint8List?>.value(null):_poster.then<Uint8List?>((url)=>url==null?Future<Uint8List?>.value(null):_PremierePublicArtworkCache.image(url));
     final image=_image,poster=_poster;
     unawaited(() async {
       final data=await image;
@@ -2149,7 +2150,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
               if(smaller==online)return fallback();
               return Image.network(smaller,fit:widget.fit,gaplessPlayback:false,
                 errorBuilder:(_,__,___)=>fallback());
-            }):FutureBuilder<Uint8List?>(future:_artwork,builder:(context,art){
+            }):FutureBuilder<Uint8List?>(key:ValueKey(_artwork),future:_artwork,builder:(context,art){
               if(FirebaseAuth.instance.currentUser?.uid!=widget.uid)return const SizedBox.shrink();
               final bytes=art.data;
               if(bytes==null)return fallback();
