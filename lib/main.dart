@@ -8044,6 +8044,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   MayaCinemaMedia? _openFileMedia;
   bool _isCinema = false;
   MayaCinemaSession? _previewCinema;
+  MayaCinemaSession? _previewDirect;
   bool _previewHandedOff = false;
   bool _previewForeground = true;
   final MayaPreviewClock _previewClock = MayaPreviewClock();
@@ -8369,6 +8370,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     if (!_previewHandedOff) _previewCinema?.dispose();
+    _previewDirect?.dispose();
     super.dispose();
   }
 
@@ -8441,7 +8443,14 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             });
           }
 
-          if (newUrl.isNotEmpty) unawaited(_saveStreamUrlToCache(newUrl));
+          if (mounted && newUrl.isNotEmpty && _mayaAuthorized(MayaJaalAccount.cachedUid ?? '')) {
+            final media = Uri.parse(newUrl);
+            // Prepare only an already signed, authorized MayaJaal stream.
+            _previewDirect?.dispose();
+            _previewDirect = MayaCinemaSession.prepareAuthorizedDirect(Uri.parse(widget.targetUrl),
+              MayaCinemaMedia(url:media,format:media.path.toLowerCase().endsWith('.m3u8')?'hls':'',
+                headers:const {'Accept':'*/*','Accept-Encoding':'identity'}));
+          }
         }
       }
     } catch (_) {}
@@ -8595,6 +8604,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     }
 
     SoundService.playClick();
+    setState(() => _loadingPlayback = true);
+    final prepared = _previewDirect;
+    _previewDirect = null; // Ownership transfers to the player route.
 
     Navigator.of(context)
         .push(
@@ -8602,6 +8614,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             builder:
                 (_) => NativeVideoPlayerScreen(
                   videoUrl: _streamUrl,
+                  preparedPlayback: prepared,
                   playbackHeaders: _openFileMedia?.headers ?? const {},
                   playbackFormat: _openFileMedia?.format ?? _teraPlaybackFormat,
                   catalogReferral: widget.catalogReferral,
@@ -8618,6 +8631,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         )
         .then((_) {
           if (mounted) {
+            setState(() => _loadingPlayback = false);
             _startCountdown();
             unawaited(MayaAds.afterVideo(context));
           }
@@ -8670,7 +8684,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 (widget.telegramPoster ?? (widget.localTelegramPoster.isNotEmpty
                   ?Image.file(File(widget.localTelegramPoster),fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38)))
                   :const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38))))
-              else _isCinema?_MayaPoster(thumb:_thumbnailUrl,title:_videoTitle,isSmall:false,sourceUrl:widget.targetUrl,fit:BoxFit.contain):
+              else (_isCinema||_isMayaVideoLink(Uri.tryParse(widget.targetUrl)??Uri()))?_MayaPoster(thumb:_thumbnailUrl,title:_videoTitle,isSmall:false,sourceUrl:widget.targetUrl,fit:BoxFit.contain):
                 buildMediaThumbnail(_thumbnailUrl.isNotEmpty?_thumbnailUrl:null,_videoTitle,_streamUrl,
                   sourceUrl:widget.targetUrl,loopPreview:true,onFrameCaptured:(b64){
                     if(mounted&&_capturedThumbB64.isEmpty)setState(()=>_capturedThumbB64=b64);
@@ -13997,8 +14011,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       client.close();
     }
     if (!mounted || attempt != _playbackAttempt || !_hasError) return;
+    final original=Uri.tryParse(widget.sourcePageUrl);
+    // Refresh expired signed MayaJaal URLs once through the same authenticated API.
     if (((_social && status == 410) ||
-            (_channelVideo && (status == 403 || status == 410))) &&
+            (_channelVideo && (status == 403 || status == 410)) ||
+            (!widget.privateTelegram && original!=null && _isMayaVideoLink(original) &&
+              (status==401 || status==403 || status==410))) &&
         !_expiryRecoveryUsed) {
       _expiryRecoveryUsed = true;
       await _retryVideo(automatic: true);
@@ -14173,8 +14191,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (refreshLink && sourcePage != null && _isMayaVideoLink(sourcePage)) {
       try {
         realVideoUrl = (await _refreshPlaybackLink(sourcePage)).toString();
+        if (!mounted || attempt != _playbackAttempt) return;
+        _qualityUrl = realVideoUrl;
       } catch (error) {
-        if (mounted)
+        if (mounted && attempt == _playbackAttempt)
           setState(() {
             _hasError = true;
             _streamError =
@@ -14214,6 +14234,22 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       'Accept-Encoding': 'identity',
     };
 
+    // Adopt the countdown decoder when available; never block playback on
+    // a speculative preparation that failed or has not finished promptly.
+    final prepared = _cinemaSession;
+    if (!_cinema && !widget.privateTelegram && !refreshLink && bufferedCinema == null &&
+        prepared != null && prepared.resolved?.url == stream) {
+      try {
+        bufferedCinema = await prepared.takeController().timeout(const Duration(seconds: 2));
+      } catch (_) {
+        prepared.dispose();
+        if (identical(_cinemaSession,prepared)) _cinemaSession=null;
+      }
+      if (!mounted || attempt != _playbackAttempt) {
+        bufferedCinema?.dispose(forceDispose:true);
+        return;
+      }
+    }
     final config = BetterPlayerConfiguration(
       controlsConfiguration: const BetterPlayerControlsConfiguration(
         showControls: false,
@@ -14360,11 +14396,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     });
     try {
       if (bufferedCinema == null) {
-        await controller.setupDataSource(dataSource).timeout(Duration(seconds: isHls ? 30 : 20));
-      } else if (controller.videoPlayerController?.value.initialized == true) {
-        startInitialized();
+        await Future.wait<void>([
+          controller.setupDataSource(dataSource),
+          initialized.future,
+        ],eagerError:true).timeout(Duration(seconds: isHls ? 30 : 20));
+      } else {
+        if (controller.videoPlayerController?.value.initialized == true) startInitialized();
+        await initialized.future.timeout(Duration(seconds: isHls ? 30 : 20));
       }
-      await initialized.future.timeout(Duration(seconds: isHls ? 30 : 20));
     } catch (_) {
       showFailure();
     }
@@ -14414,9 +14453,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           showError();
         }
       });
-      await direct.seekTo(_cinema && direct.value.duration > Duration.zero
+      final resume = _cinema && direct.value.duration > Duration.zero
           ? MayaCinemaEpisodes.resumePosition(startPosition, direct.value.duration)
-          : direct.value.duration > Duration.zero && startPosition >= direct.value.duration ? Duration.zero : startPosition);
+          : direct.value.duration > Duration.zero && startPosition >= direct.value.duration ? Duration.zero : startPosition;
+      if (resume != Duration.zero || direct.value.position != Duration.zero) await direct.seekTo(resume);
       if (!isActive()) return;
       await direct.setVolume(_volume);
       await direct.setPlaybackSpeed(_playbackSpeed);
