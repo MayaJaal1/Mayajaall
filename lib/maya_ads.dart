@@ -79,7 +79,14 @@ class MayaAds {
   }
 
   static Future<void> load() {
-    if (_loaded || !available) return Future<void>.value();
+    if (!available) return Future<void>.value();
+    if (_loaded) {
+      // Returning from the background must not leave a failed SDK permanently idle.
+      if (permitted && !sdkReady && !configuring && !(_sdkRecovery?.isActive ?? false)) {
+        _scheduleSdkRecovery();
+      }
+      return Future<void>.value();
+    }
     return _loading ??= _load().whenComplete(() => _loading = null);
   }
   static Future<void> _load() async {
@@ -193,7 +200,10 @@ class MayaAds {
     _lastManualRetry = now;
     slotStatuses.value = <String, String>{};
     // A ready SDK does not need to be reinitialized to recreate visible slots.
-    if (!sdkReady) await _configure(true);
+    if (!sdkReady) {
+      _recoveryAttempts = 0;
+      await _configure(true);
+    }
     if (!canShow) return false;
     retryGeneration++;
     changes.value++;
@@ -260,15 +270,18 @@ class MayaAds {
         return;
       }
       recordVideo('$placement: requesting video / approved interstitial fallback');
-      String? status = prepared == null
-          ? await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 62))
-          : await prepared;
+      // A download must never wait for an entire network ad-load timeout.
+      // During playback the content keeps playing while an ad is prepared.
+      final budget = placement.startsWith('before ')
+          ? const Duration(seconds: 4) : const Duration(seconds: 12);
+      final request = prepared ?? _bridge.invokeMethod<String>('prepareTransitionVideo');
+      String? status = await request.timeout(budget, onTimeout: () => 'Ad not ready within placement window; content continues');
       // A speculative request may have been skipped before reaching the SDK.
       // Do not immediately repeat an actual no-fill or timeout request.
       if (prepared != null && (status == 'Activity not focused/visible' ||
           status == 'Another full-screen ad is busy' || status == 'Start.io disabled or SDK not ready' || status == 'No permitted network ready') &&
           canShow && _visibleRoute(context) && (mayDisplay == null || mayDisplay())) {
-        status = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(const Duration(seconds: 62));
+        status = await _bridge.invokeMethod<String>('prepareTransitionVideo').timeout(budget, onTimeout: () => 'Ad not ready within placement window; content continues');
       }
       final readyStatus = status?.split(' | ').first;
       if (readyStatus != 'ready' && readyStatus != 'ready: InMobi interstitial' && readyStatus != 'ready: Start.io interstitial') {
@@ -484,7 +497,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     });
   }
   void _failed(String message) {
-    if (!mounted) return;
+    if (!mounted || failed) return;
     _timeout?.cancel();
     MayaAds.deliveryStatus.value = message;
     _record(message);
@@ -518,9 +531,9 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
   }
   @override void didUpdateWidget(covariant MayaAdSlot oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active && !oldWidget.active) { failed = false; _retry?.cancel(); }
+    if (widget.active && !oldWidget.active && failed) _scheduleRetry();
     if (widget.nativeAd != oldWidget.nativeAd || widget.mrec != oldWidget.mrec || widget.cover != oldWidget.cover) { failed = false; _retry?.cancel(); _attempt = 0; _forgetView(); }
-    if (!widget.active) _retry?.cancel();
+    if (!widget.active) { _retry?.cancel(); _forgetView(); }
   }
   void _forgetView() {
     _timeout?.cancel();
@@ -536,7 +549,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     _viewId = id;
     final ch = MethodChannel('mayajaal/ads/view/$id'); _channel = ch;
     ch.setMethodCallHandler((call) async {
-      if (!mounted || _viewId != id) return;
+      if (!mounted || _viewId != id || failed || !foreground || !widget.active || !MayaAds.canShow) return;
       if (call.method == 'status') {
         MayaAds.deliveryStatus.value = '${call.arguments ?? 'Ad request in progress'}';
         _record(MayaAds.deliveryStatus.value);
@@ -593,6 +606,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     }
     return LayoutBuilder(builder: (_, box) {
       if (box.maxWidth < (widget.nativeAd ? 260 : (widget.mrec || widget.cover) ? 300 : 320)) {
+        _forgetView();
         final note = 'Insufficient width: ${box.maxWidth.toStringAsFixed(0)}dp; requires ${widget.nativeAd ? 260 : (widget.mrec || widget.cover) ? 300 : 320}dp';
         if (_widthNote != note) {
           _widthNote = note;
