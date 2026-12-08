@@ -16,6 +16,11 @@ class MayaAds {
   static const _bridge = MethodChannel('mayajaal/ads');
   static const _oldConsentKey = 'maya_ads_live_consent_v2';
   static const _consentKey = 'maya_ads_live_consent_v3';
+  static const _personalizedKey = 'maya_ads_personalized_opt_in_v1';
+  static const _consentTimeKey = 'maya_ads_choice_time_v1';
+  static bool personalized = false;
+  static int _consentTimestamp = 0;
+  static final nativeConfiguration = ValueNotifier<String>('Not checked');
   static const _adFreeKey = 'maya_ads_live_free_until_v2';
   // Real video interstitials only; no sample VAST tags in a production build.
   static bool get scheduledVideoAvailable => available && (startEnabled || inmobiEnabled);
@@ -82,6 +87,8 @@ class MayaAds {
     try {
       final p = await SharedPreferences.getInstance();
       consent = p.getBool(_consentKey) ?? (p.getBool(_oldConsentKey) == false ? false : null);
+      personalized = consent == true && p.getBool(_personalizedKey) == true;
+      _consentTimestamp = p.getInt(_consentTimeKey) ?? 0;
       adFreeUntil = DateTime.fromMillisecondsSinceEpoch(p.getInt(_adFreeKey) ?? 0);
       _loaded = true;
       _scheduleExpiry();
@@ -127,11 +134,12 @@ class MayaAds {
     deliveryStatus.value = allowed ? 'Initializing permitted networks' : 'Ads disabled by privacy choice or build configuration';
     changes.value++;
     try {
-      final ok = await _bridge.invokeMethod<bool>('configure', {'start': allowed && _startPermitted, 'inmobi': allowed && _inmobiPermitted}).timeout(const Duration(seconds: 20));
+      final ok = await _bridge.invokeMethod<bool>('configure', {'start': allowed && _startPermitted, 'inmobi': allowed && _inmobiPermitted, 'personalized': allowed && consent == true && personalized, 'consentTimestamp': _consentTimestamp}).timeout(const Duration(seconds: 20));
       sdkReady = allowed && ok == true;
       sdkStatus = allowed ? (sdkReady ? 'Ad SDK ready' : 'Ad SDK initialization unsuccessful') : 'Advertising disabled';
       deliveryStatus.value = !allowed ? 'Ads disabled' : !sdkReady ? 'SDK initialization failed' : breakActive ? 'Existing ad-free break active until ${adFreeUntil!.toLocal()}' : 'SDK ready: $networkNames. Waiting for visible ad slot';
       debugPrint('MayaAds: $sdkStatus');
+      try { nativeConfiguration.value = await _bridge.invokeMethod<String>('startConfiguration').timeout(const Duration(seconds: 3)) ?? 'Unavailable'; } catch (_) { nativeConfiguration.value = 'Native configuration unavailable'; }
     } catch (e) {
       sdkStatus = 'Ad SDK initialization error: $e';
       deliveryStatus.value = sdkStatus;
@@ -149,6 +157,9 @@ class MayaAds {
     final p = await SharedPreferences.getInstance();
     await p.setBool(_consentKey, allowed);
     consent = allowed;
+    if (!allowed) { personalized = false; await p.setBool(_personalizedKey, false); }
+    _consentTimestamp = DateTime.now().millisecondsSinceEpoch;
+    await p.setInt(_consentTimeKey, _consentTimestamp);
     if (!allowed) _qualifiedExit = null;
     if (!allowed) {
       slotStatuses.value = <String, String>{};
@@ -156,6 +167,17 @@ class MayaAds {
       lastProbeAt = null;
     }
     if (_startPermitted || _inmobiPermitted || !allowed) await _configure(allowed); else changes.value++;
+  }
+  static Future<void> setPersonalized(bool value) async {
+    await load();
+    if (!available || consent != true || configuring) return;
+    final p = await SharedPreferences.getInstance();
+    await p.setBool(_personalizedKey, value);
+    personalized = value;
+    _consentTimestamp = DateTime.now().millisecondsSinceEpoch;
+    await p.setInt(_consentTimeKey, _consentTimestamp);
+    retryGeneration++;
+    await _configure(true);
   }
   static Future<bool> retryAds() async {
     await load();
@@ -347,6 +369,15 @@ class _AdsSettingsState extends State<_AdsSettings> {
         const SizedBox(height: 12),
         OutlinedButton(onPressed: busy ? null : () => _choose(true), child: const Text('I am 18+ and allow optional ad data processing')),
         OutlinedButton(onPressed: busy ? null : () => _choose(false), child: const Text('Decline optional ad data processing')),
+        if (MayaAds.consent == true)
+          SwitchListTile(contentPadding: EdgeInsets.zero,
+            title: const Text('Allow personalized ads (optional)'),
+            subtitle: const Text('Start.io may use advertising identifiers and interests to personalize ads. Off by default. You can turn this off at any time.'),
+            value: MayaAds.personalized, onChanged: busy || MayaAds.configuring ? null : (value) async {
+              setState(() => busy = true);
+              try { await MayaAds.setPersonalized(value); } catch (_) { if (mounted) setState(() => message = 'Could not update advertising preference'); }
+              finally { if (mounted) setState(() => busy = false); }
+            }),
       ],
       if (busy) const LinearProgressIndicator(),
       if (message.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: SelectableText(message, style: const TextStyle(color: Colors.white70))),
@@ -358,6 +389,8 @@ class _AdsSettingsState extends State<_AdsSettings> {
       SelectableText('Build: ads ${MayaAds.enabled ? 'enabled' : 'disabled'} · Start.io ${MayaAds.startEnabled ? 'enabled' : 'disabled'}'),
       ValueListenableBuilder<String>(valueListenable: MayaAds.deliveryStatus,
         builder: (_, status, __) => SelectableText(status)),
+      ValueListenableBuilder<String>(valueListenable: MayaAds.nativeConfiguration,
+        builder: (_, status, __) => SelectableText(status, style: const TextStyle(color: Colors.white70, fontSize: 12))),
       const SizedBox(height: 12),
       const Text('Recent ad placement results', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
       const Text('Results are recorded on the screens where ads are requested; they are not live impressions on this settings page.', style: TextStyle(color: Colors.white54, fontSize: 12)),
