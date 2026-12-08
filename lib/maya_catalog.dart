@@ -1205,7 +1205,9 @@ Future<void> _mayaOpenPremiereGroup(BuildContext context, Map<String,dynamic> ro
       if(season!=0)return season;
       final episode=((a['episodeStart'] as num?)??0).compareTo((b['episodeStart'] as num?)??0);
       if(episode!=0)return episode;
-      return ((a['episodeEnd'] as num?)??0).compareTo((b['episodeEnd'] as num?)??0);
+      final end=((a['episodeEnd'] as num?)??0).compareTo((b['episodeEnd'] as num?)??0);
+      if(end!=0)return end;
+      return ((a['episodePart'] as num?)??0).compareTo((b['episodePart'] as num?)??0);
     });
     for(final item in editions){episodes.putIfAbsent(item['editionEpisode']?.toString()??item['id'].toString(),()=>[]).add(item);}
     List<Map<String,dynamic>>? choices=episodes.values.first;
@@ -1216,7 +1218,7 @@ Future<void> _mayaOpenPremiereGroup(BuildContext context, Map<String,dynamic> ro
           ListTile(title:Text(row['title'].toString(),style:const TextStyle(fontWeight:FontWeight.bold)),subtitle:Text('${episodes.length} available episode groups')),
           for(final group in episodes.values)ListTile(
             leading:const Icon(Icons.play_circle_outline,color:AppThemes.kGreen),
-            title:Text(group.first['episodeStart'] is int?'Season ${group.first['season']??'—'} · Episode ${group.first['episodeStart']}${group.first['combined']==true?'–${group.first['episodeEnd']}':''}':group.first['title'].toString()),
+            title:Text(group.first['episodeStart'] is int?'Season ${group.first['season']??'—'} · Episode ${group.first['episodeStart']}${group.first['combined']==true?'–${group.first['episodeEnd']}':''}${group.first['episodePart'] is int?' · Part ${group.first['episodePart']}':''}':group.first['title'].toString()),
             subtitle:Text('${group.length} source editions'),
             onTap:()=>Navigator.pop(sheet,group)),
         ]),
@@ -1533,8 +1535,10 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     final first = row['episodeStart'];
     final last = row['episodeEnd'];
     if (first is! int) return row['title'] as String;
-    if (last is int && last > first) return 'Episodes $first–$last (combined)';
-    return 'Episode $first';
+    final part=row['episodePart'];
+    final suffix=part is int?' · Part $part':'';
+    if (last is int && last > first) return 'Episodes $first–$last (combined)$suffix';
+    return 'Episode $first$suffix';
   }
 
   String _details(Map<String, dynamic> row) {
