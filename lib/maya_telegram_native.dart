@@ -1401,8 +1401,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final idsSeen=official.map((chat)=>chat['id']).toSet();
       if (_valid && widget.groupsOnly == ownedOnly) {
         setState(() => _chats = [
-          if (saved != null) saved,
-          ...official,
+          if (saved != null) _withChatPatch(saved),
+          ...official.map(_withChatPatch),
           ...chats.where((chat) => chat['maya_saved_messages'] != true && !idsSeen.contains(chat['id'])).map(_withChatPatch),
         ]);
       }
@@ -1534,6 +1534,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final collected = <Map<String, dynamic>>[];
       final seen=<int>{};
       var from=cursor, emptyReads=0;
+      var reachedEnd=false;
       int? saved;
       if (switching) {
         saved = (await SharedPreferences.getInstance()).getInt(_positionKey(id));
@@ -1583,7 +1584,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           final mid=m['id'];return mid is int&&mid>0&&(from==0||mid<from)&&seen.add(mid);
         }).toList();
         if (next.isEmpty) {
-          if (messages.isEmpty || ++emptyReads >= 2) break;
+          if(messages.isEmpty){reachedEnd=true;break;}
+          if(++emptyReads>=2)break;
           await Future<void>.delayed(const Duration(milliseconds:500));
           continue;
         }
@@ -1596,7 +1598,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       setState((){
         merge(collected);
         if (from > 0 && (_olderCursor == null || from < _olderCursor!)) _olderCursor = from;
-        _hasOlderMessages=collected.isNotEmpty||(_messages.isNotEmpty&&_hasOlderMessages);
+        _hasOlderMessages=!reachedEnd&&(collected.isNotEmpty||(_messages.isNotEmpty&&_hasOlderMessages));
         if(_messages.isEmpty)_status='No posts returned by Telegram. Pull down to refresh.';
       });
     }catch(_){if(_valid)setState(()=>_status='Messages unavailable. Check your Telegram access and refresh.');}
