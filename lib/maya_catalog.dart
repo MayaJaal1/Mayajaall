@@ -773,6 +773,20 @@ Future<({Uri url, bool eligible})> mayaCreateCatalogReferral(Uri source) async {
       headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json',
         'X-Maya-Catalog-Rewards': '1'},
       body: jsonEncode({'source': source.toString()})).timeout(const Duration(seconds: 15)));
+  String errorCode = '';
+  try {
+    final body = jsonDecode(response.body);
+    if (body is Map) errorCode = body['code']?.toString() ?? '';
+  } catch (_) {}
+  if (errorCode == 'VIDEO_NOT_APPROVED') {
+    throw const FormatException('Sharing is not approved for this video. Contact the content owner or MayaJaal support.');
+  }
+  if (errorCode == 'ACCOUNT_UNAVAILABLE') {
+    throw const FormatException('Your MayaJaal account cannot create share links right now.');
+  }
+  if (errorCode == 'SHORT_LINK_UNAVAILABLE') {
+    throw const FormatException('MayaJaal short-link service is temporarily unavailable. Please retry.');
+  }
   switch (response.statusCode) {
     case 401:
       throw const FormatException('MayaJaal could not verify your login. Sign in again and retry.');
@@ -792,6 +806,9 @@ Future<({Uri url, bool eligible})> mayaCreateCatalogReferral(Uri source) async {
     throw const HttpException('Invalid referral link.');
   }
   final signed = _isMayaCatalogAlias(link) || _mayaCatalogReferralLink(link, hostedOnly: true);
+  if (TeraBoxResolver.isTeraBoxLink(source.toString()) && !_isMayaCatalogAlias(link)) {
+    throw const FormatException('MayaJaal short-link service is temporarily unavailable. Please retry.');
+  }
   return (url: link, eligible: signed && data['earningsEnabled'] == true);
 }
 
