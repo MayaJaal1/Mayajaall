@@ -1340,7 +1340,31 @@ class _MayaTelegramCinemaCatalog extends StatefulWidget {
   State<_MayaTelegramCinemaCatalog> createState() => _MayaTelegramCinemaCatalogState();
 }
 
-class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> {
+class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> with WidgetsBindingObserver {
+  final _catalogScroll = ScrollController();
+  Timer? _retryCatalog;
+  int _retryCount = 0;
+  int _emptyPages = 0;
+  bool get _catalogVisible => mounted && (ModalRoute.of(context)?.isCurrent ?? false) && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  void _nearCatalogEnd() {
+    if (!_catalogVisible || _loading || _nextPage == null || _error.isNotEmpty || !_catalogScroll.hasClients) return;
+    if (_catalogScroll.position.extentAfter < 600 && _emptyPages < 4) unawaited(_load(more: true));
+  }
+  void _retryIfNeeded() {
+    _retryCatalog?.cancel();
+    if (_error.isEmpty || _retryCount >= 3) return;
+    _retryCatalog = Timer(Duration(seconds: [3, 8, 20][_retryCount]), () {
+      if (!_catalogVisible || _loading || _error.isEmpty) return;
+      _retryCount++;
+      unawaited(_load(quiet: true, more: _rows.isNotEmpty && _nextPage != null));
+    });
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _catalogVisible && !_loading && (_rows.isEmpty || _error.isNotEmpty)) {
+      _retryCount = 0;
+      unawaited(_load(quiet: true));
+    }
+  }
   late final _search = TextEditingController(text:widget.initialQuery);
   final _rows = <Map<String, dynamic>>[];
   late String _category = widget.initialCategory;
@@ -1359,6 +1383,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   void initState() {
     super.initState();
     _catalogUid = FirebaseAuth.instance.currentUser?.uid;
+    WidgetsBinding.instance.addObserver(this);
+    _catalogScroll.addListener(_nearCatalogEnd);
     _premiereDeletions.addListener(_removeDeleted);
     _catalogAuth = FirebaseAuth.instance.authStateChanges().listen((user) {
       if (!mounted || user?.uid == _catalogUid) return;
@@ -1374,8 +1400,9 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     });
     unawaited(_load());
     _autoRefresh = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted && !_loading && _search.text.isEmpty &&
-          _rows.length <= 60) unawaited(_load(quiet: true));
+      if (!_catalogVisible || _loading) return;
+      if (_error.isNotEmpty && _retryCount >= 3) return;
+      if (_rows.isEmpty || (_search.text.isEmpty && _rows.length <= 12 && _nextPage == null)) unawaited(_load(quiet: true));
     });
   }
 
@@ -1389,6 +1416,9 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   @override
   void dispose() {
     _premiereDeletions.removeListener(_removeDeleted);
+    WidgetsBinding.instance.removeObserver(this);
+    _catalogScroll.dispose();
+    _retryCatalog?.cancel();
     _generation++;
     _debounce?.cancel();
     _autoRefresh?.cancel();
@@ -1399,7 +1429,10 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
 
   Future<void> _load({bool more = false, bool quiet = false}) async {
     if (more && (_loading || _nextPage == null)) return;
+    if (!quiet && !more) { _retryCount = 0; _emptyPages = 0; }
+    _retryCatalog?.cancel();
     final page = more ? _nextPage! : 1;
+    final previousCount = _rows.length;
     final generation = ++_generation;
     setState(() {
       _loading = true;
@@ -1438,6 +1471,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
           };
           if (response.statusCode == 403) _ownerAvailable = false;
         });
+        if (response.statusCode >= 500 || response.statusCode == 429) _retryIfNeeded();
         return;
       }
       final data = jsonDecode(response.body);
@@ -1461,10 +1495,13 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         final next = data['nextPage'];
         _nextPage = next is int && next > page ? next : null;
         _loading = false;
+        _retryCount = 0;
+        _emptyPages = _rows.length <= (more ? previousCount : 0) ? _emptyPages + 1 : 0;
         _catalogStatus = _ownerPreview
             ? 'Private preview connected · ' + (data['total'] ?? _rows.length).toString() + ' imported records'
             : 'Published catalog · ' + _rows.length.toString() + ' loaded';
       });
+      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && generation == _generation) _nearCatalogEnd(); });
     } catch (_) {
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -1475,6 +1512,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         _error = 'Catalog connection failed. Check your internet connection and retry.';
         _loading = false;
       });
+      _retryIfNeeded();
     }
   }
 
@@ -1641,7 +1679,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error)),
       Expanded(child: RefreshIndicator(
         onRefresh: () => _load(),
-        child: ListView(physics: const AlwaysScrollableScrollPhysics(),
+        child: ListView(controller: _catalogScroll, physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(12), children: [
           if (_rows.isEmpty && !_loading && _error.isEmpty)
             Padding(padding: const EdgeInsets.all(24),
@@ -1656,8 +1694,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
           if(!_ownerPreview) const MayaAdSlot(key:ValueKey('premiere_catalog_banner')),
           ..._catalogCards(context),
           if (_nextPage != null)
-            TextButton(onPressed: _loading ? null : () => unawaited(_load(more: true)),
-              child: const Text('Load more')),
+            TextButton(onPressed: _loading ? null : () { _emptyPages = 0; unawaited(_load(more: true)); },
+              child: Text(_loading ? 'Loading more titles…' : 'Load more titles')),
         ]),
       )),
     ]),
