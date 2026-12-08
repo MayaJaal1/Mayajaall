@@ -320,7 +320,49 @@ class MayaTelegramNativeScreen extends StatefulWidget {
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
+// Restore only thumbnails belonging to the signed-in local Telegram account.
+// No private Telegram message IDs or thumbnails are sent to a web resolver.
+Future<String?> mayaTelegramHistoryThumbnail(String source) =>
+    _MayaTelegramNativeScreenState.historyThumbnail(source);
+
 class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
+  static String _miniPoster(Map<String,dynamic> message) {
+    final content=message['content'];
+    if(content is! Map)return '';
+    final media=content['video']??content['document']??content['photo'];
+    final mini=media is Map?media['minithumbnail']:null;
+    final data=mini is Map?mini['data']:null;
+    if(data is! String||data.isEmpty||data.length>16384)return '';
+    try{if(base64Decode(data).isNotEmpty)return data;}catch(_){}
+    return '';
+  }
+  static Future<String?> historyThumbnail(String source) async {
+    final ref=MayaTelegramUi.parseHistoryReference(Uri.tryParse(source));
+    final uid=FirebaseAuth.instance.currentUser?.uid;
+    final session=_sharedSession;
+    if(ref==null||uid==null||session==null||_sharedUid!=uid)return null;
+    bool valid()=>identical(session,_sharedSession)&&_sharedUid==uid&&
+      FirebaseAuth.instance.currentUser?.uid==uid&&session.auth=='authorizationStateReady';
+    if(!valid())return null;
+    try{
+      final me=await session.request('getMe',const {},const Duration(seconds:5));
+      if(!valid()||me['id']!=ref.account)return null;
+      final post=await session.request('getMessage',{'chat_id':ref.chat,'message_id':ref.message},const Duration(seconds:8));
+      if(!valid()||post['id']!=ref.message||post['chat_id']!=ref.chat||post['can_be_saved']!=true)return null;
+      final fallback=_miniPoster(post);
+      final thumb=_messageImage(post);
+      if(thumb==null||thumb['id'] is! int||(thumb['size'] as num? ?? 0)>600000)return fallback;
+      final result=await session.request('downloadFile',{'file_id':thumb['id'],'priority':8,'offset':0,'limit':0,'synchronous':true},const Duration(seconds:12));
+      if(!valid())return null;
+      final local=result['local'];
+      if(local is! Map||local['is_downloading_completed']!=true||local['path'] is! String)return fallback;
+      final file=File(local['path'] as String);
+      if(!await file.exists()||await file.length()>600000||!valid())return fallback;
+      final bytes=await file.readAsBytes();
+      if(!valid())return null;
+      return bytes.isNotEmpty&&bytes.length<=600000?base64Encode(bytes):fallback;
+    }catch(_){return null;}
+  }
   static _TdSession? _sharedSession;
   static String? _sharedUid;
   static int _sessionUsers = 0;
@@ -468,7 +510,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     return fallback;
   }
 
-  Map? _messageImage(Map<String,dynamic> message){
+  static Map? _messageImage(Map<String,dynamic> message){
     final content=message['content'];
     if(content is! Map)return null;
     if(content['@type']=='messagePhoto'){
@@ -2750,17 +2792,21 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           return _videoFile(fresh)?['id']==_videoFile(post)?['id'];
         },
         telegramHistoryPoster:()async{
+          if(!_valid||generation!=_videoOpenGeneration)return null;
+          final fallback=_miniPoster(typed);
           final thumbnail=_messageImage(typed);
-          if(thumbnail==null||!_valid||generation!=_videoOpenGeneration)return null;
+          if(thumbnail==null)return fallback;
           final path=await _cachedImage(thumbnail);
-          if(path==null||!_valid||generation!=_videoOpenGeneration)return null;
+          if(!_valid||generation!=_videoOpenGeneration)return null;
+          if(path==null)return fallback;
           final file=File(path);
-          if(await file.length()>600000)return null;
+          if(await file.length()>600000)return fallback;
           final bytes=await file.readAsBytes();
-          if(!_valid||generation!=_videoOpenGeneration||bytes.length>600000)return null;
-          return base64Encode(bytes);
+          if(!_valid||generation!=_videoOpenGeneration)return null;
+          return bytes.isNotEmpty&&bytes.length<=600000?base64Encode(bytes):fallback;
         },
         videoUrl: url.toString(), title: title,
+        thumbnailUrl: _miniPoster(typed),
         uploader: _chatTitle.isNotEmpty ? _chatTitle : 'Telegram',
         sourcePageUrl: '', videoId: '', privateTelegram: true,
         catalogReferral: widget.catalogReferral, onTelegramShare: share,
