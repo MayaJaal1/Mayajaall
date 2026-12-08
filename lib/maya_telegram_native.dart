@@ -59,6 +59,9 @@ class _TdSession {
   final _pending = <int, Completer<Map<String, dynamic>>>{};
   final _playingFiles = <int, int>{};
   final syncedContactNames = <int, String>{};
+  // Session-scoped tombstones prevent a late history response resurrecting a deleted post.
+  final _deletedByChat = <int, Set<int>>{};
+  Set<int> deletedIn(int chat) => _deletedByChat[chat] ?? const <int>{};
   final authUpdates = StreamController<String>.broadcast();
   final messageUpdates = StreamController<Map<String,dynamic>>.broadcast();
   final closed = Completer<void>();
@@ -89,6 +92,13 @@ class _TdSession {
           if (result is! Map<String, dynamic>) return;
           final key = result['@extra'];
           if (key is int) _pending.remove(key)?.complete(result);
+          if (result['@type']=='updateDeleteMessages' && result['is_permanent']==true && result['chat_id'] is int && result['message_ids'] is List) {
+            final chat=result['chat_id'] as int;
+            final ids=_deletedByChat.putIfAbsent(chat,()=> <int>{});
+            ids.addAll((result['message_ids'] as List).whereType<int>());
+            while(ids.length>2000) {ids.remove(ids.first);}
+            while(_deletedByChat.length>100) {_deletedByChat.remove(_deletedByChat.keys.first);}
+          }
           if (const ['updateNewMessage','updateMessageSendSucceeded','updateMessageSendFailed','updateMessageContent','updateDeleteMessages','updateMessageInteractionInfo','updateMessageEdited','updateChatPhoto','updateChatTitle','updateChatLastMessage','updateChatReadInbox','updatePoll'].contains(result['@type']) && !messageUpdates.isClosed) messageUpdates.add(result);
           if (result['@type'] == 'updateAuthorizationState') {
             final state = result['authorization_state'];
@@ -114,7 +124,7 @@ class _TdSession {
       telegramCodeExpected = false;
       nextCodeIsSms = false;
     }
-    if (value != 'authorizationStateReady') syncedContactNames.clear();
+    if (value != 'authorizationStateReady') {syncedContactNames.clear();_deletedByChat.clear();}
     if (details != null) {
       deliveryHint = MayaTelegramUi.otpHint(details);
       final info = details['code_info'];
@@ -1090,6 +1100,19 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   final _viewportKey = GlobalKey();
   final _postKeys = <int, GlobalKey>{};
   final _pendingPosts = <int, Map<String, dynamic>>{};
+  final _historyPatches = <int, Map<String,dynamic>>{};
+  final _chatPatches = <int, Map<String,dynamic>>{};
+  void _rememberChatPatch(int id, Map<String,dynamic> patch) {
+    if(!_browseBusy)return;
+    _chatPatches[id]={...?_chatPatches[id],...patch};
+    while(_chatPatches.length>300) {_chatPatches.remove(_chatPatches.keys.first);}
+  }
+  Map<String,dynamic> _withChatPatch(Map<String,dynamic> chat) => {...chat,...?_chatPatches[chat['id']]};
+  void _rememberHistoryPatch(int id, Map<String,dynamic> patch) {
+    if(!_browseBusy)return;
+    _historyPatches[id]={...?_historyPatches[id],...patch};
+    while(_historyPatches.length>500) {_historyPatches.remove(_historyPatches.keys.first);}
+  }
   Timer? _saveReadTimer;
   bool _resumedHistory = false;
   int _unreadOnResume = 0;
@@ -1160,7 +1183,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if (!_valid) return;
     final changed = update['chat_id'];
     if (const {'updateChatLastMessage', 'updateChatReadInbox'}.contains(update['@type'])) {
+      final patch=<String,dynamic>{if(update.containsKey('last_message')) 'last_message':update['last_message'],if(update.containsKey('unread_count')) 'unread_count':update['unread_count']};
+      if(changed is int)_rememberChatPatch(changed,patch);
       setState(() {
+        if(changed==_chatId)_activeChat={..._activeChat,...patch};
         for (final list in [_chats, _searchResults]) {
           final index = list.indexWhere((chat) => chat['id'] == changed);
           if (index >= 0) list[index] = {...list[index],
@@ -1175,6 +1201,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(kind=='updateChatPhoto'||kind=='updateChatTitle'){
       final field=kind=='updateChatPhoto'?'photo':'title';
       if(changed is! int || !update.containsKey(field))return;
+      _rememberChatPatch(changed,{field:update[field]});
       setState((){
         for(final list in [_chats,_searchResults]){
           final index=list.indexWhere((chat)=>chat['id']==changed);
@@ -1192,13 +1219,23 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final event = update['@type'];
       if (event == 'updateMessageInteractionInfo' || event == 'updateMessageEdited') {
         final field = event == 'updateMessageEdited' ? 'edit_date' : 'interaction_info';
-        final index = _messages.indexWhere((row) => row['id'] == update['message_id']);
-        if (index >= 0) setState(() => _messages[index] = {..._messages[index], field: update[field]});
+        final id=update['message_id'];
+        if(id is! int)return;
+        _rememberHistoryPatch(id,{field:update[field]});
+        final index = _messages.indexWhere((row) => row['id'] == id);
+        setState(() {
+          if(index>=0)_messages[index]={..._messages[index],field:update[field]};
+          final pending=_pendingPosts[id];
+          if(pending!=null)_pendingPosts[id]={...pending,field:update[field]};
+        });
         return;
       }
     }
     if(update['chat_id']==_chatId&&update['@type']=='updateMessageContent'&&update['new_content'] is Map){
-      final index=_messages.indexWhere((m)=>m['id']==update['message_id']);
+      final id=update['message_id'];
+      if(id is! int)return;
+      _rememberHistoryPatch(id,{'content':update['new_content']});
+      final index=_messages.indexWhere((m)=>m['id']==id);
       setState(() {
         if(index>=0)_messages[index]={..._messages[index],'content':update['new_content']};
         final pending=_pendingPosts[update['message_id']];
@@ -1225,6 +1262,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }
     final message=update['message'];
     if(!_valid||_chatId==null||message is! Map<String,dynamic>||message['chat_id']!=_chatId||message['id'] is! int)return;
+    final mid=message['id'] as int;
+    if(_deletedPosts.contains(mid)||_td.deletedIn(_chatId!).contains(mid))return;
+    _rememberHistoryPatch(mid,message);
     if (update['@type'] == 'updateNewMessage' && message['is_outgoing'] != true &&
         (_resumedHistory || (_chatScroll.hasClients && _chatScroll.offset > 24))) {
       setState(() => _pendingPosts[message['id'] as int] = message);
@@ -1232,8 +1272,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }
     setState((){
       final old=update['old_message_id'];
-      _messages.removeWhere((m)=>m['id']==message['id']||(old is int&&m['id']==old));
+      if(old is int&&old!=mid){_deletedPosts.add(old);_pendingPosts.remove(old);_historyPatches.remove(old);}
+      _pendingPosts.remove(mid);
+      _messages.removeWhere((m)=>m['id']==mid||(old is int&&m['id']==old));
       _messages.insert(0,message);
+      _messages.sort((a,b)=>(b['id'] as int).compareTo(a['id'] as int));
       if(update['@type']=='updateMessageSendFailed')_status='Telegram could not deliver a message.';
     });
   }
@@ -1247,6 +1290,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _loadChats() async {
     if(!_valid||_browseBusy||_sending)return;
     final ownedOnly=widget.groupsOnly;
+    _chatPatches.clear();
     final previous=_chatId;
     _rememberVisiblePost();
     widget.onChatVisibilityChanged?.call(false);
@@ -1338,11 +1382,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         }));
         chats.addAll(batch.whereType<Map<String,dynamic>>());
         if(!_valid || widget.groupsOnly != ownedOnly)return;
-        setState(()=>_chats=[...chats]);
+        setState(()=>_chats=chats.map(_withChatPatch).toList());
       }
       _loadedOwnedOnly = ownedOnly;
       if (ownedOnly) {
-        setState(() => _chats = chats);
+        setState(() => _chats = chats.map(_withChatPatch).toList());
         return;
       }
       final featured = await Future.wait(_officialBots.map((username) async {
@@ -1359,12 +1403,13 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         setState(() => _chats = [
           if (saved != null) saved,
           ...official,
-          ...chats.where((chat) => chat['maya_saved_messages'] != true && !idsSeen.contains(chat['id'])),
+          ...chats.where((chat) => chat['maya_saved_messages'] != true && !idsSeen.contains(chat['id'])).map(_withChatPatch),
         ]);
       }
     }catch(_){if(_valid)setState(()=>_status='Unable to load chats. Use refresh to retry.');}
     finally {
       if (_valid) {
+        _chatPatches.clear();
         setState(() => _browseBusy = false);
         if(previous!=null)_restoreChatListScroll();
         if (widget.groupsOnly != ownedOnly) unawaited(_loadChats());
@@ -1376,6 +1421,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
 
   void _removeDeletedPosts(Set<int> ids) {
     _deletedPosts.addAll(ids);
+    _historyPatches.removeWhere((id,_)=>ids.contains(id));
     if (ids.contains(_olderCursor)) _olderCursor = null;
     if (_editingPost != null && ids.contains(_editingPost)) _clearPostEditor();
     _selectedPosts.removeAll(ids);
@@ -1404,10 +1450,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       unawaited(_saveSearchPreferences(_search.text));
     }
     final switching=previous!=id;
+    _historyPatches.clear();_chatPatches.clear();
     if (switching) {
       _rememberVisiblePost();
       _pendingPosts.clear();
-      _deletedPosts.clear();
+      _deletedPosts.clear();_deletedPosts.addAll(_td.deletedIn(id));
       _olderCursor = null;
       _postKeys.clear();
       _resumedHistory = false;
@@ -1433,6 +1480,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         }catch(_){}
         if(!_valid||_chatId!=id)return;
         setState(() {
+          actual=_withChatPatch(actual);
           _activeChat=actual;
           _chatTitle=actual['title']?.toString()??_chatTitle;
           final index=_chats.indexWhere((row)=>row['id']==id);
@@ -1513,11 +1561,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final newest = _messages.firstOrNull?['id'];
         for (final item in rows) {
           final messageId = item['id'] as int;
-          if (_deletedPosts.contains(messageId)) continue;
+          if (_deletedPosts.contains(messageId)||_td.deletedIn(id).contains(messageId)) continue;
+          final current={...item,...?_historyPatches[messageId]};
           if (keepReading && newest is int && messageId > newest && !byId.containsKey(messageId)) {
-            _pendingPosts.putIfAbsent(messageId, () => item);
+            _pendingPosts.putIfAbsent(messageId, () => current);
           } else {
-            byId[messageId] = item;
+            byId[messageId] = current;
           }
         }
         _messages = byId.values.toList()..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
@@ -1553,6 +1602,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }catch(_){if(_valid)setState(()=>_status='Messages unavailable. Check your Telegram access and refresh.');}
     finally {
       if (_valid) {
+        _historyPatches.clear();_chatPatches.clear();
         setState(() { _browseBusy = false; _loadingOlder = false; });
         if (switching) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
