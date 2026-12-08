@@ -350,7 +350,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final post=await session.request('getMessage',{'chat_id':ref.chat,'message_id':ref.message},const Duration(seconds:8));
       if(!valid()||post['id']!=ref.message||post['chat_id']!=ref.chat||post['can_be_saved']!=true)return null;
       final fallback=_miniPoster(post);
-      final thumb=_messageImage(post);
+      final thumb=_posterFile(post);
       if(thumb==null||thumb['id'] is! int||(thumb['size'] as num? ?? 0)>600000)return fallback;
       final result=await session.request('downloadFile',{'file_id':thumb['id'],'priority':8,'offset':0,'limit':0,'synchronous':true},const Duration(seconds:12));
       if(!valid())return null;
@@ -510,7 +510,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     return fallback;
   }
 
-  static Map? _messageImage(Map<String,dynamic> message){
+  Map? _messageImage(Map<String,dynamic> message)=>_posterFile(message);
+  static Map? _posterFile(Map<String,dynamic> message){
     final content=message['content'];
     if(content is! Map)return null;
     if(content['@type']=='messagePhoto'){
