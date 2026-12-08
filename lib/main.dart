@@ -8489,27 +8489,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     } catch (_) {}
   }
 
-  Future<void> _saveStreamUrlToCache(String streamUrl) async {
-    if (streamUrl.isEmpty) return;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final key = 'watch_history_v2_${MayaJaalAccount.cachedUid ?? 'guest'}';
-      final raw = prefs.getString(key);
-      if (raw == null) return;
-      final List decoded = jsonDecode(raw);
-      bool updated = false;
-      for (final item in decoded) {
-        if (item is Map && item['url'] == widget.targetUrl) {
-          item['streamUrl'] = streamUrl;
-          updated = true;
-        }
-      }
-      if (updated) {
-        await prefs.setString(key, jsonEncode(decoded));
-      }
-    } catch (_) {}
-  }
-
   Future<void> _shareStreamDirect() async {
     SoundService.playClick();
     Haptic.light();
@@ -14481,9 +14460,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
   }
 
-  Widget _buildDirectPlayback(VideoPlayerController controller) =>
-      _buildUnifiedPlayback();
-
   Widget _control(IconData icon, String tooltip, VoidCallback action) =>
       IconButton(
         visualDensity: VisualDensity.compact,
@@ -15699,46 +15675,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _resetControlTimer();
   }
 
-  Widget _buildWaterFillDownloadButton() {
-    return GestureDetector(
-      onTap: _startInAppDownload,
-      child: Container(
-        width: 96,
-        height: 38,
-        decoration: BoxDecoration(
-          color: Colors.black,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppThemes.kBorder),
-        ),
-        child: Stack(
-          children: [
-            Center(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.download_rounded,
-                    color: AppThemes.kGreen,
-                    size: 14,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Download',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     if (_pipRequested) {
@@ -16013,119 +15949,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     );
   }
 
-  Widget _buildRelatedCard(Map<String, dynamic> v) {
-    final id = v['id']?.toString() ?? '';
-    String title = '';
-    String fName = (v['filename'] ?? '').toString().trim();
-    String tName = (v['title'] ?? '').toString().trim();
-    if (fName.isNotEmpty && fName != 'null') {
-      title = fName;
-    } else if (tName.isNotEmpty && tName != 'null') {
-      title = tName;
-    } else {
-      title = 'MayaJaal Video';
-    }
-    final uploader = (v['uploader'] ?? '@mayajaal').toString();
-    final views = (v['views'] ?? 0) as int;
-    final thumb = _storedVideoThumbnail(v);
-    final streamUrl = v['streamUrl']?.toString() ?? '';
 
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: InkWell(
-        onTap: () {
-          SoundService.playClick();
-          Haptic.medium();
-          final url = '$kBackendBaseUrl/v/$id';
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(builder: (_) => _mayaPlaybackEntry(url)),
-          );
-        },
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          width: 160,
-          decoration: BoxDecoration(
-            color: AppThemes.kCardBg,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AppThemes.kBorder),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: double.infinity,
-                height: 82,
-                decoration: const BoxDecoration(
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(9)),
-                ),
-                child: ClipRRect(
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(9),
-                  ),
-                  child: buildMediaThumbnail(
-                    thumb,
-                    title,
-                    streamUrl,
-                    isSmall: true,
-                    loopPreview: true,
-                    sourceUrl: '${v['url'] ?? ''}',
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(6),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 3),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            uploader,
-                            style: const TextStyle(
-                              color: AppThemes.kDimGreen,
-                              fontSize: 9.0,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const Icon(
-                          Icons.visibility,
-                          color: Colors.white38,
-                          size: 9,
-                        ),
-                        const SizedBox(width: 2),
-                        Text(
-                          '$views',
-                          style: const TextStyle(
-                            color: Colors.white38,
-                            fontSize: 8.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
