@@ -155,6 +155,50 @@ Future<Map<String,dynamic>?> _mayaResolveNotice(String uid, Map<String,dynamic> 
   return null;
 }
 
+// Broadcast destinations are resolved from the signed-in, current public
+// catalogue. Never accept arbitrary links or private Telegram IDs from a push.
+Future<void> _openMayaBroadcast(Map<String,dynamic> data,String uid) async {
+  final nav=navigatorKey.currentState;
+  if(nav==null||!_mayaAuthorized(uid))return;
+  final type=data['maya_broadcast'];
+  if(type=='update'){
+    final build=int.tryParse(data['release_build']?.toString()??'');
+    if(build==null||build<=0)return;
+    await _MyAppState.instance?._appUpdate.check(navigatorKey);
+    return;
+  }
+  if(type!='premiere')return;
+  final group=data['premiere_group']?.toString()??'';
+  final category=data['premiere_category']?.toString()??'';
+  if(!RegExp(r'^[a-f0-9]{64}$').hasMatch(group)||
+      !const {'movies','series','anime','video'}.contains(category))return;
+  final user=FirebaseAuth.instance.currentUser;
+  if(user==null||user.uid!=uid)return;
+  final context=nav.overlay?.context;
+  if(context==null||!context.mounted)return;
+  try {
+    final endpoint=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',
+      {'editionGroup':group,'category':'all','page':'1'});
+    final response=await _mayaCatalogRequest(user,(token)=>http.get(endpoint,
+      headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15)));
+    if(!_mayaAuthorized(uid)||!context.mounted)return;
+    if(response.statusCode!=200||response.bodyBytes.length>512*1024)throw StateError('Unavailable');
+    final data=jsonDecode(response.body);
+    if(data is! Map||data['success']!=true||data['items'] is! List)throw StateError('Unavailable');
+    await _loadPremiereDeletions(uid);
+    if(!_mayaAuthorized(uid)||!context.mounted)return;
+    final rows=(data['items'] as List).whereType<Map>().map((r)=>Map<String,dynamic>.from(r))
+      .where((r)=>r['premiereGroup']==group&&r['playbackAvailable']==true&&!_premiereRowDeleted(uid,r)).toList();
+    if(rows.isEmpty)throw StateError('Title unavailable');
+    final first=rows.first;
+    await _mayaOpenPremiereGroup(context,{...first,'title':first['displayTitle']??first['seriesTitle']??first['title']},uid);
+  }catch(_){
+    if(!_mayaAuthorized(uid)||!context.mounted)return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content:Text('This Premiere title is unavailable. Browse the latest releases.')));
+    await nav.push(MaterialPageRoute(builder:(_)=>_MayaTelegramCinemaCatalog(initialCategory:category)));
+  }
+}
+
 Future<void> _openPendingMayaPushInbox() async {
   final data = _pendingMayaPushData;
   final uid = FirebaseAuth.instance.currentUser?.uid;
@@ -162,6 +206,11 @@ Future<void> _openPendingMayaPushInbox() async {
       navigatorKey.currentState == null || _mayaPushOpening) return;
   _pendingMayaPushData = null;
   _mayaPushOpening = true;
+  if(data['maya_broadcast']!=null){
+    try { await _openMayaBroadcast(data,uid); }
+    finally { _mayaPushOpening=false; }
+    return;
+  }
   Map<String, dynamic>? row;
   try { row=await _mayaResolveNotice(uid,data); }
   catch (_) {} finally { _mayaPushOpening = false; }
