@@ -1120,14 +1120,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       // Legacy query strings were never opened chats; do not import them.
       await prefs.remove(key+'.recent');await prefs.remove(key+'.last');
       // TDLib's local account database provides current names and profile pictures.
-      await Future.wait(rows.map((row)async{
+      unawaited(Future.wait(rows.map((row)async{
         try{
           final fresh=await session.request('getChat',{'chat_id':row['id']},const Duration(seconds:5));
           if(!_valid||!identical(session,_td)||key!=_searchPreferenceKey||revision!=_recentSearchRevision||fresh['id']!=row['id'])return;
           final index=_recentSearches.indexWhere((item)=>item['id']==row['id']);
           if(index>=0)setState(()=>_recentSearches[index]={...row,...fresh});
         }catch(_){}
-      }));
+      })).then<void>((_){}));
     }catch(_){}
   }
   String _recentKind(Map<String,dynamic> chat){
@@ -2442,7 +2442,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       };
     }).toList();
     final showRecent=searchingPage&&query.isEmpty;
-    final recent=_recentSearches.where((row)=>_searchFilter=='All'||_recentKind(row)==switch(_searchFilter){'Channels'=>'Channel','Groups'=>'Group','Bots'=>'Bot','People'=>'Contact',_=>''}).toList();
+    final recentKind=switch(_searchFilter){'Channels'=>'Channel','Groups'=>'Group','Bots'=>'Bot','People'=>'Contact',_=>''};
+    final recent=_recentSearches.where((row)=>_searchFilter=='All'||_recentKind(row)==recentKind).toList();
     final displayed=widget.videosOnly?_messages.where(_isVideo).toList():_messages;
     return Column(children:[
       if ((_browseBusy && !_loadingOlder && (_chatId == null || _messages.isEmpty)) || _searching || _manageBusy || _opening || _syncingContacts)
