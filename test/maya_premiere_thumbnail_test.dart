@@ -45,6 +45,12 @@ void main(){
     for(final v in values){expect(v,jpeg);}
     expect(await load(),jpeg);
     expect(calls,1);
+    expect(loader.peek(uid:'a',id:'video1',version:'1',ownerPreview:false),jpeg);
+    expect(loader.peek(uid:'b',id:'video1',version:'1',ownerPreview:false),isNull);
+    expect(loader.peek(uid:'a',id:'video1',version:'2',ownerPreview:false),isNull);
+    expect(loader.peek(uid:'a',id:'video1',version:'1',ownerPreview:true),isNull);
+    loader.clear();
+    expect(loader.peek(uid:'a',id:'video1',version:'1',ownerPreview:false),isNull);
   });
   test('transient failure retries and refreshes token on unauthorized response',()async{
     var calls=0;
