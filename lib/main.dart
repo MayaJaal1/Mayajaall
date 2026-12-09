@@ -4387,21 +4387,23 @@ class _SplashScreenState extends State<SplashScreen>
                       ),
                 ),
                 const SizedBox(height: 24),
-                Text(
-                  'MAYAJAAL',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w900,
-                    color: Colors.white,
-                    fontFamily: 'monospace',
-                    letterSpacing: 4,
-                    shadows: [
-                      Shadow(
-                        color: AppThemes.kGreen.withOpacity(0.7),
-                        blurRadius: 12,
+                const Text.rich(
+                  TextSpan(
+                    style: TextStyle(
+                      fontFamily: 'sans-serif',
+                      fontSize: 32,
+                      fontWeight: FontWeight.w900,
+                      color: Colors.white,
+                    ),
+                    children: [
+                      TextSpan(text: 'Maya'),
+                      TextSpan(
+                        text: 'Jaal',
+                        style: TextStyle(color: AppThemes.kGreen),
                       ),
                     ],
                   ),
+                  textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 8),
                 Text(
