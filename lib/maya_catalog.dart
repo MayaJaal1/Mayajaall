@@ -1373,7 +1373,7 @@ class _MayaPremiereEpisodesPageState extends State<_MayaPremiereEpisodesPage>{
       final groups=sameAccount?_premiereEpisodeGroups(_load.rows,widget.uid):<List<Map<String,dynamic>>>[];
       return Column(children:[
         ListTile(title:Text(widget.row['title'].toString(),style:const TextStyle(fontWeight:FontWeight.bold)),
-          subtitle:Text(!sameAccount?'Account changed':_load.failed?'Could not load all episodes':_load.complete?'${groups.length} available episode groups':'${groups.length} episodes loaded · preparing qualities')),
+          subtitle:Text(!sameAccount?'Account changed':_load.failed?'Could not load all episodes':_load.complete?'${groups.length} available ${groups.length==1?'episode':'episodes'}':'${groups.length} episodes loaded · preparing qualities')),
         if(sameAccount&&(!_load.complete&&!_load.failed||_opening))const LinearProgressIndicator(),
         if(!sameAccount)TextButton(onPressed:()=>Navigator.maybePop(context),child:const Text('Back')),
         if(sameAccount&&_load.failed)TextButton(onPressed:_retry,child:const Text('Retry')),
@@ -1384,10 +1384,34 @@ class _MayaPremiereEpisodesPageState extends State<_MayaPremiereEpisodesPage>{
           final label=first['episodeStart'] is int
               ? 'Season ${first['season']??'—'} · Episode ${first['episodeStart']}${first['combined']==true?'–${first['episodeEnd']}':''}${first['episodePart'] is int?' · Part ${first['episodePart']}':''}'
               : (const {'series','anime'}.contains(widget.row['category'])?'Episode number unavailable':first['title'].toString());
-          return ListTile(key:ValueKey(episodeKey),selected:_lastEpisode==episodeKey,
-            leading:const Icon(Icons.play_circle_outline,color:AppThemes.kGreen),
-            title:Text(label),subtitle:Text('${group.length} source editions'),
-            onTap:sameAccount&&_load.complete&&!_load.failed&&!_opening?()=>unawaited(_open(group)):null);
+          final id=first['id'].toString();
+          final version=first['thumbnailVersion']?.toString()??'0';
+          final qualities=group.map((r)=>r['quality']?.toString()??'').where((q)=>q.isNotEmpty).toSet().join(' / ');
+          final duration=first['duration'] is num?(first['duration'] as num).toInt():0;
+          final description=[if(duration>0)'${duration~/60} min',if(qualities.isNotEmpty)qualities,'${group.length} ${group.length==1?'edition':'editions'}'].join(' · ');
+          return Card(
+            key:ValueKey(episodeKey),
+            margin:const EdgeInsets.fromLTRB(12,5,12,5),
+            clipBehavior:Clip.antiAlias,
+            color:AppThemes.kCardBg,
+            child:InkWell(
+              onTap:sameAccount&&_load.complete&&!_load.failed&&!_opening?()=>unawaited(_open(group)):null,
+              child:Padding(padding:const EdgeInsets.all(10),child:Row(children:[
+                ClipRRect(borderRadius:BorderRadius.circular(10),child:SizedBox(width:108,height:72,child:Stack(fit:StackFit.expand,children:[
+                  _MayaOwnerCatalogThumb(key:ValueKey(jsonEncode([widget.uid,id,version])),uid:widget.uid,id:id,version:version,ownerPreview:false,row:first,width:108,height:72,fit:BoxFit.cover),
+                  const Center(child:Icon(Icons.play_circle_fill,color:Colors.white,size:30,shadows:[Shadow(color:Colors.black,blurRadius:8)])),
+                ]))),
+                const SizedBox(width:12),
+                Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                  Text(label,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:15,fontWeight:FontWeight.w700)),
+                  const SizedBox(height:5),
+                  Text(description,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,color:Colors.white60)),
+                  if(_lastEpisode==episodeKey)const Text('Last selected',style:TextStyle(fontSize:11,color:AppThemes.kGreen)),
+                ])),
+                const Icon(Icons.chevron_right,color:Colors.white54),
+              ])),
+            ),
+          );
         })),
       ]);
     }),
@@ -1395,8 +1419,20 @@ class _MayaPremiereEpisodesPageState extends State<_MayaPremiereEpisodesPage>{
 }
 
 Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic> row, String uid) async {
-  if((row['premiereGroup'] is String||row['_localEditions'] is List)&&row['_editionSelected']!=true&&row['draft']!=true){await _mayaOpenPremiereGroup(context,row,uid);return;}
   if(FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,row))return;
+  final episodic=const {'series','anime'}.contains(row['category']);
+  if(episodic&&(row['premiereGroup'] is String||row['_localEditions'] is List)&&row['_editionSelected']!=true&&row['draft']!=true){
+    await _mayaOpenPremiereGroup(context,row,uid);return;
+  }
+  // A standalone film/video uses the existing verified playback route directly.
+  // An episode-picker route is only needed for episodic titles.
+  if(!episodic&&row['draft']!=true&&row['_editionSelected']!=true){
+    final local=row['_localEditions'];
+    if(local is List){
+      final editions=local.whereType<Map>().where((e)=>e['playbackAvailable']==true&&e['draft']!=true&&e['id'] is String&&!_premiereRowDeleted(uid,e)).map((e)=>Map<String,dynamic>.from(e)).toList();
+      if(editions.isNotEmpty)row={...row,'editions':editions};
+    }
+  }
   if(row['draft']==true){
     final link=Uri.tryParse(row['messageUrl']?.toString()??'');
     final allowed=link!=null&&link.scheme=='https'&&link.host=='t.me'&&!link.hasPort&&link.userInfo.isEmpty&&!link.hasQuery&&!link.hasFragment&&RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$').hasMatch(link.path);
@@ -1510,6 +1546,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   int _retryCount = 0;
   int _emptyPages = 0;
   final _allMoreCategories = <String>{};
+  bool _combinedAllFallback = false;
   bool get _catalogVisible => mounted && (ModalRoute.of(context)?.isCurrent ?? false) && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   void _nearCatalogEnd() {
     if (!_catalogVisible || _loading || _nextPage == null || _error.isNotEmpty || !_catalogScroll.hasClients) return;
@@ -1600,8 +1637,9 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     final category = _category;
     final query = _search.text.trim();
     final ownerPreview = _ownerPreview;
-    final splitAll = !ownerPreview && category == 'all';
-    final categories = splitAll
+    if(!more) _combinedAllFallback=false;
+    final splitAll = !ownerPreview && category == 'all' && !_combinedAllFallback;
+    var categories = splitAll
         ? (more ? _allMoreCategories.toList() : <String>['movies','series','anime','video'])
         : <String>[category];
     if (categories.isEmpty) return;
@@ -1618,16 +1656,27 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     });
     try {
       final user = FirebaseAuth.instance.currentUser;
-      final token = await user?.getIdToken();
-      if (token == null) throw StateError('Sign in required');
-      await _loadPremiereDeletions(user!.uid);
-      Future<http.Response> request(String kind)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{
+      if(user==null)throw StateError('Sign in required');
+      await _loadPremiereDeletions(user.uid);
+      Future<http.Response> request(String kind)=>_mayaCatalogRequest(user,(token)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{
         'category':kind,'q':query,'page':'$page',
         if(ownerPreview)'view':'owner' else 'ready':'1',if(!ownerPreview)'sort':'release',if(!ownerPreview)'grouped':'1',
-      }),headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
-      // Each All-tab category gets its own first page and pagination. A large
-      // series catalog must not crowd movies out of the initial response.
-      final responses=await Future.wait(categories.map(request));
+      }),headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:20)));
+      // Prefer separate categories, but retry the public combined feed if
+      // parallel first-page requests time out or encounter a transient error.
+      List<http.Response> responses;
+      try{
+        responses=await Future.wait(categories.map(request));
+      }catch(_){
+        if(!splitAll||more||!mounted||generation!=_generation)rethrow;
+        categories=['all'];
+        responses=[await request('all')];
+      }
+      if(splitAll&&!more&&categories.length>1&&responses.any((r)=>r.statusCode>=500||r.statusCode==429)&&!responses.any((r)=>r.statusCode==401||r.statusCode==403)){
+        if(!mounted||generation!=_generation)return;
+        categories=['all'];
+        responses=[await request('all')];
+      }
       final response=responses.firstWhere((r)=>r.statusCode!=200||r.bodyBytes.length>512*1024,orElse:()=>responses.first);
       if (response.statusCode != 200 || response.bodyBytes.length > 512 * 1024) {
         if (!mounted || generation != _generation) return;
@@ -1652,7 +1701,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       final pages=<Map<String,dynamic>>[];
       for (final result in responses) {
         final decoded=jsonDecode(result.body);
-        if(decoded is! Map || decoded['success']!=true || decoded['items'] is! List) throw StateError('Catalog unavailable');
+        if(decoded is! Map || decoded['success']!=true || decoded['items'] is! List || (!ownerPreview&&decoded['ownerPreview']==true)) throw StateError('Catalog unavailable');
         pages.add(Map<String,dynamic>.from(decoded));
       }
       final remaining=<String>{};
@@ -1688,6 +1737,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         final next = data['nextPage'];
         _nextPage = next is int && next > page ? next : null;
         _allMoreCategories..clear()..addAll(remaining);
+        if(splitAll&&categories.length==1&&categories.first=='all')_combinedAllFallback=true;
         _loading = false;
         _retryCount = 0;
         _emptyPages = _rows.length <= (more ? previousCount : 0) ? _emptyPages + 1 : 0;
@@ -1885,7 +1935,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       if (_loading) const LinearProgressIndicator(),
       if (_ownerPreview && _catalogStatus.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         child: Text(_catalogStatus, style: const TextStyle(fontSize: 12, color: Colors.white60))),
-      if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error)),
+      if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Column(children:[Text(_error,textAlign:TextAlign.center),if(!_loading)TextButton.icon(onPressed:()=>unawaited(_load()),icon:const Icon(Icons.refresh),label:const Text('Retry catalog'))])),
       Expanded(child: RefreshIndicator(
         onRefresh: () => _load(),
         child: ListView(controller: _catalogScroll, physics: const AlwaysScrollableScrollPhysics(),
