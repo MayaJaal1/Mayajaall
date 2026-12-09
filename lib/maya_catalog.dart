@@ -1418,6 +1418,23 @@ class _MayaPremiereEpisodesPageState extends State<_MayaPremiereEpisodesPage>{
   );
 }
 
+// Standalone movies keep their quality choices without opening an episode list.
+Future<List<Map<String,dynamic>>> _premiereMovieEditions(User user,Map<String,dynamic> row) async {
+  final group=row['premiereGroup'];
+  if(group is! String||!RegExp(r'^[a-f0-9]{64}$').hasMatch(group))return [row];
+  try{
+    final endpoint=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'editionGroup':group,'page':'1'});
+    final response=await _mayaCatalogRequest(user,(token)=>http.get(endpoint,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:4))).timeout(const Duration(seconds:5));
+    if(response.statusCode!=200||response.bodyBytes.length>512*1024)return [row];
+    final data=jsonDecode(response.body);
+    if(data is! Map||data['success']!=true||data['items'] is! List)return [row];
+    final seen=<String>{};
+    final editions=(data['items'] as List).whereType<Map>().where((e)=>e['premiereGroup']==group&&e['category']=='movies'&&e['draft']!=true&&e['playbackAvailable']==true&&e['id'] is String&&!_premiereRowDeleted(user.uid,e)&&seen.add(e['id'] as String)).map((e)=>Map<String,dynamic>.from(e)).toList();
+    if(!seen.contains(row['id']))editions.insert(0,row);
+    return editions;
+  }catch(_){return [row];}
+}
+
 Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic> row, String uid) async {
   if(FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,row))return;
   final episodic=const {'series','anime'}.contains(row['category']);
@@ -1447,6 +1464,8 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
     final user=FirebaseAuth.instance.currentUser;
     if(user==null||user.uid!=uid)return;
     final endpoint=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'playback':row['id'] as String});
+    final movieEditions=row['category']=='movies'&&row['editions'] is! List
+      ?_premiereMovieEditions(user,row):null;
     final response=await _mayaCatalogRequest(user, (token) =>
       http.get(endpoint,headers:{'Authorization':'Bearer $token','Accept':'application/json'})
         .timeout(const Duration(seconds:18)));
@@ -1457,6 +1476,11 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
       final message=Uri.tryParse(data['messageUrl']?.toString()??'');
       bool valid(Uri? u,RegExp path)=>u!=null&&u.scheme=='https'&&u.host=='t.me'&&!u.hasPort&&u.userInfo.isEmpty&&!u.hasQuery&&!u.hasFragment&&path.hasMatch(u.path);
       if(!valid(message,RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$')))throw StateError('Invalid Telegram source');
+      if(movieEditions!=null){
+        final editions=await movieEditions;
+        if(!context.mounted||FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,row))return;
+        row={...row,'editions':editions};
+      }
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(uid:uid,messageUrl:message.toString(),
         title:row['title']?.toString()??'Telegram',videosOnly:true,premiereAds:true,
         premierePoster: () => _premiereMatchingPoster(row),
@@ -1754,7 +1778,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
           _rows.clear();
           _nextPage = null;
         }
-        _error = 'Catalog connection failed. Check your internet connection and retry.';
+        _error = FirebaseAuth.instance.currentUser==null?'Sign in to MayaJaal to view Premiere.':'Premiere could not load. Retry to reconnect to the catalog.';
         _loading = false;
       });
       _retryIfNeeded();
