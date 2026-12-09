@@ -2910,11 +2910,54 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(!_valid||message['id']!=local.message||message['chat_id']!=local.chat)throw StateError('Telegram video access unavailable');
       return {'message':message};
     }
-    // Use only the viewer's existing Telegram permissions; no join requests.
-    final info=await _td.request('getMessageLinkInfo',{'url':widget.messageUrl}, const Duration(seconds: 12));
-    if(!_valid)throw StateError('Screen closed');
-    if(info['message'] is! Map)throw StateError('Telegram video access unavailable');
-    return info;
+    final generation=_videoOpenGeneration;
+    bool active()=>_valid&&generation==_videoOpenGeneration&&_td.auth=='authorizationStateReady';
+    Future<Map<String,dynamic>> resolve()=>_td.request('getMessageLinkInfo',{'url':widget.messageUrl},const Duration(seconds:12));
+    Map<String,dynamic>? info;
+    try{info=await resolve();}catch(_){}
+    if(!active())throw StateError('Screen closed');
+    if(info?['message'] is Map)return info!;
+    // Only Premiere's verified public post references may offer a join.
+    // Never join silently, join a private channel, or bypass a ban/approval.
+    final link=Uri.tryParse(widget.messageUrl);
+    if(!widget.premiereAds||widget.premiereInitialId.isEmpty||link==null||
+       link.scheme!='https'||link.host!='t.me'||link.hasPort||link.userInfo.isNotEmpty||link.hasQuery||link.hasFragment||
+       !RegExp(r'^/[A-Za-z][A-Za-z0-9_]{4,31}/[1-9][0-9]{0,15}$').hasMatch(link.path)||
+       const {'joinchat','addlist','proxy','socks','share','login'}.contains(link.pathSegments.first.toLowerCase()))
+      throw StateError('Telegram video access unavailable');
+    final username=link.pathSegments.first;
+    final chat=await _td.request('searchPublicChat',{'username':username},const Duration(seconds:8));
+    final chatId=chat['id'],type=chat['type'];
+    if(!active()||chatId is! int||type is! Map||type['@type']!='chatTypeSupergroup'||type['is_channel']!=true||
+       type['supergroup_id'] is! int)throw StateError('Telegram video access unavailable');
+    final group=await _td.request('getSupergroup',{'supergroup_id':type['supergroup_id']},const Duration(seconds:8));
+    final membership=group['status'];
+    if(!active()||membership is! Map||membership['@type']!='chatMemberStatusLeft'||
+       group['is_channel']!=true)throw StateError('Telegram video access unavailable');
+    if(!context.mounted||ModalRoute.of(context)?.isCurrent!=true)throw StateError('Screen closed');
+    final name=chat['title']?.toString().trim()??'';
+    final agreed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Join channel and play?'),
+      content:Text('This video may require membership in '+(name.isEmpty?'@'+username:name+' (@'+username+')')+'. Joining adds the channel to your Telegram account. You can leave it later.'),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Join & play')),
+      ],
+    ));
+    if(!active()||ModalRoute.of(context)?.isCurrent!=true)throw StateError('Screen closed');
+    if(agreed!=true)throw StateError('Telegram join cancelled');
+    setState(()=>_status='Joining channel…');
+    try{await _td.request('joinChat',{'chat_id':chatId},const Duration(seconds:15));}
+    catch(_){throw StateError('Telegram join unavailable');}
+    if(!active())throw StateError('Screen closed');
+    final joined=await _td.request('getSupergroup',{'supergroup_id':type['supergroup_id']},const Duration(seconds:8));
+    final status=joined['status'];
+    if(!active()||status is! Map||!const {'chatMemberStatusMember','chatMemberStatusAdministrator','chatMemberStatusCreator'}.contains(status['@type']))
+      throw StateError('Telegram join unavailable');
+    final result=await resolve();
+    if(!active()||result['message'] is! Map||result['message']['chat_id']!=chatId)
+      throw StateError('Telegram video access unavailable');
+    return result;
   }
   Future<void> _openVideo([Map<String,dynamic>? selected]) async {
     if(_opening||_downloading||!_valid)return;
@@ -3056,7 +3099,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(_valid && _videoOpenGeneration == generation + 1){
         final reason=e is StateError?e.message.toString():'';
         final String status;
-        if(reason.startsWith('Telegram video access')||reason=='Message unavailable'){
+        if(reason=='Telegram join cancelled'){
+          status='Channel not joined. You can retry or go back.';
+        }else if(reason=='Telegram join unavailable'){
+          status='Telegram did not confirm channel membership. Approval may be required. (TG-07)';
+        }else if(reason.startsWith('Telegram video access')||reason=='Message unavailable'){
           status='Telegram could not open this post for your account. Check channel access. (TG-01)';
         }else if(reason=='Protected media'){
           status='Telegram did not confirm permission to play this media. Check channel access or content restrictions. (TG-02)';
