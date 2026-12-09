@@ -1294,41 +1294,81 @@ Future<void> _mayaOpenPremiereGroup(BuildContext context, Map<String,dynamic> ro
       if(group is! String||!RegExp(r'^[a-f0-9]{64}$').hasMatch(group))throw StateError('Invalid group');
       load=_premiereEpisodeLoad(user,group);
     }
-    // Open the sheet on the first tap, not after every network page returns.
-    // Completed data is immediately usable; partial data is displayed as it
-    // arrives but selection waits for all editions to preserve quality choices.
-    final choices=await showModalBottomSheet<List<Map<String,dynamic>>>(
-      context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,
-      builder:(sheet)=>SafeArea(child:SizedBox(
-        height:MediaQuery.sizeOf(sheet).height*.75,
-        child:ListenableBuilder(listenable:load,builder:(ctx,_){
-          final sameAccount=FirebaseAuth.instance.currentUser?.uid==uid;
-          final groups=sameAccount?_premiereEpisodeGroups(load.rows,uid):<List<Map<String,dynamic>>>[];
-          return Column(children:[
-            ListTile(title:Text(row['title'].toString(),style:const TextStyle(fontWeight:FontWeight.bold)),
-              subtitle:Text(!sameAccount?'Account changed':load.failed?'Could not load all episodes':load.complete?'${groups.length} available episode groups':'${groups.length} episodes loaded · preparing qualities')),
-            if(sameAccount&&!load.complete&&!load.failed)const LinearProgressIndicator(),
-            if(!sameAccount||load.failed)TextButton(onPressed:()=>Navigator.pop(sheet),child:const Text('Close and retry')),
-            if(load.complete&&groups.isEmpty)const Padding(padding:EdgeInsets.all(20),child:Text('No available episodes')),
-            Expanded(child:ListView.builder(itemCount:groups.length,itemBuilder:(ctx,index){
-              final group=groups[index],first=group.first;
-              final label=first['episodeStart'] is int
-                  ? 'Season ${first['season']??'—'} · Episode ${first['episodeStart']}${first['combined']==true?'–${first['episodeEnd']}':''}${first['episodePart'] is int?' · Part ${first['episodePart']}':''}'
-                  : (const {'series','anime'}.contains(row['category'])?'Episode number unavailable':first['title'].toString());
-              return ListTile(leading:const Icon(Icons.play_circle_outline,color:AppThemes.kGreen),
-                title:Text(label),subtitle:Text('${group.length} source editions'),
-                onTap:sameAccount&&load.complete&&!load.failed?()=>Navigator.pop(sheet,group):null);
-            })),
-          ]);
-        }),
-      )));
-    if(choices==null||!context.mounted||FirebaseAuth.instance.currentUser?.uid!=uid)return;
-    final available=choices.where((r)=>!_premiereRowDeleted(uid,r)).toList();
-    if(available.isEmpty)return;
-    await _mayaOpenVerifiedPremiere(context,{...available.first,'_editionSelected':true,'editions':available},uid);
+    // Keep this route beneath the player instead of popping the episode picker.
+    // The route owns its scroll controller for its entire lifetime.
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+      maintainState:true,builder:(_)=>_MayaPremiereEpisodesPage(row:row,uid:uid,load:load)));
   }catch(_){
     if(context.mounted&&FirebaseAuth.instance.currentUser?.uid==uid)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Available editions could not be loaded. Refresh and retry.')));
   }
+}
+
+class _MayaPremiereEpisodesPage extends StatefulWidget {
+  final Map<String,dynamic> row;
+  final String uid;
+  final _PremiereEpisodeLoad load;
+  const _MayaPremiereEpisodesPage({required this.row,required this.uid,required this.load});
+  @override State<_MayaPremiereEpisodesPage> createState()=>_MayaPremiereEpisodesPageState();
+}
+class _MayaPremiereEpisodesPageState extends State<_MayaPremiereEpisodesPage>{
+  final _scroll=ScrollController();
+  late _PremiereEpisodeLoad _load=widget.load;
+  StreamSubscription<User?>? _auth;
+  bool _opening=false;
+  String? _lastEpisode;
+  @override void initState(){
+    super.initState();
+    _auth=FirebaseAuth.instance.authStateChanges().listen((_){if(mounted)setState((){});});
+    _premiereDeletions.addListener(_changed);
+  }
+  void _changed(){if(mounted)setState((){});}
+  @override void dispose(){
+    _premiereDeletions.removeListener(_changed);
+    unawaited(_auth?.cancel());
+    _scroll.dispose();
+    super.dispose();
+  }
+  Future<void> _open(List<Map<String,dynamic>> group)async{
+    if(_opening||!_load.complete||_load.failed||FirebaseAuth.instance.currentUser?.uid!=widget.uid)return;
+    final available=group.where((r)=>!_premiereRowDeleted(widget.uid,r)).toList();
+    if(available.isEmpty)return;
+    setState((){_opening=true;_lastEpisode=available.first['editionEpisode']?.toString()??available.first['id'].toString();});
+    try{
+      await _mayaOpenVerifiedPremiere(context,{...available.first,'_editionSelected':true,'editions':available},widget.uid);
+    }finally{if(mounted)setState(()=>_opening=false);}
+  }
+  void _retry(){
+    final user=FirebaseAuth.instance.currentUser,group=widget.row['premiereGroup'];
+    if(user==null||user.uid!=widget.uid||group is! String)return;
+    setState(()=>_load=_premiereEpisodeLoad(user,group));
+  }
+  @override Widget build(BuildContext context)=>Scaffold(
+    backgroundColor:AppThemes.kBg,
+    appBar:AppBar(title:Text(widget.row['title'].toString(),maxLines:1,overflow:TextOverflow.ellipsis)),
+    body:ListenableBuilder(listenable:_load,builder:(ctx,_){
+      final sameAccount=FirebaseAuth.instance.currentUser?.uid==widget.uid;
+      final groups=sameAccount?_premiereEpisodeGroups(_load.rows,widget.uid):<List<Map<String,dynamic>>>[];
+      return Column(children:[
+        ListTile(title:Text(widget.row['title'].toString(),style:const TextStyle(fontWeight:FontWeight.bold)),
+          subtitle:Text(!sameAccount?'Account changed':_load.failed?'Could not load all episodes':_load.complete?'${groups.length} available episode groups':'${groups.length} episodes loaded · preparing qualities')),
+        if(sameAccount&&(!_load.complete&&!_load.failed||_opening))const LinearProgressIndicator(),
+        if(!sameAccount)TextButton(onPressed:()=>Navigator.maybePop(context),child:const Text('Back')),
+        if(sameAccount&&_load.failed)TextButton(onPressed:_retry,child:const Text('Retry')),
+        if(_load.complete&&groups.isEmpty)const Padding(padding:EdgeInsets.all(20),child:Text('No available episodes')),
+        Expanded(child:ListView.builder(controller:_scroll,itemCount:groups.length,itemBuilder:(ctx,index){
+          final group=groups[index],first=group.first;
+          final episodeKey=first['editionEpisode']?.toString()??first['id'].toString();
+          final label=first['episodeStart'] is int
+              ? 'Season ${first['season']??'—'} · Episode ${first['episodeStart']}${first['combined']==true?'–${first['episodeEnd']}':''}${first['episodePart'] is int?' · Part ${first['episodePart']}':''}'
+              : (const {'series','anime'}.contains(widget.row['category'])?'Episode number unavailable':first['title'].toString());
+          return ListTile(key:ValueKey(episodeKey),selected:_lastEpisode==episodeKey,
+            leading:const Icon(Icons.play_circle_outline,color:AppThemes.kGreen),
+            title:Text(label),subtitle:Text('${group.length} source editions'),
+            onTap:sameAccount&&_load.complete&&!_load.failed&&!_opening?()=>unawaited(_open(group)):null);
+        })),
+      ]);
+    }),
+  );
 }
 
 Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic> row, String uid) async {
@@ -1719,6 +1759,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
             return false;
           },
           child: ListView.separated(
+            key: PageStorageKey<String>('premiere-shelf-'+(shelf.first.key?.toString()??'items')),
             scrollDirection: Axis.horizontal,
             itemCount: shelf.length,
             itemBuilder: (_, index) => shelf[index],
@@ -2262,15 +2303,15 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
     width: widget.width, height: widget.height,
     child: ClipRRect(
       borderRadius: BorderRadius.circular(8),
-      child: FutureBuilder<String?>(key:ValueKey(_poster),future: _poster, builder: (context, poster) {
+      child: FutureBuilder<String?>(key:ValueKey(jsonEncode([widget.uid,widget.id,widget.version,widget.ownerPreview,widget.row['editorialPoster'],mayaPremiereArtworkQuery(widget.row).toString()])),future: _poster, builder: (context, poster) {
         if(FirebaseAuth.instance.currentUser?.uid != widget.uid) {
           return const Center(child: Icon(Icons.movie_outlined));
         }
-        Widget fallback() => FutureBuilder<Uint8List?>(key:ValueKey(_image),future:_image,builder:(context,snapshot){
+        Widget fallback() => FutureBuilder<Uint8List?>(future:_image,initialData:_mayaPremiereThumbnails.peek(uid:widget.uid,id:widget.id,version:widget.version,ownerPreview:widget.ownerPreview),builder:(context,snapshot){
           if(FirebaseAuth.instance.currentUser?.uid != widget.uid)return const SizedBox.shrink();
           final data=snapshot.data;
           if(data==null)return const Center(child:Icon(Icons.movie_outlined,color:Colors.white38));
-          return Image.memory(data,fit:widget.fit,gaplessPlayback:false,
+          return Image.memory(data,fit:widget.fit,cacheWidth:500,gaplessPlayback:true,
             errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined,color:Colors.white38)));
         });
         final online=poster.data;
@@ -2286,7 +2327,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
               if(FirebaseAuth.instance.currentUser?.uid!=widget.uid)return const SizedBox.shrink();
               final bytes=art.data;
               if(bytes==null)return fallback();
-              return Image.memory(bytes,fit:widget.fit,cacheWidth:500,gaplessPlayback:false,
+              return Image.memory(bytes,fit:widget.fit,cacheWidth:500,gaplessPlayback:true,
                 frameBuilder:(_,child,frame,synchronous)=>frame==null&&!synchronous?fallback():child,
                 errorBuilder:(_,__,___)=>fallback());
             });
