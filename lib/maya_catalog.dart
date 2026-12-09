@@ -1193,57 +1193,139 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
 }
 
 
+// Keep only a few recently requested groups in memory. Account and deletion
+// checks remain mandatory; the playback endpoint still verifies every source.
+final _premiereEpisodeLoads=<String,_PremiereEpisodeLoad>{};
+String? _premiereEpisodeLoadUid;
+
+class _PremiereEpisodeLoad extends ChangeNotifier {
+  final String uid,group;
+  final List<Map<String,dynamic>> rows=[];
+  bool complete=false,failed=false;
+  DateTime? finishedAt;
+  _PremiereEpisodeLoad(this.uid,this.group);
+  bool get reusable=>!failed&&(!complete||DateTime.now().difference(finishedAt!)<const Duration(seconds:25));
+  Future<void> fetch(User user) async {
+    final seen=<String>{};
+    final client=http.Client();
+    try{
+      var page=1;
+      while(true){
+        if(FirebaseAuth.instance.currentUser?.uid!=uid)throw StateError('Account changed');
+        final endpoint=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'editionGroup':group,'page':'$page'});
+        final response=await _mayaCatalogRequest(user,(token)=>client.get(endpoint,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:18)));
+        if(response.statusCode!=200||response.bodyBytes.length>512*1024)throw StateError('Editions unavailable');
+        final data=jsonDecode(response.body);
+        if(data is! Map||data['success']!=true||data['items'] is! List)throw StateError('Invalid editions');
+        rows.addAll((data['items'] as List).whereType<Map>().where((x)=>x['premiereGroup']==group&&x['playbackAvailable']==true&&x['id'] is String&&!_premiereRowDeleted(uid,x)&&seen.add(x['id'] as String)).map((x)=>Map<String,dynamic>.from(x)));
+        final next=data['nextPage'];
+        if(next is! int||next<=page)break;
+        notifyListeners();
+        if(next>1000)throw StateError('Too many catalog pages');
+        page=next;
+      }
+      complete=true;
+      finishedAt=DateTime.now();
+    }catch(_){
+      failed=true;
+    }finally{
+      client.close();
+      notifyListeners();
+    }
+  }
+}
+
+_PremiereEpisodeLoad _premiereEpisodeLoad(User user,String group){
+  if(_premiereEpisodeLoadUid!=user.uid){
+    _premiereEpisodeLoads.clear();
+    _premiereEpisodeLoadUid=user.uid;
+  }
+  final old=_premiereEpisodeLoads.remove(group);
+  if(old!=null&&old.reusable){
+    _premiereEpisodeLoads[group]=old;
+    return old;
+  }
+  final load=_PremiereEpisodeLoad(user.uid,group);
+  while(_premiereEpisodeLoads.length>=6){_premiereEpisodeLoads.remove(_premiereEpisodeLoads.keys.first);}
+  _premiereEpisodeLoads[group]=load;
+  unawaited(load.fetch(user));
+  return load;
+}
+
+void _warmPremiereEpisodeLists(Iterable<Map<String,dynamic>> rows,String? uid){
+  final user=FirebaseAuth.instance.currentUser;
+  if(user==null||user.uid!=uid)return;
+  for(final row in rows.where((r)=>r['draft']!=true&&const {'series','anime'}.contains(r['category'])&&r['premiereGroup'] is String&&r['_localEditions'] is! List).take(2)){
+    final group=row['premiereGroup'] as String;
+    // Do not start another background request if a recent one is in flight.
+    if(_premiereEpisodeLoads.values.where((v)=>!v.complete&&!v.failed).length>=2)break;
+    _premiereEpisodeLoad(user,group);
+  }
+}
+
+List<List<Map<String,dynamic>>> _premiereEpisodeGroups(Iterable<Map<String,dynamic>> rows,String uid){
+  final unique=<String>{};
+  final editions=rows.where((r)=>r['id'] is String&&!_premiereRowDeleted(uid,r)&&unique.add(r['id'] as String)).toList();
+  int number(Map<String,dynamic> r,String key)=>r[key] is num?(r[key] as num).toInt():0x7fffffff;
+  editions.sort((a,b){
+    for(final key in const ['season','episodeStart','episodeEnd','episodePart']){
+      final order=number(a,key).compareTo(number(b,key));
+      if(order!=0)return order;
+    }
+    return 0;
+  });
+  final episodes=<String,List<Map<String,dynamic>>>{};
+  for(final item in editions){episodes.putIfAbsent(item['editionEpisode']?.toString()??item['id'].toString(),()=>[]).add(item);}
+  return episodes.values.toList();
+}
+
 Future<void> _mayaOpenPremiereGroup(BuildContext context, Map<String,dynamic> row,String uid) async {
   try {
     final user=FirebaseAuth.instance.currentUser;
     if(user==null||user.uid!=uid)return;
-    final editions=<Map<String,dynamic>>[],seen=<String>{};
     final local=row['_localEditions'];
+    final _PremiereEpisodeLoad load;
     if(local is List){
-      editions.addAll(local.whereType<Map>().map((x)=>Map<String,dynamic>.from(x)).where((x)=>!_premiereRowDeleted(uid,x)));
+      load=_PremiereEpisodeLoad(uid,'');
+      load.rows.addAll(local.whereType<Map>().map((x)=>Map<String,dynamic>.from(x)));
+      load.complete=true;
+    }else{
+      final group=row['premiereGroup'];
+      if(group is! String||!RegExp(r'^[a-f0-9]{64}$').hasMatch(group))throw StateError('Invalid group');
+      load=_premiereEpisodeLoad(user,group);
     }
-    var page=1;
-    while(local is! List){
-      final endpoint=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'editionGroup':row['premiereGroup'].toString(),'page':'$page'});
-      final response=await _mayaCatalogRequest(user,(token)=>http.get(endpoint,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:18)));
-      if(!context.mounted||FirebaseAuth.instance.currentUser?.uid!=uid)return;
-      if(response.statusCode!=200||response.bodyBytes.length>512*1024)throw StateError('Editions unavailable');
-      final data=jsonDecode(response.body);
-      if(data is! Map||data['success']!=true||data['items'] is! List)throw StateError('Invalid editions');
-      editions.addAll((data['items'] as List).whereType<Map>().where((x)=>x['premiereGroup']==row['premiereGroup']&&x['playbackAvailable']==true&&x['id'] is String&&!_premiereRowDeleted(uid,x)&&seen.add(x['id'] as String)).map((x)=>Map<String,dynamic>.from(x)));
-      final next=data['nextPage'];
-      if(next is! int||next<=page)break;
-      page=next;
-    }
-    if(editions.isEmpty)throw StateError('No available editions');
-    final episodes=<String,List<Map<String,dynamic>>>{};
-    editions.sort((a,b){
-      final season=((a['season'] as num?)??0).compareTo((b['season'] as num?)??0);
-      if(season!=0)return season;
-      final episode=((a['episodeStart'] as num?)??0).compareTo((b['episodeStart'] as num?)??0);
-      if(episode!=0)return episode;
-      final end=((a['episodeEnd'] as num?)??0).compareTo((b['episodeEnd'] as num?)??0);
-      if(end!=0)return end;
-      return ((a['episodePart'] as num?)??0).compareTo((b['episodePart'] as num?)??0);
-    });
-    for(final item in editions){episodes.putIfAbsent(item['editionEpisode']?.toString()??item['id'].toString(),()=>[]).add(item);}
-    List<Map<String,dynamic>>? choices=episodes.values.first;
-    if(episodes.length>1||const {'series','anime'}.contains(row['category'])){
-      choices=await showModalBottomSheet<List<Map<String,dynamic>>>(context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,builder:(sheet)=>SafeArea(child:ConstrainedBox(
-        constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(sheet).height*.75),
-        child:ListView(shrinkWrap:true,children:[
-          ListTile(title:Text(row['title'].toString(),style:const TextStyle(fontWeight:FontWeight.bold)),subtitle:Text('${episodes.length} available episode groups')),
-          for(final group in episodes.values)ListTile(
-            leading:const Icon(Icons.play_circle_outline,color:AppThemes.kGreen),
-            title:Text(group.first['episodeStart'] is int?'Season ${group.first['season']??'—'} · Episode ${group.first['episodeStart']}${group.first['combined']==true?'–${group.first['episodeEnd']}':''}${group.first['episodePart'] is int?' · Part ${group.first['episodePart']}':''}':group.first['title'].toString()),
-            subtitle:Text('${group.length} source editions'),
-            onTap:()=>Navigator.pop(sheet,group)),
-        ]),
+    // Open the sheet on the first tap, not after every network page returns.
+    // Completed data is immediately usable; partial data is displayed as it
+    // arrives but selection waits for all editions to preserve quality choices.
+    final choices=await showModalBottomSheet<List<Map<String,dynamic>>>(
+      context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,
+      builder:(sheet)=>SafeArea(child:SizedBox(
+        height:MediaQuery.sizeOf(sheet).height*.75,
+        child:ListenableBuilder(listenable:load,builder:(ctx,_){
+          final sameAccount=FirebaseAuth.instance.currentUser?.uid==uid;
+          final groups=sameAccount?_premiereEpisodeGroups(load.rows,uid):<List<Map<String,dynamic>>>[];
+          return Column(children:[
+            ListTile(title:Text(row['title'].toString(),style:const TextStyle(fontWeight:FontWeight.bold)),
+              subtitle:Text(!sameAccount?'Account changed':load.failed?'Could not load all episodes':load.complete?'${groups.length} available episode groups':'${groups.length} episodes loaded · preparing qualities')),
+            if(sameAccount&&!load.complete&&!load.failed)const LinearProgressIndicator(),
+            if(!sameAccount||load.failed)TextButton(onPressed:()=>Navigator.pop(sheet),child:const Text('Close and retry')),
+            if(load.complete&&groups.isEmpty)const Padding(padding:EdgeInsets.all(20),child:Text('No available episodes')),
+            Expanded(child:ListView.builder(itemCount:groups.length,itemBuilder:(ctx,index){
+              final group=groups[index],first=group.first;
+              final label=first['episodeStart'] is int
+                  ? 'Season ${first['season']??'—'} · Episode ${first['episodeStart']}${first['combined']==true?'–${first['episodeEnd']}':''}${first['episodePart'] is int?' · Part ${first['episodePart']}':''}'
+                  : (const {'series','anime'}.contains(row['category'])?'Episode number unavailable':first['title'].toString());
+              return ListTile(leading:const Icon(Icons.play_circle_outline,color:AppThemes.kGreen),
+                title:Text(label),subtitle:Text('${group.length} source editions'),
+                onTap:sameAccount&&load.complete&&!load.failed?()=>Navigator.pop(sheet,group):null);
+            })),
+          ]);
+        }),
       )));
-    }
     if(choices==null||!context.mounted||FirebaseAuth.instance.currentUser?.uid!=uid)return;
-    final selected=choices.first;
-    await _mayaOpenVerifiedPremiere(context,{...selected,'_editionSelected':true,'editions':choices},uid);
+    final available=choices.where((r)=>!_premiereRowDeleted(uid,r)).toList();
+    if(available.isEmpty)return;
+    await _mayaOpenVerifiedPremiere(context,{...available.first,'_editionSelected':true,'editions':available},uid);
   }catch(_){
     if(context.mounted&&FirebaseAuth.instance.currentUser?.uid==uid)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Available editions could not be loaded. Refresh and retry.')));
   }
@@ -1551,6 +1633,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
             : 'Published catalog · ' + _rows.length.toString() + ' loaded';
       });
       WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && generation == _generation) _nearCatalogEnd(); });
+      if(!more&&!quiet&&!_ownerPreview) _warmPremiereEpisodeLists(_rows,_catalogUid);
     } catch (_) {
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -1848,6 +1931,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
       }
       if(!mounted||generation!=_generation||FirebaseAuth.instance.currentUser?.uid!=uid)return;
       setState(()=>_items=mayaPremiereGroupRows(rows.where((row)=>!_premiereRowDeleted(uid,row))).take(12).toList());
+      if(coldStart) _warmPremiereEpisodeLists(_items,uid);
       // Prepare the next cards before they scroll into view; bound concurrency.
       final warm=List<Map<String,dynamic>>.of(_items);
       unawaited(()async{
