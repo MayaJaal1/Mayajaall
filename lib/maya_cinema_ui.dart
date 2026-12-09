@@ -116,78 +116,179 @@ void _mayaTrackFailure(BuildContext context) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(languageNotifier.value == 'Hindi'
     ? 'यह ट्रैक नहीं बदल पाया। फिर कोशिश करें।' : 'This track could not be selected. Please retry.')));
 }
+// Prefer actual language metadata; never infer a language from a track number.
+String _mayaPlaybackAudioTitle(String language, String label, int index, int count) {
+  final name = MayaContentLanguage.names[_mayaAudioCode(language, label)];
+  if (name != null) return name;
+  final clean = label.trim();
+  final generic = clean.isEmpty || RegExp(r'^(?:audio|track|und|unknown|default|original)(?:\s*(?:track)?\s*\d+)?$', caseSensitive: false).hasMatch(clean);
+  if (!generic) return clean;
+  final hi = languageNotifier.value == 'Hindi';
+  return count == 1 ? (hi ? 'मूल आवाज़' : 'Default audio') : (hi ? 'ऑडियो ' : 'Audio track ') + (index + 1).toString();
+}
+
+Widget _mayaPlaybackChoice({required String title, String? subtitle, required bool selected,
+  required IconData icon, VoidCallback? onTap}) => Padding(
+  padding: const EdgeInsets.only(bottom: 7),
+  child: Material(
+    color: selected ? const Color(0xFF142A20) : const Color(0xFF101813),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14),
+      side: BorderSide(color: selected ? AppThemes.kDimGreen.withOpacity(.65) : const Color(0xFF26352C))),
+    clipBehavior: Clip.antiAlias,
+    child: ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      leading: Icon(icon, size: 21, color: selected ? AppThemes.kDimGreen : const Color(0xFFA0B0A7)),
+      title: Text(title, style: TextStyle(color: selected ? Colors.white : const Color(0xFFE1E9E4),
+        fontSize: 15, fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
+      subtitle: subtitle == null ? null : Text(subtitle, style: const TextStyle(fontSize: 12, color: Color(0xFFA0B0A7))),
+      trailing: selected ? const Icon(Icons.check_circle_rounded, color: AppThemes.kDimGreen, size: 22)
+        : onTap != null ? const Icon(Icons.radio_button_unchecked, color: Colors.white38, size: 21) : null,
+      onTap: onTap,
+    ),
+  ),
+);
+
 Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerController? controller,{ValueChanged<String>? onAudioChanged}) async {
   if (_mayaLanguageSheetOpen) return;
   _mayaLanguageSheetOpen = true;
   try {
-  final texture = controller?.videoPlayerController?.textureId;
-  final nativeAudio = await MayaNativeMediaTracks.audio(texture);
-  if (!context.mounted) return;
-  String? nativeSelected;
-  for (final track in nativeAudio) { if (track.selected) { nativeSelected = track.key; break; } }
-  await showModalBottomSheet<void>(
-  context: context, isScrollControlled: true, backgroundColor: AppThemes.kCardBg,
-  builder: (sheet) => StatefulBuilder(builder: (sheet, update) {
-    final audio = controller?.betterPlayerAsmsAudioTracks ?? <BetterPlayerAsmsAudioTrack>[];
-    final subtitles = [...?controller?.betterPlayerSubtitlesSourceList];
-    if (!subtitles.any((s) => s.type == BetterPlayerSubtitlesSourceType.none)) {
-      subtitles.add(BetterPlayerSubtitlesSource(type: BetterPlayerSubtitlesSourceType.none, name: 'Off'));
+    final texture = controller?.videoPlayerController?.textureId;
+    final nativeAudio = await MayaNativeMediaTracks.audio(texture);
+    if (!context.mounted) return;
+    String? nativeSelected;
+    for (final track in nativeAudio) {
+      if (track.selected) { nativeSelected = track.key; break; }
     }
-    return SafeArea(child: SizedBox(height: MediaQuery.of(sheet).size.height * .76,
-      child: ListView(padding: const EdgeInsets.only(bottom: 20), children: [
-        ListTile(leading: const Icon(Icons.language), title: Text(cinemaText('app')),
-          subtitle: Text(mayaLanguageNames[languageNotifier.value] ?? languageNotifier.value),
-          trailing: const Icon(Icons.chevron_right), onTap: () async {
-            await mayaShowAppLanguage(sheet); if (sheet.mounted) update(() {});
-          }),
-        const Divider(), ListTile(title: Text(cinemaText('audio'), style: const TextStyle(fontWeight: FontWeight.w700))),
-        if (audio.isEmpty && nativeAudio.isEmpty) ListTile(title: Text(cinemaText('original')), subtitle: Text(cinemaText('no_audio'))),
-        for (final track in nativeAudio) RadioListTile<String>(value: track.key, groupValue: nativeSelected,
-          title: Text(MayaContentLanguage.names[_mayaAudioCode(track.language,track.label)] ?? track.label),
-          subtitle: Text(track.label), onChanged: (value) async {
-            if (value == null) return;
-            try {
-              final changed = await MayaNativeMediaTracks.select(texture, track);
-              if (!changed) { _mayaTrackFailure(sheet); return; }
-              if (!sheet.mounted) return;
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setString('maya_preferred_audio', _mayaAudioCode(track.language,track.label));
-              onAudioChanged?.call(_mayaAudioCode(track.language,track.label));
-              if (sheet.mounted) update(() => nativeSelected = track.key);
-            } catch (_) { _mayaTrackFailure(sheet); }
-          }),
-        for (final track in nativeAudio.isEmpty ? audio : <BetterPlayerAsmsAudioTrack>[]) RadioListTile<BetterPlayerAsmsAudioTrack>(value: track,
-          groupValue: controller?.betterPlayerAsmsAudioTrack,
-          title: Text(track.label?.isNotEmpty == true ? track.label! : MayaContentLanguage.names[MayaContentLanguage.code(track.language ?? '')] ?? cinemaText('original')),
-          subtitle: track.language == null ? null : Text(track.language!), onChanged: (value) async {
-            if (value == null || controller == null) return;
-            try {
-              controller.setAudioTrack(value);
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setString('maya_preferred_audio', _mayaAudioCode(value.language??'',value.label??''));
-              onAudioChanged?.call(_mayaAudioCode(value.language??'',value.label??''));
-              if (sheet.mounted) update(() {});
-            } catch (_) { _mayaTrackFailure(sheet); }
-          }),
-        const Divider(), ListTile(title: Text(cinemaText('subtitles'), style: const TextStyle(fontWeight: FontWeight.w700))),
-        if (subtitles.every((s) => s.type == BetterPlayerSubtitlesSourceType.none)) Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4), child: Text(cinemaText('no_subtitles'), style: const TextStyle(color: Colors.white54))),
-        for (final source in subtitles) RadioListTile<BetterPlayerSubtitlesSource>(value: source,
-          groupValue: controller?.betterPlayerSubtitlesSource,
-          title: Text(source.type == BetterPlayerSubtitlesSourceType.none ? cinemaText('off') : source.name ?? cinemaText('subtitles')),
-          onChanged: controller == null ? null : (value) async {
-            if (value == null) return;
-            try {
-              await controller.setupSubtitleSource(value);
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setString('maya_preferred_subtitles', value.name ?? 'Off');
-              if (sheet.mounted) update(() {});
-            } catch (_) { _mayaTrackFailure(sheet); }
-          }),
-      ]),
-    ));
-  }),
-);
+    bool changing = false;
+    await showModalBottomSheet<void>(
+      context: context, isScrollControlled: true, useSafeArea: true,
+      backgroundColor: const Color(0xFF0B120E), showDragHandle: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
+      builder: (sheet) => StatefulBuilder(builder: (sheet, update) {
+        final hi = languageNotifier.value == 'Hindi';
+        final audio = controller?.betterPlayerAsmsAudioTracks ?? <BetterPlayerAsmsAudioTrack>[];
+        final subtitles = [...?controller?.betterPlayerSubtitlesSourceList];
+        final availableSubs = subtitles.where((s) => s.type != BetterPlayerSubtitlesSourceType.none).toList();
+        final off = subtitles.firstWhere((s) => s.type == BetterPlayerSubtitlesSourceType.none,
+          orElse: () => BetterPlayerSubtitlesSource(type: BetterPlayerSubtitlesSourceType.none, name: 'Off'));
+        final activeSub = controller?.betterPlayerSubtitlesSource;
+        final count = nativeAudio.isNotEmpty ? nativeAudio.length : audio.length;
+        Future<void> change(Future<void> Function() action) async {
+          if (changing) return;
+          update(() => changing = true);
+          try { await action(); }
+          catch (_) { _mayaTrackFailure(sheet); }
+          finally { if (sheet.mounted) update(() => changing = false); }
+        }
+        Widget heading(IconData icon, String title) => Padding(
+          padding: const EdgeInsets.fromLTRB(2, 13, 2, 9),
+          child: Row(children: [
+            Icon(icon, color: AppThemes.kDimGreen, size: 19),
+            const SizedBox(width: 8),
+            Expanded(child: Text(title, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700))),
+          ]),
+        );
+        return SafeArea(top: false, child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheet).height * .78),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Row(children: [
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(hi ? 'ऑडियो और सबटाइटल' : 'Audio & subtitles',
+                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: Colors.white)),
+                  const SizedBox(height: 4),
+                  Text(hi ? 'वीडियो की उपलब्ध भाषा चुनें' : 'Choose from the languages in this video',
+                    style: const TextStyle(fontSize: 13, color: Color(0xFFA0B0A7))),
+                ])),
+                IconButton(tooltip: hi ? 'बंद करें' : 'Close', onPressed: () => Navigator.pop(sheet),
+                  icon: const Icon(Icons.close_rounded, color: Colors.white70)),
+              ]),
+              if (changing) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator(minHeight: 2)),
+              Flexible(child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                heading(Icons.headphones_rounded, cinemaText('audio')),
+                if (count == 0)
+                  _mayaPlaybackChoice(title: cinemaText('original'), selected: false, icon: Icons.music_note_outlined,
+                    subtitle: hi ? 'अभी कोई अलग ऑडियो ट्रैक नहीं मिला।' : 'No separate audio tracks detected.'),
+                for (var i = 0; i < nativeAudio.length; i++)
+                  _mayaPlaybackChoice(
+                    title: _mayaPlaybackAudioTitle(nativeAudio[i].language, nativeAudio[i].label, i, count),
+                    subtitle: count == 1 ? (hi ? 'एक उपलब्ध ट्रैक' : 'Only available track') : null,
+                    selected: nativeSelected == nativeAudio[i].key,
+                    icon: Icons.music_note_outlined,
+                    onTap: changing ? null : () {
+                      final track = nativeAudio[i];
+                      unawaited(change(() async {
+                        if (controller?.videoPlayerController?.textureId != texture) throw StateError('Video changed');
+                        if (!await MayaNativeMediaTracks.select(texture, track)) throw StateError('Selection failed');
+                        if (!sheet.mounted) return;
+                        update(() => nativeSelected = track.key);
+                        final code = _mayaAudioCode(track.language, track.label);
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setString('maya_preferred_audio', code);
+                        onAudioChanged?.call(code);
+                      }));
+                    }),
+                if (nativeAudio.isEmpty)
+                  for (var i = 0; i < audio.length; i++)
+                    _mayaPlaybackChoice(
+                      title: _mayaPlaybackAudioTitle(audio[i].language ?? '', audio[i].label ?? '', i, count),
+                      subtitle: count == 1 ? (hi ? 'एक उपलब्ध ट्रैक' : 'Only available track') : null,
+                      selected: controller?.betterPlayerAsmsAudioTrack == audio[i],
+                      icon: Icons.music_note_outlined,
+                      onTap: changing || controller == null ? null : () {
+                        final track = audio[i];
+                        unawaited(change(() async {
+                          if (controller!.videoPlayerController?.textureId != texture) throw StateError('Video changed');
+                          controller.setAudioTrack(track);
+                          final code = _mayaAudioCode(track.language ?? '', track.label ?? '');
+                          final prefs = await SharedPreferences.getInstance();
+                          await prefs.setString('maya_preferred_audio', code);
+                          onAudioChanged?.call(code);
+                        }));
+                      }),
+                heading(Icons.closed_caption_outlined, cinemaText('subtitles')),
+                if (availableSubs.isEmpty)
+                  _mayaPlaybackChoice(title: hi ? 'उपलब्ध नहीं' : 'Not available',
+                    subtitle: cinemaText('no_subtitles'), selected: false, icon: Icons.subtitles_off_outlined)
+                else
+                  for (final source in [off, ...availableSubs])
+                    _mayaPlaybackChoice(
+                      title: source.type == BetterPlayerSubtitlesSourceType.none ? cinemaText('off') : source.name ?? cinemaText('subtitles'),
+                      selected: source.type == BetterPlayerSubtitlesSourceType.none
+                        ? activeSub == null || activeSub.type == BetterPlayerSubtitlesSourceType.none
+                        : activeSub == source,
+                      icon: source.type == BetterPlayerSubtitlesSourceType.none ? Icons.subtitles_off_outlined : Icons.closed_caption_outlined,
+                      onTap: controller == null || changing ? null : () => unawaited(change(() async {
+                        if (controller!.videoPlayerController?.textureId != texture) throw StateError('Video changed');
+                        await controller.setupSubtitleSource(source);
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setString('maya_preferred_subtitles', source.name ?? 'Off');
+                      }))),
+                const SizedBox(height: 8),
+                const Divider(color: AppThemes.kBorder),
+                ListTile(contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const Icon(Icons.language_rounded, color: Colors.white60, size: 22),
+                  title: Text(cinemaText('app'), style: const TextStyle(fontSize: 14, color: Colors.white70)),
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Text(mayaLanguageNames[languageNotifier.value] ?? languageNotifier.value,
+                      style: const TextStyle(color: AppThemes.kDimGreen, fontSize: 13)),
+                    const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+                  ]),
+                  onTap: changing ? null : () async {
+                    await mayaShowAppLanguage(sheet);
+                    if (sheet.mounted) update(() {});
+                  }),
+              ]))),
+              const SizedBox(height: 8),
+              SizedBox(width: double.infinity, height: 46, child: FilledButton(
+                onPressed: () => Navigator.pop(sheet), child: Text(hi ? 'हो गया' : 'Done',
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)))),
+            ]),
+          ),
+        ));
+      }),
+    );
   } finally { _mayaLanguageSheetOpen = false; }
 }
 
