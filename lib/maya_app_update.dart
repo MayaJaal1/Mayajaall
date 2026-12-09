@@ -134,9 +134,19 @@ class MayaAppUpdate {
       final equivalent = release?.equivalentBuild == installedBuild
           ? release?.equivalentPatch : null;
       return equivalent != null && current >= equivalent;
-    } catch (_) {
-      // A failed OTA check is not proof that a full APK is needed.
-      return null;
+    } catch (error) {
+      debugPrint('MayaJaal smart patch check unavailable: $error');
+      // A network or Shorebird error alone is not evidence of a required APK.
+      // But independently validated, newer official releases must remain visible.
+      // If the APK is known to be equivalent to a patch for this installed base,
+      // defer the full download until the patch status can be established.
+      if (_disposed || !context.mounted ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return null;
+      final release = await releaseFuture;
+      if (release == null || installedBuild == null ||
+          release.build <= installedBuild ||
+          release.equivalentBuild == installedBuild) return null;
+      return false;
     }
   }
 
