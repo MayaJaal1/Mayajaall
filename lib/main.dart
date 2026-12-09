@@ -222,6 +222,54 @@ Future<void> _openPendingMayaPushInbox() async {
   }
 }
 
+// MayaGram notifications are local to the active, signed-in Telegram session.
+void mayaClearGramNotice()=>_MayaGramNotice.clear();
+void mayaShowGramNotice(String uid,String title,String message,{String? photoPath,
+  required int count,required int chatId,required bool Function() valid}){
+  if(!_mayaAuthorized(uid)||!valid())return;
+  _MayaGramNotice.show(uid,title,message,photoPath,count,chatId,valid);
+}
+class _MayaGramNotice {
+  static OverlayEntry? _entry;
+  static Timer? _timer;
+  static void clear(){_timer?.cancel();_timer=null;_entry?.remove();_entry=null;}
+  static void show(String uid,String title,String message,String? photo,int count,int chatId,bool Function() valid){
+    final overlay=navigatorKey.currentState?.overlay;
+    if(overlay==null||!valid()||!_mayaAuthorized(uid))return;
+    clear();
+    _entry=OverlayEntry(builder:(context)=>Positioned(
+      top:MediaQuery.paddingOf(context).top+8,left:12,right:12,
+      child:Material(color:Colors.transparent,child:Semantics(liveRegion:true,
+        child:Container(decoration:BoxDecoration(
+          color:const Color(0xFF12221A),borderRadius:BorderRadius.circular(20),
+          border:Border.all(color:const Color(0xFF365747)),
+          boxShadow:const [BoxShadow(color:Colors.black54,blurRadius:20,offset:Offset(0,6))]),
+          child:InkWell(borderRadius:BorderRadius.circular(20),onTap:(){
+            clear();
+            if(!_mayaAuthorized(uid)||!valid())return;
+            navigatorKey.currentState?.push(MaterialPageRoute(builder:(_)=>Scaffold(
+              backgroundColor:AppThemes.kBg,
+              body:SafeArea(child:MayaTelegramNativeScreen(uid:uid,title:'MayaGram',initialChatId:chatId)))));
+          },child:Padding(padding:const EdgeInsets.fromLTRB(12,12,4,12),child:Row(children:[
+            ClipRRect(borderRadius:BorderRadius.circular(15),child:SizedBox(width:48,height:48,
+              child:photo==null?const ColoredBox(color:Color(0xFF1C382A),child:Icon(Icons.chat_bubble_outline_rounded,color:_mayaMint)):
+                Image.file(File(photo),fit:BoxFit.cover,errorBuilder:(_,__,___)=>const ColoredBox(color:Color(0xFF1C382A),child:Icon(Icons.chat_bubble_outline_rounded,color:_mayaMint))))),
+            const SizedBox(width:12),
+            Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+              const Text('MAYAGRAM',style:TextStyle(color:_mayaMint,fontWeight:FontWeight.w800,fontSize:10,letterSpacing:1.2)),
+              const SizedBox(height:3),
+              Text(title,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:15,fontWeight:FontWeight.w700)),
+              Text(count>1?'New activity · '+count.toString()+' updates':message,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:12)),
+            ])),
+            IconButton(tooltip:'Dismiss',onPressed:clear,icon:const Icon(Icons.close_rounded,color:Colors.white54)),
+          ]))),
+        ),
+      ))),
+    );
+    overlay.insert(_entry!);_timer=Timer(const Duration(seconds:6),clear);
+  }
+}
+
 class _MayaNoticeBanner {
   static OverlayEntry? _entry;
   static Timer? _timer;
@@ -4517,6 +4565,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _noticeSub = null;
     _seenNotices.clear();
     _MayaNoticeBanner.clear();
+    mayaClearGramNotice();
     if (uid == null) { _mayaPushLogin = 'Not linked yet'; return; }
     _noticeStartedAt = DateTime.now().millisecondsSinceEpoch;
     _noticeSub = FirebaseService.getNotifications(uid).listen((rows) {
@@ -4632,6 +4681,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _linkSub?.cancel();
     _noticeSub?.cancel();
     _MayaNoticeBanner.clear();
+    mayaClearGramNotice();
     if (instance == this) instance = null;
     super.dispose();
   }
