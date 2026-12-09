@@ -651,6 +651,13 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
       ListTile(leading: const Icon(Icons.language), title: const Text('WikiFlix · world classics'),
         subtitle: const Text('Public-domain film discovery · publisher website'),
         onTap: () => _mayaOpenOfficialLink(context, Uri.parse('https://wikiflix.toolforge.org/'))),
+      Card(child: ListTile(
+        leading: const Icon(Icons.play_circle_outline),
+        title: const Text('Play authorized video URL'),
+        subtitle: const Text('Direct MP4, WebM, MKV and HLS links'),
+        trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+        onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const _MayaDirectMediaScreen())),
+      )),
       const Text('Browse publisher catalogs', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
       const SizedBox(height: 8),
       const Text('Full-film and episode websites open in the in-app browser. Catalogs and playback remain controlled by their publishers.', style: TextStyle(color: Colors.white70)),
@@ -900,7 +907,53 @@ class _MayaOpenFilm {
   final String title, credit, license, licenseUrl, page, poster;
   final Uri media;
   final int height;
-  const _MayaOpenFilm(this.title,this.credit,this.license,this.licenseUrl,this.page,this.poster,this.media,this.height);
+  final bool allowDownload;
+  const _MayaOpenFilm(this.title,this.credit,this.license,this.licenseUrl,this.page,this.poster,this.media,this.height,{this.allowDownload=true});
+}
+
+// User-supplied authorized media, not a crawler or a website link extractor.
+// This route does not publish the source to the shared Premiere catalog.
+class _MayaDirectMediaScreen extends StatefulWidget {
+  const _MayaDirectMediaScreen();
+  @override State<_MayaDirectMediaScreen> createState()=>_MayaDirectMediaScreenState();
+}
+class _MayaDirectMediaScreenState extends State<_MayaDirectMediaScreen> {
+  final _url=TextEditingController();
+  final _title=TextEditingController();
+  bool _authorized=false,_allowDownload=false;
+  String? _error;
+  @override void dispose(){_url.dispose();_title.dispose();super.dispose();}
+  void _open(){
+    final raw=_url.text.trim();
+    final uri=Uri.tryParse(raw);
+    if(!_authorized||uri==null||!MayaCinemaMedia.publicHttps(uri)||uri.hasFragment||
+        raw.length>8192||raw.contains(RegExp(r'[\r\n\x00]'))){
+      setState(()=>_error='Enter a valid HTTPS video URL and confirm playback permission.');
+      return;
+    }
+    setState(()=>_error=null);
+    final film=_MayaOpenFilm(_title.text.trim().isEmpty?'Direct video':_title.text.trim(),
+      'User-provided source','Playback permission confirmed by user','','','',uri,0,allowDownload:_allowDownload);
+    Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>_MayaOpenFilmPlayer(film:film)));
+  }
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:const Text('Play video URL')),
+    body:ListView(padding:const EdgeInsets.all(20),children:[
+      const Text('Paste a direct HTTPS video or HLS playlist URL that you are authorized to play. Website pages and protected streams are not supported. Resolution and codecs depend on the original video and device.'),
+      const SizedBox(height:16),
+      TextField(controller:_url,keyboardType:TextInputType.url,autocorrect:false,
+        decoration:InputDecoration(labelText:'Direct video URL',errorText:_error)),
+      const SizedBox(height:12),
+      TextField(controller:_title,maxLength:120,decoration:const InputDecoration(labelText:'Video title (optional)')),
+      CheckboxListTile(value:_authorized,title:const Text('I have permission to play this video'),
+        onChanged:(v)=>setState((){_authorized=v??false;if(!_authorized)_allowDownload=false;})),
+      CheckboxListTile(value:_allowDownload,title:const Text('I also have permission to download this video'),
+        onChanged:_authorized?(v)=>setState(()=>_allowDownload=v??false):null),
+      const SizedBox(height:12),
+      FilledButton.icon(onPressed:_authorized?_open:null,icon:const Icon(Icons.play_arrow),label:const Text('Play video')),
+    ]),
+  );
+}
 }
 
 class _MayaOpenFilmsScreen extends StatefulWidget {
@@ -1096,7 +1149,8 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
           await _download();return;
         }
         _message(id,'Preparing video and audio decoder…');
-        final controller=VideoPlayerController.networkUrl(verified.url,httpHeaders:verified.headers);
+        final controller=VideoPlayerController.networkUrl(verified.url,httpHeaders:verified.headers,
+          formatHint:verified.format=='hls'?VideoFormat.hls:null);
         _controller=controller;
         await controller.initialize().timeout(const Duration(seconds:20));
         if(!_current(id)||!identical(_controller,controller))return;
@@ -1179,7 +1233,7 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
   }
   Future<void> _download() async {
     final media=_verified,user=FirebaseAuth.instance.currentUser;
-    if(!mounted||_downloadStarted||media==null||!media.downloadable||user==null)return;
+    if(!mounted||_downloadStarted||!widget.film.allowDownload||media==null||!media.downloadable||user==null)return;
     setState(()=>_downloadStarted=true);
     try{
       await _controller?.pause();
@@ -1223,12 +1277,12 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
             IconButton(icon:Icon(value.isPlaying?Icons.pause:Icons.play_arrow),onPressed:()=>value.isPlaying?c.pause():c.play())])),
         if(_canOpenWebPlayer)
           TextButton.icon(onPressed:()=>unawaited(_openWebPlayer()),icon:const Icon(Icons.ondemand_video),label:const Text('Web Player')),
-        if(_verified?.downloadable==true&&FirebaseAuth.instance.currentUser!=null)
+        if(widget.film.allowDownload&&_verified?.downloadable==true&&FirebaseAuth.instance.currentUser!=null)
           TextButton.icon(onPressed:_downloadStarted?null:()=>unawaited(_download()),icon:const Icon(Icons.download),label:const Text('Download')),
         Text(widget.film.credit+' · '+widget.film.license,textAlign:TextAlign.center),
         Wrap(children:[
-          TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.page)),child:const Text('Source & credits')),
-          TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.licenseUrl)),child:const Text('License')),
+          if(widget.film.page.isNotEmpty)TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.page)),child:const Text('Source & credits')),
+          if(widget.film.licenseUrl.isNotEmpty)TextButton(onPressed:()=>_mayaOpenOfficialLink(context,Uri.parse(widget.film.licenseUrl)),child:const Text('License')),
         ]),
       ])),
     );
