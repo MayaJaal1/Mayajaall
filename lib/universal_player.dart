@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:video_player/video_player.dart';
 
 /// Embedded playback and explicit, publisher-authorized MP4 downloads.
 /// Supply approvedDownloadUrl only from trusted catalog metadata that
@@ -13,12 +14,15 @@ class UniversalPlayer extends StatefulWidget {
   final String embedUrl;
   final String movieTitle;
   final String? approvedDownloadUrl;
+  /// Explicit direct playback URL from the publisher, not intercepted requests.
+  final String? approvedPlaybackUrl;
 
   const UniversalPlayer({
     super.key,
     required this.embedUrl,
     required this.movieTitle,
     this.approvedDownloadUrl,
+    this.approvedPlaybackUrl,
   });
 
   @override
@@ -30,6 +34,100 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
   CancelToken? _cancel;
   bool _downloading = false;
   double? _progress;
+  VideoPlayerController? _native;
+  Future<bool>? _nativeReady;
+  bool _useWeb = false;
+
+  Uri? get _nativeUri {
+    final uri = _httpsUrl(widget.approvedPlaybackUrl ?? widget.embedUrl);
+    if (uri == null) return null;
+    final path = uri.path.toLowerCase();
+    return path.endsWith('.mp4') || path.endsWith('.m3u8') ? uri : null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final uri = _nativeUri;
+    if (uri != null) {
+      final controller = VideoPlayerController.networkUrl(uri);
+      _native = controller;
+      _nativeReady = _prepareNative(controller);
+    }
+  }
+
+  Future<bool> _prepareNative(VideoPlayerController controller) async {
+    try {
+      await controller.initialize().timeout(const Duration(seconds: 20));
+      if (!mounted || !identical(_native, controller)) return false;
+      await controller.play();
+      return mounted && identical(_native, controller);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _openWebFallback() async {
+    final controller = _native;
+    if (controller != null && controller.value.isInitialized) {
+      try { await controller.pause(); } catch (_) {}
+    }
+    if (mounted) setState(() => _useWeb = true);
+  }
+
+  Widget _nativePlayer() {
+    final controller = _native!;
+    return FutureBuilder<bool>(
+      future: _nativeReady,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.data != true) {
+          return Center(child: TextButton.icon(
+            onPressed: _openWebFallback,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Open web player'),
+          ));
+        }
+        return ValueListenableBuilder<VideoPlayerValue>(
+          valueListenable: controller,
+          builder: (context, value, child) {
+            if (value.hasError) {
+              return Center(child: TextButton(
+                onPressed: _openWebFallback,
+                child: const Text('Playback interrupted · Open web player'),
+              ));
+            }
+            return Column(children: [
+              Expanded(child: Center(child: AspectRatio(
+                aspectRatio: value.aspectRatio > 0 ? value.aspectRatio : 16 / 9,
+                child: VideoPlayer(controller),
+              ))),
+              if (value.isBuffering) const LinearProgressIndicator(),
+              VideoProgressIndicator(controller, allowScrubbing: true),
+              SafeArea(top: false, child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(
+                    tooltip: value.isPlaying ? 'Pause' : 'Play',
+                    onPressed: () async {
+                      try {
+                        if (value.isPlaying) { await controller.pause(); }
+                        else { await controller.play(); }
+                      } catch (_) { _message('Playback could not continue.'); }
+                    },
+                    icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
+                  ),
+                  TextButton(onPressed: _openWebFallback, child: const Text('Web player')),
+                ],
+              )),
+            ]);
+          },
+        );
+      },
+    );
+  }
 
   Uri? _httpsUrl(String? value) {
     final uri = Uri.tryParse(value ?? '');
@@ -153,6 +251,9 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
   void dispose() {
     _cancel?.cancel('Player closed');
     _dio.close(force: true);
+    final controller = _native;
+    _native = null;
+    controller?.dispose();
     super.dispose();
   }
 
@@ -160,6 +261,7 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
   Widget build(BuildContext context) {
     final embed = _httpsUrl(widget.embedUrl);
     return Scaffold(
+      backgroundColor: Colors.black,
       appBar: AppBar(
         title: Text(widget.movieTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
@@ -174,7 +276,9 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
       body: Column(
         children: [
           Expanded(
-            child: embed == null
+            child: _native != null && !_useWeb
+                ? _nativePlayer()
+                : embed == null
                 ? const Center(child: Text('Invalid HTTPS player URL'))
                 : InAppWebView(
                     initialUrlRequest: URLRequest(url: WebUri(embed.toString())),
