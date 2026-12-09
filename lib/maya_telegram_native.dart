@@ -807,8 +807,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(state==_state){if(_valid)setState((){});return;}
     _input.clear();
     if(state!='authorizationStateReady'){
-      _rememberSearchTimer?.cancel();_searchDebounce?.cancel();_searchGeneration++;
-      _telegramAccountId=null;_recentSearches.clear();_search.clear();_searchResults=[];_searchPage=false;_searching=false;_searchFocus.unfocus();
+      _searchDebounce?.cancel();_searchGeneration++;
+      _telegramAccountId=null;_recentSearchRevision++;_recentSearches.clear();_search.clear();_searchResults=[];_searchPage=false;_searching=false;_searchFocus.unfocus();
       widget.onChatVisibilityChanged?.call(false);
       _chatListOffset=0;
     }
@@ -1092,8 +1092,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   final _chatListScroll=ScrollController();
   double _chatListOffset=0;
   int? _telegramAccountId;
-  final _recentSearches=<String>[];
-  Timer? _rememberSearchTimer;
+  final _recentSearches=<Map<String,dynamic>>[];
+  int _recentSearchRevision=0;
   String? get _searchPreferenceKey => _telegramAccountId==null?null:
       'maya.telegram.search.'+widget.uid+'.'+_telegramAccountId.toString()+'.'+(widget.groupsOnly?'owned':'all');
   Future<void> _restoreSearchPreferences() async {
@@ -1105,38 +1105,81 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final key=_searchPreferenceKey!;
       final prefs=await SharedPreferences.getInstance();
       if(!_valid||!identical(session,_td)||key!=_searchPreferenceKey)return;
-      setState((){
-        _recentSearches..clear()..addAll(prefs.getStringList(key+'.recent')??[]);
-        final last=prefs.getString(key+'.last')??'';
-        if(last.trim().length>=2&&_recentSearches.isEmpty)_recentSearches.add(last.trim());
-      });
+      final revision=_recentSearchRevision;
+      final stored=prefs.getStringList(key+'.opened.v2')??const <String>[];
+      final rows=<Map<String,dynamic>>[];
+      final seen=<int>{};
+      for(final raw in stored.take(30)){
+        try{
+          final item=jsonDecode(raw);
+          if(item is Map<String,dynamic> && item['id'] is int && seen.add(item['id'] as int))rows.add(item);
+        }catch(_){}
+      }
+      if(!_valid||key!=_searchPreferenceKey||revision!=_recentSearchRevision)return;
+      setState(()=>_recentSearches..clear()..addAll(rows));
+      // Legacy query strings were never opened chats; do not import them.
+      await prefs.remove(key+'.recent');await prefs.remove(key+'.last');
+      // TDLib's local account database provides current names and profile pictures.
+      await Future.wait(rows.map((row)async{
+        try{
+          final fresh=await session.request('getChat',{'chat_id':row['id']},const Duration(seconds:5));
+          if(!_valid||!identical(session,_td)||key!=_searchPreferenceKey||revision!=_recentSearchRevision||fresh['id']!=row['id'])return;
+          final index=_recentSearches.indexWhere((item)=>item['id']==row['id']);
+          if(index>=0)setState(()=>_recentSearches[index]={...row,...fresh});
+        }catch(_){}
+      }));
     }catch(_){}
   }
-  Future<void> _saveSearchPreferences(String raw) async {
-    final key=_searchPreferenceKey;
-    if(key==null||!_valid||_state!='authorizationStateReady')return;
-    final value=raw.trim();
-    if(value.length>=2){
-      setState((){
-        final updated=MayaTelegramUi.recentSearches(_recentSearches,value);
-        _recentSearches..clear()..addAll(updated);
-      });
-    }
-    final recent=List<String>.of(_recentSearches);
+  String _recentKind(Map<String,dynamic> chat){
+    final type=chat['type'];
+    if(chat['maya_recent_kind']=='Bot'||chat['maya_official_bot']!=null||_botChats.contains(chat['id']))return 'Bot';
+    if(type is Map && type['is_channel']==true)return 'Channel';
+    if(MayaTelegramUi.isGroupChat(chat))return 'Group';
+    return 'Contact';
+  }
+  Future<void> _persistOpenedSearches(String key,int revision) async {
+    // Store identifiers and minimal display metadata only, never messages or photo paths.
+    final stored=_recentSearches.take(30).map((row)=>jsonEncode({
+      'id':row['id'],'title':row['title'],'type':row['type'],
+      'maya_recent_kind':_recentKind(row),
+    })).toList();
     final prefs=await SharedPreferences.getInstance();
-    if(!_valid||key!=_searchPreferenceKey||_state!='authorizationStateReady')return;
-    await prefs.setString(key+'.last',value);
-    await prefs.setStringList(key+'.recent',recent);
+    if(!_valid||key!=_searchPreferenceKey||revision!=_recentSearchRevision||_state!='authorizationStateReady')return;
+    await prefs.setStringList(key+'.opened.v2',stored);
+  }
+  Future<void> _rememberOpenedSearch(Map<String,dynamic> chat) async {
+    final key=_searchPreferenceKey,id=chat['id'];
+    if(!_valid||key==null||id is! int||_state!='authorizationStateReady')return;
+    final revision=++_recentSearchRevision;
+    final prior=_recentSearches.where((row)=>row['id']==id).firstOrNull;
+    final row=<String,dynamic>{...?prior,...chat};
+    row['maya_recent_kind']=_recentKind(row);
+    setState((){
+      _recentSearches.removeWhere((item)=>item['id']==id);
+      _recentSearches.insert(0,row);
+      if(_recentSearches.length>30)_recentSearches.removeLast();
+    });
+    await _persistOpenedSearches(key,revision);
   }
   Future<void> _clearSearchHistory() async {
-    _rememberSearchTimer?.cancel();
     final key=_searchPreferenceKey;
     if(!_valid)return;
+    final revision=++_recentSearchRevision;
     setState(()=>_recentSearches.clear());
-    if(key!=null){
-      final prefs=await SharedPreferences.getInstance();
-      await prefs.remove(key+'.recent');await prefs.remove(key+'.last');
-    }
+    if(key!=null)await _persistOpenedSearches(key,revision);
+  }
+  Widget _recentSearchTile(Map<String,dynamic> chat){
+    final title=chat['title']?.toString()??'Chat',kind=_recentKind(chat);
+    final photo=chat['photo'];
+    final fallback=CircleAvatar(radius:25,backgroundColor:AppThemes.kGreen.withValues(alpha:.14),
+      child:Text(title.trim().isEmpty?'?':title.trim().characters.first.toUpperCase(),
+        style:const TextStyle(color:AppThemes.kGreen,fontSize:20,fontWeight:FontWeight.w700)));
+    return ListTile(contentPadding:const EdgeInsets.symmetric(horizontal:16,vertical:5),
+      leading:ClipOval(child:_image(photo is Map&&photo['small'] is Map?photo['small'] as Map:null,fallback,width:50,height:50)),
+      title:Text(title,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:16,fontWeight:FontWeight.w700)),
+      subtitle:Text(kind,style:const TextStyle(color:Colors.white54,fontSize:13)),
+      trailing:const Icon(Icons.chevron_right,color:Colors.white38),
+      onTap:_browseBusy?null:()=>unawaited(_loadMessages(chat)));
   }
   void _restoreChatListScroll(){
     WidgetsBinding.instance.addPostFrameCallback((_){
@@ -1331,7 +1374,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   @override void didUpdateWidget(covariant MayaTelegramNativeScreen oldWidget){
     super.didUpdateWidget(oldWidget);
     if(oldWidget.groupsOnly!=widget.groupsOnly&&_browse&&_state=='authorizationStateReady'){
-      _rememberSearchTimer?.cancel();_search.clear();_recentSearches.clear();_searchResults=[];_searchGeneration++;_searchDebounce?.cancel();_searching=false;_searchPage=false;_chatListOffset=0;_searchFocus.unfocus();
+      _search.clear();_recentSearchRevision++;_recentSearches.clear();_searchResults=[];_searchGeneration++;_searchDebounce?.cancel();_searching=false;_searchPage=false;_chatListOffset=0;_searchFocus.unfocus();
       if(!_sending&&!_picking&&!_manageBusy&&!_browseBusy)unawaited(()async{await _restoreSearchPreferences();if(_valid)await _loadChats();}());
     }
   }
@@ -1495,12 +1538,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   Future<void> _loadMessages(Map<String,dynamic> chat, {bool older=false, bool latest=false}) async {
     if(!_valid||_browseBusy||_sending||chat['id'] is! int)return;
     final id=chat['id'] as int,previous=_chatId;
+    final openedFromSearch=previous==null&&_searchPage&&!older&&!latest;
     if(previous==null){
       if(_searchPage){
         if(_searchListScroll.hasClients)_searchListOffset=_searchListScroll.offset;
         _searchFocus.unfocus();
-        _rememberSearchTimer?.cancel();
-        unawaited(_saveSearchPreferences(_search.text));
+        
       }else if(_chatListScroll.hasClients){_chatListOffset=_chatListScroll.offset;}
     }
     final switching=previous!=id;
@@ -1540,6 +1583,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           final index=_chats.indexWhere((row)=>row['id']==id);
           if(index>=0)_chats[index]={..._chats[index],...actual};
         });
+        if(openedFromSearch)unawaited(_rememberOpenedSearch(actual));
         final type=actual['type'];
         final chatTitle=(actual['title']??'').toString();
         // Do not monetize Telegram chats flagged as restricted or obviously adult.
@@ -2090,9 +2134,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   }
   void _closeSearchPage(){
     _searchFocus.unfocus();
-    final term=_search.text.trim();
-    if(term.length>=2)unawaited(_saveSearchPreferences(term));
-    _rememberSearchTimer?.cancel();_searchDebounce?.cancel();_searchGeneration++;
+    _searchDebounce?.cancel();_searchGeneration++;
     _search.clear();
     setState((){_searchPage=false;_searchResults=[];_searching=false;_searchFilter='All';});
     widget.onChatVisibilityChanged?.call(false);
@@ -2144,7 +2186,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             try{
               final user=await _td.request('getUser',{'user_id':id},const Duration(seconds:3));
               if(user['type'] is Map&&user['type']['@type']=='userTypeBot')_botChats.add(id);
-              return <String,dynamic>{'id':id,'title':[user['first_name'],user['last_name']].whereType<String>().join(' '),'maya_contact_user':id};
+              return <String,dynamic>{'id':id,'title':[user['first_name'],user['last_name']].whereType<String>().join(' '),'maya_contact_user':id,'photo':user['profile_photo']};
             }catch(_){return null;}
           }));
           if(valid())publish(people.whereType<Map<String,dynamic>>().where((row)=>!found.containsKey(row['id'])));
@@ -2399,6 +2441,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         _ => true,
       };
     }).toList();
+    final showRecent=searchingPage&&query.isEmpty;
+    final recent=_recentSearches.where((row)=>_searchFilter=='All'||_recentKind(row)==switch(_searchFilter){'Channels'=>'Channel','Groups'=>'Group','Bots'=>'Bot','People'=>'Contact',_=>''}).toList();
     final displayed=widget.videosOnly?_messages.where(_isVideo).toList():_messages;
     return Column(children:[
       if ((_browseBusy && !_loadingOlder && (_chatId == null || _messages.isEmpty)) || _searching || _manageBusy || _opening || _syncingContacts)
@@ -2428,14 +2472,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(_chatId==null&&chats.isEmpty&&!_browseBusy&&!_searching&&(!searchingPage||query.isNotEmpty))Padding(padding:const EdgeInsets.all(18),child:Text(widget.groupsOnly?'No matching channels, groups or bot chats.':'No chats found.',textAlign:TextAlign.center)),
       Expanded(child:_chatId==null?RefreshIndicator(onRefresh:()async{if(searchingPage){_queueSearch(_search.text,remember:false);}else{await _loadChats();}},child:ListView.builder(
         controller:searchingPage?_searchListScroll:_chatListScroll,key:ValueKey('${widget.groupsOnly}-$searchingPage'),physics:const AlwaysScrollableScrollPhysics(),
-        itemCount:chats.length+(searchingPage&&query.isEmpty&&_recentSearches.isNotEmpty?1:0),itemBuilder:(context,index){
-        final history=searchingPage&&query.isEmpty&&_recentSearches.isNotEmpty;
-        if(history&&index==0)return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          ListTile(title:const Text('Recent searches',style:TextStyle(fontWeight:FontWeight.bold)),trailing:TextButton(onPressed:()=>unawaited(_clearSearchHistory()),child:const Text('Clear all'))),
-          for(final term in _recentSearches.take(20))ListTile(leading:const Icon(Icons.history),title:Text(term,maxLines:2,overflow:TextOverflow.ellipsis),onTap:(){_search.text=term;_search.selection=TextSelection.collapsed(offset:term.length);_queueSearch(term);}),
-          const Divider(),const Padding(padding:EdgeInsets.all(12),child:Text('Chats',style:TextStyle(fontWeight:FontWeight.bold))),
-        ]);
-        final chat=chats[index-(history?1:0)];
+        itemCount:showRecent?recent.length+1:chats.length,itemBuilder:(context,index){
+        if(showRecent){
+          if(index==0)return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            ListTile(contentPadding:const EdgeInsets.symmetric(horizontal:16),title:const Text('Recent searches',style:TextStyle(fontWeight:FontWeight.w800,fontSize:18)),trailing:_recentSearches.isEmpty?null:TextButton(onPressed:()=>unawaited(_clearSearchHistory()),child:const Text('Clear all'))),
+            if(recent.isEmpty)const Padding(padding:EdgeInsets.fromLTRB(16,12,16,20),child:Text('Chats, groups, channels and contacts you open from search appear here.',style:TextStyle(color:Colors.white54))),
+          ]);
+          return _recentSearchTile(recent[index-1]);
+        }
+        final chat=chats[index];
         final lastPostTime=_lastPostTime(context,chat);
         return Card(margin:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:ListTile(
           leading:_image(chat['photo'] is Map&&chat['photo']['small'] is Map?chat['photo']['small'] as Map:null,
@@ -2458,7 +2503,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             if (user is! int) { await _loadMessages(chat); return; }
             try {
               final direct = await _td.request('createPrivateChat', {'user_id': user, 'force': false});
-              if (_valid) await _loadMessages(direct);
+              if (_valid) await _loadMessages({...direct,if(_botChats.contains(user))'maya_recent_kind':'Bot'});
             } catch (_) { _communityNotice('Telegram could not open this contact.'); }
           }));
       })):Stack(key: _viewportKey, children: [
@@ -2899,7 +2944,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _stopped=true;
     _searchDebounce?.cancel();_searchGeneration++;_imageCache.clear();
     _saveReadTimer?.cancel();
-    _rememberSearchTimer?.cancel();_chatListScroll.dispose();_chatScroll.dispose();
+    _chatListScroll.dispose();_chatScroll.dispose();
     _resendTicker?.cancel();
     _input.dispose();_lastName.dispose();_search.dispose();_searchFocus.dispose();_searchListScroll.dispose();_compose.dispose();
     unawaited(_userSub?.cancel());unawaited(_authSub?.cancel());unawaited(_messageSub?.cancel());
@@ -2926,7 +2971,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       child:Scaffold(
       backgroundColor:AppThemes.kBg,
       appBar:AppBar(leading:intercept?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>unawaited(_goBack())):null,title:searchHeader?TextField(controller:_search,focusNode:_searchFocus,autofocus:false,textInputAction:TextInputAction.search,enableIMEPersonalizedLearning:false,
-        decoration:const InputDecoration(hintText:'Search',border:InputBorder.none,enabledBorder:InputBorder.none,focusedBorder:InputBorder.none,filled:false),onChanged:_queueSearch,onSubmitted:(value)=>unawaited(_saveSearchPreferences(value))):_selectedPosts.isNotEmpty?Text('${_selectedPosts.length} selected'):_chatId!=null?_chatHeading():FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Row(mainAxisSize: MainAxisSize.min, children: [
+        decoration:const InputDecoration(hintText:'Search',border:InputBorder.none,enabledBorder:InputBorder.none,focusedBorder:InputBorder.none,filled:false),onChanged:_queueSearch,onSubmitted:(_)=>_searchFocus.unfocus()):_selectedPosts.isNotEmpty?Text('${_selectedPosts.length} selected'):_chatId!=null?_chatHeading():FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Row(mainAxisSize: MainAxisSize.min, children: [
         ClipRRect(borderRadius: BorderRadius.circular(9), child: Image.asset('assets/icon/logo.png', width: 32, height: 32, fit: BoxFit.cover)),
         const SizedBox(width: 9),
         const Text.rich(TextSpan(children: [TextSpan(text: 'Maya', style: TextStyle(color: Colors.white)), TextSpan(text: 'Gram', style: TextStyle(color: AppThemes.kGreen))]), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 25, letterSpacing: -.7)),
