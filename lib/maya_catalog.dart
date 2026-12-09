@@ -1059,7 +1059,7 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
   bool _ready=false,_failed=false,_downloadStarted=false,_foreground=true,_autoStarted=false;
   String _status='Checking authorized video source…';
   Duration _resume=Duration.zero;
-  bool _openingWebPlayer=false;
+  bool _openingWebPlayer=false,_autoRecoveryUsed=false;
   bool _current(int id)=>mounted&&id==_generation;
   @override void initState(){
     super.initState();
@@ -1129,13 +1129,33 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
       !(ModalRoute.of(context)?.isCurrent??true)||controller==null)return;
     _autoStarted=true;
     try{await controller.play();}
-    catch(_){if(mounted&&identical(_controller,controller))setState((){_failed=true;_status='Playback failed. Retry to reconnect.';});}
+    catch(_){if(mounted&&identical(_controller,controller))_handlePlaybackError();}
+  }
+  // Recover once from an interrupted verified source, retaining the last
+  // playback position and re-running source verification before reconnecting.
+  void _handlePlaybackError(){
+    if(!mounted||_failed)return;
+    final id=_generation;
+    final recover=!_autoRecoveryUsed&&_foreground&&(ModalRoute.of(context)?.isCurrent??true);
+    setState((){
+      _failed=true;
+      _status=recover?'Playback interrupted. Reconnecting…':'Playback interrupted. Retry to resume.';
+      if(recover)_autoRecoveryUsed=true;
+    });
+    if(recover)unawaited(Future<void>.delayed(const Duration(seconds:1),() async {
+      if(!_current(id)||!_failed)return;
+      if(!_foreground||!(ModalRoute.of(context)?.isCurrent??true)){
+        setState(()=>_status='Playback interrupted. Retry to resume.');
+        return;
+      }
+      await _prepare();
+    }));
   }
   void _playerChanged(){
     final value=_controller?.value;
     if(!mounted||value==null)return;
     if(value.position>Duration.zero)_resume=value.position;
-    if(value.hasError&&!_failed)setState((){_failed=true;_status='Playback interrupted. Retry to resume.';});
+    if(value.hasError)_handlePlaybackError();
   }
   bool get _canOpenWebPlayer {
     final uri=_verified?.url;
@@ -1195,7 +1215,7 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
             const SizedBox(height:20),
             Text(_failed?'Video unavailable':widget.downloadOnly?'Preparing download':_remaining>0?'Preparing video · $_remaining s':'Still checking video source…',style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold),textAlign:TextAlign.center),
             const SizedBox(height:12),Text(_status,textAlign:TextAlign.center),
-            if(_failed)TextButton.icon(onPressed:()=>unawaited(_prepare()),icon:const Icon(Icons.refresh),label:const Text('Retry')),
+            if(_failed)TextButton.icon(onPressed:(){_autoRecoveryUsed=false;unawaited(_prepare());},icon:const Icon(Icons.refresh),label:const Text('Retry')),
             if(!_failed)TextButton(onPressed:()=>Navigator.of(context).pop(),child:const Text('Cancel')),
           ])))),
         if(playable&&c!=null)ValueListenableBuilder<VideoPlayerValue>(valueListenable:c,builder:(_,value,__)=>
