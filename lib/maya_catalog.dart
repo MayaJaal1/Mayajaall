@@ -1627,7 +1627,12 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     _autoRefresh = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!_catalogVisible || _loading) return;
       if (_error.isNotEmpty && _retryCount >= 3) return;
-      if (_rows.isEmpty || (_search.text.isEmpty && _rows.length <= 12 && _nextPage == null)) unawaited(_load(quiet: true));
+      // Refresh the populated first page too; avoid disturbing users reading
+      // further down the paginated catalog or typing a search.
+      final atTop=!_catalogScroll.hasClients||_catalogScroll.offset<=24;
+      if (_rows.isEmpty || (!_ownerPreview && _search.text.trim().isEmpty && atTop)) {
+        unawaited(_load(quiet: true));
+      }
     });
   }
 
