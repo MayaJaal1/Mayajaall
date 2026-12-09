@@ -85,6 +85,13 @@ void main() {
     expect(second.path, first.path);
     expect(requests, 1);
   });
+  test('dual website releases select the equivalence for each installed base', () {
+    final metadata=release();
+    metadata['body']='OTA-Equivalent: 997:12\nOTA-Base: 1.8.1+997\nOTA-Equivalent: 999:3\nOTA-Base: 1.8.1+999';
+    expect(MayaUpdateRelease.parse(metadata,997)?.equivalentPatch,12);
+    expect(MayaUpdateRelease.parse(metadata,999)?.equivalentPatch,3);
+    expect(MayaUpdateRelease.parse(metadata,998)?.equivalentPatch,isNull);
+  });
   test('website APK equivalence is parsed only for an older base build', () {
     final metadata = release();
     metadata['body'] = '- New interface\nOTA-Equivalent: 999:7';

@@ -45,10 +45,17 @@ class MayaUpdateRelease {
           .where((line) => RegExp(r'^[-*•]\s+').hasMatch(line))
           .map((line) => line.replaceFirst(RegExp(r'^[-*•]\s+'), '').trim())
           .where((line) => line.isNotEmpty).take(8).toList();
-      final equivalent = RegExp(r'^OTA-Equivalent: ([1-9][0-9]*):([1-9][0-9]*)\s*$', multiLine: true)
-          .firstMatch(json['body']?.toString() ?? '');
-      final base = int.tryParse(equivalent?[1] ?? '');
-      final patch = int.tryParse(equivalent?[2] ?? '');
+      final equivalents = RegExp(r'^OTA-Equivalent: ([1-9][0-9]*):([1-9][0-9]*)[ \t]*\r?$', multiLine: true)
+          .allMatches(json['body']?.toString() ?? '');
+      int? base, patch;
+      for (final entry in equivalents) {
+        final candidate = int.tryParse(entry[1] ?? '');
+        final number = int.tryParse(entry[2] ?? '');
+        if (candidate != null && candidate == installed && candidate < build && number != null) {
+          base = candidate;
+          if (patch == null || number > patch) patch = number;
+        }
+      }
       return MayaUpdateRelease(match[1]!, build, size, expected, digest.substring(7).toLowerCase(), notes,
           equivalentBuild: base != null && base < build && patch != null ? base : null,
           equivalentPatch: base != null && base < build ? patch : null);
@@ -133,7 +140,8 @@ class MayaAppUpdate {
       final release = await releaseFuture;
       final equivalent = release?.equivalentBuild == installedBuild
           ? release?.equivalentPatch : null;
-      return equivalent != null && current >= equivalent;
+      // Covered bases retry OTA rather than downloading an equivalent full APK.
+      return equivalent != null;
     } catch (error) {
       debugPrint('MayaJaal smart patch check unavailable: $error');
       // A network or Shorebird error alone is not evidence of a required APK.
