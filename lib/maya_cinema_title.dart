@@ -52,9 +52,10 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   Map<String,MayaWatchPoint> _progress={};
   String get _owner=>MayaJaalAccount.cachedUid??'guest';
   List<String> get _languages {
+    // Only current title metadata contributes to the available language count.
+    // A remembered preference or the Original audio placeholder is not a language.
     final values=<String>{...?_detail?.title.languages,...MayaContentLanguage.detect(_detail?.language??'')};
-    if(_audio.isNotEmpty)values.add(_audio);
-    return values.toList();
+    return values.where(MayaContentLanguage.names.containsKey).toList();
   }
   Uri get _root=>_resolvedRoot??widget.source;
   Future<void> _readProgress() async {
@@ -75,9 +76,10 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
         }
       }
     }
-    if(mounted)setState((){_audio=audio;_continue=last;_progress=progress;});
+    if(mounted)setState((){_audio=_languages.contains(audio)?audio:'';_continue=last;_progress=progress;});
   }
   Future<void> _chooseAudio(String audio) async {
+    if(audio.isNotEmpty&&!_languages.contains(audio))return;
     setState(()=>_audio=audio);
     if (!_loading && !_opening && _detail != null) _prepareEarly(_playTarget());
     await MayaWatchProgress.setAudio(_owner,_root,audio);
@@ -263,14 +265,15 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
             if (_error.isNotEmpty) _CinemaMessage(
               message: _error, onRetry: () => _load(force: true, changingSeason: true)),
             if (data != null) ...[
+              if (!_loading && _languages.length > 1)
               Padding(padding:const EdgeInsets.fromLTRB(20,22,20,12),child:Container(
                 padding:const EdgeInsets.fromLTRB(16,14,16,10),decoration:BoxDecoration(color:AppThemes.kCardBg,
                   borderRadius:BorderRadius.circular(18),border:Border.all(color:AppThemes.kBorder)),
                 child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                   const Row(children:[Icon(Icons.spatial_audio_off_rounded,size:19,color:AppThemes.kGreen),SizedBox(width:9),Text('Watch in your language',style:TextStyle(fontSize:15,fontWeight:FontWeight.w700))]),
-                  const SizedBox(height:5),const Text('Your choice continues across episodes.',style:TextStyle(color:Colors.white54,fontSize:12)),
+                  const SizedBox(height:5),Text(title.kind==MayaCatalogKind.series?'Your choice continues across episodes.':'Choose an available audio language.',style:const TextStyle(color:Colors.white54,fontSize:12)),
                   const SizedBox(height:8),DropdownButtonHideUnderline(child:DropdownButton<String>(
-                    key:const ValueKey('cinema_title_audio'),value:_audio,isExpanded:true,dropdownColor:AppThemes.kCardBg,
+                    key:const ValueKey('cinema_title_audio'),value:_languages.contains(_audio)?_audio:'',isExpanded:true,dropdownColor:AppThemes.kCardBg,
                     items:[const DropdownMenuItem(value:'',child:Text('Original audio')),
                       for(final code in _languages)DropdownMenuItem(value:code,child:Text(MayaContentLanguage.names[code]??code))],
                     onChanged:(value){if(value!=null)unawaited(_chooseAudio(value));},

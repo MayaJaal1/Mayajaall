@@ -125,6 +125,21 @@ void main() {
     expect(find.text('Recovered movie'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  for (final label in ['', 'English', 'English / English']) {
+    testWidgets('title hides language selector without multiple distinct reported languages: '+label, (tester) async {
+      final uri=Uri.parse('https://m1.multimovies.courses/series/example');
+      final repo=MayaCatalogRepository(persist:false,client:MockClient((_) async=>cinemaResponse(
+        cinemaSeries.replaceFirst('<div id="playerServerGrid">','<span class="cinejoy-badge-audio">$label</span><div id="playerServerGrid">'),200)));
+      await tester.pumpWidget(app(MayaCatalogDetailScreen(source:uri,repository:repo)));
+      await waitForCatalog(tester,find.text('Drama'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('cinema_title_audio')),findsNothing);
+      expect(find.text('Watch in your language'),findsNothing);
+      expect(find.byKey(const ValueKey('cinema_title_play')),findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('title page lists real episodes and remembers audio before playback', (tester) async {
     final uri=Uri.parse('https://m1.multimovies.courses/series/example');
     final repo=MayaCatalogRepository(persist:false,client:MockClient((_) async=>cinemaResponse(
