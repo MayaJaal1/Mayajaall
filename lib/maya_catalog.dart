@@ -1473,9 +1473,8 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
     if(response.statusCode!=200||response.bodyBytes.length>16384)throw StateError('Source unavailable');
     final data=jsonDecode(response.body);
     if(data is Map&&data['success']==true&&data['playbackMode']=='telegram'){
-      final message=Uri.tryParse(data['messageUrl']?.toString()??'');
-      bool valid(Uri? u,RegExp path)=>u!=null&&u.scheme=='https'&&u.host=='t.me'&&!u.hasPort&&u.userInfo.isEmpty&&!u.hasQuery&&!u.hasFragment&&path.hasMatch(u.path);
-      if(!valid(message,RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$')))throw StateError('Invalid Telegram source');
+      final message=mayaPremierePlaybackMessageUrl(data);
+      if(message==null)throw StateError('Invalid Telegram source');
       if(movieEditions!=null){
         final editions=await movieEditions;
         if(!context.mounted||FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,row))return;
