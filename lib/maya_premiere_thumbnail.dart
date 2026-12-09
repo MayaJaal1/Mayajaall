@@ -166,11 +166,13 @@ int? mayaPremiereTvmazeId(Map<String,dynamic> row) {
 
 Future<String?> mayaPremiereTvmazePoster(Map<String,dynamic> row,{http.Client? client}) async {
   final id=mayaPremiereTvmazeId(row);
-  if(id==null)return null;
+  final query=mayaPremiereArtworkQuery(row);
+  if(id==null&&(!const {'series','anime'}.contains(row['category'])||query.title.length<2||query.title.length>160))return null;
   final owned=client==null;
   final transport=client??http.Client();
   try{
-    final request=http.Request('GET',Uri.https('api.tvmaze.com','/shows/$id'))
+    final endpoint=id==null?Uri.https('api.tvmaze.com','/search/shows',{'q':query.title}):Uri.https('api.tvmaze.com','/shows/$id');
+    final request=http.Request('GET',endpoint)
       ..followRedirects=false
       ..headers['Accept']='application/json';
     final response=await transport.send(request).timeout(const Duration(seconds:6));
@@ -181,8 +183,23 @@ Future<String?> mayaPremiereTvmazePoster(Map<String,dynamic> row,{http.Client? c
       bytes.addAll(chunk);
     }
     final data=jsonDecode(utf8.decode(bytes));
-    if(data is! Map||data['id']!=id||data['image'] is! Map)return null;
-    final images=data['image'] as Map;
+    Map? show;
+    if(id!=null){
+      if(data is! Map||data['id']!=id)return null;
+      show=data;
+    }else{
+      if(data is! List)return null;
+      final name=mayaPremiereArtworkKey(query.title);
+      final matches=data.whereType<Map>().map((entry)=>entry['show']).whereType<Map>().where((item){
+        if(mayaPremiereArtworkKey(item['name']?.toString()??'')!=name)return false;
+        final premiered=item['premiered']?.toString()??'';
+        return query.year.isEmpty||premiered.startsWith('${query.year}-');
+      }).toList();
+      if(matches.length!=1)return null;
+      show=matches.single;
+    }
+    if(show['image'] is! Map)return null;
+    final images=show['image'] as Map;
     for(final candidate in [images['original'],images['medium']]){
       final uri=Uri.tryParse(candidate?.toString()??'');
       if(uri!=null&&uri.scheme=='https'&&uri.host=='static.tvmaze.com'&&uri.port==443&&
