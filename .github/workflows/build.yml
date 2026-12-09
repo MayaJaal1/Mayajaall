@@ -27,7 +27,7 @@ name: Build MayaJaal APK
         type: string
         default: ''
       publish_release:
-        description: Publish tested build to downloads repository
+        description: Explicitly publish a tested release (only use a new OTA base for required native changes)
         type: boolean
         default: false
       ads_enabled:
@@ -43,8 +43,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && 'shorebird_patch') || ((contains(github.event.head_commit.message, '[ota-validation]') || contains(github.event.head_commit.message, '[native-branding]') || contains(github.event.head_commit.message, '[native-release]')) && 'shorebird_release') || (github.ref == 'refs/heads/main' && 'shorebird_patch') || 'apk' }}
-      MAYA_PATCH_RELEASE: ${{ inputs.patch_release || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && '1.8.2+1092') || '' }}
+      # Main pushes are patch-only. A commit message must never trigger a full APK upgrade.
+      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && 'shorebird_patch') || 'apk' }}
+      MAYA_PATCH_RELEASE: ${{ inputs.patch_release || '' }}
       MAYA_PATCH_TRACK: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && 'stable') || inputs.patch_track) || 'staging' }}
     steps:
     - name: Checkout repository
@@ -754,7 +755,14 @@ jobs:
           if [[ "${MAYA_OTA_LOCKED:-false}" == true ]]; then
             patch_flags+=(--no-tree-shake-icons)
           fi
-          shorebird patch android --release-version="$PATCH_RELEASE" --track="$MAYA_PATCH_TRACK" "${patch_flags[@]}" -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
+          patch_log=$(mktemp "$RUNNER_TEMP/maya-ota-patch.XXXXXX")
+          trap 'rm -f "$patch_log"' EXIT
+          shorebird patch android --release-version="$PATCH_RELEASE" --track="$MAYA_PATCH_TRACK" "${patch_flags[@]}" -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" 2>&1 | tee "$patch_log"
+          # Report actual per-architecture patch sizes from Shorebird, not the full APK size.
+          {
+            echo '### Incremental update (not a full APK)'
+            grep -E 'Platform: Android \[|Published patch [0-9]+ \(Android\)' "$patch_log" || true
+          } >> "$GITHUB_STEP_SUMMARY"
         elif [[ "$UPDATE_MODE" == shorebird_release ]]; then
           # Keep all icon glyphs in new bases so UI-only icon changes can be patched.
           shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER" --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
@@ -854,7 +862,7 @@ jobs:
         name: MayaJaal-AAB
         path: release-builds/MayaJaal.aab
         if-no-files-found: error
-    - name: Publish GitHub Release
+    - name: Publish legacy APK as non-current release
       if: env.MAYA_UPDATE_MODE == 'apk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_release
       uses: softprops/action-gh-release@v2
       with:
@@ -874,10 +882,10 @@ jobs:
           Signed with the existing MayaJaal release key. Test playback, login, uploads and notifications on a real device before public distribution.
         draft: false
         prerelease: false
-        make_latest: true
+        make_latest: false
         fail_on_unmatched_files: true
     - name: Publish latest OTA-capable website APK
-      if: env.MAYA_UPDATE_MODE == 'shorebird_release' && github.ref == 'refs/heads/main' && (inputs.publish_release || (github.event_name == 'push' && contains(github.event.head_commit.message, '[native-release]')))
+      if: env.MAYA_UPDATE_MODE == 'shorebird_release' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_release
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ env.MAYAJAAL_BUILD_NAME }}-${{ env.MAYAJAAL_BUILD_NUMBER }}
@@ -911,7 +919,7 @@ jobs:
         - Signing check: set ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_PASSWORD and ANDROID_KEY_ALIAS to values for your existing mayajaal-release.jks.
         - Analyze app source: fix the Dart errors printed in that step; warnings/infos do not fail this workflow.
         - APK/AAB build: the log will show the actual Gradle, Android or dependency error.
-        - Shorebird native incompatibility: patch stopped without creating a misleading full APK. Explicitly build and publish a new signed OTA base after checks; subsequent patches target the latest published base. Never bypass native compatibility checks.
+        - Shorebird native incompatibility: patch stopped without creating a full APK. Main pushes are patch-only. Use Run workflow with shorebird_release and publish_release only for required native changes after verification. Never bypass native compatibility checks.
         - An APK uploaded before an AAB failure remains available under Artifacts.
 
         No new keystore was generated. If GitHub shows no job or steps at all, inspect the workflow run Summary/Annotations and Actions permissions/billing. In-job Gradle or Dart fixes cannot diagnose a job that never starts.
