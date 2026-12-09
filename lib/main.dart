@@ -1612,8 +1612,7 @@ class LegalPolicyDialog {
             (pageContext) => Scaffold(
               backgroundColor: AppThemes.kBg,
               appBar: AppBar(
-                automaticallyImplyLeading: false,
-                title: Text(title),
+                title: Text(title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
                 actions: [
                   TextButton.icon(
                     onPressed: () => Navigator.of(pageContext).pop(),
@@ -1634,26 +1633,18 @@ class LegalPolicyDialog {
                           style: TextStyle(color: AppThemes.kDimGreen),
                         ),
                       ),
-                    for (final (heading, body) in sections) ...[
-                      Text(
-                        heading,
-                        style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: AppThemes.kGreen,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        body,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          height: 1.55,
-                          color: Colors.white,
-                        ),
-                      ),
-                      const SizedBox(height: 22),
-                    ],
+                    _MayaToolCard(child: Row(children: [
+                      Icon(type == 'support' ? Icons.support_agent_outlined : Icons.policy_outlined,
+                        color: AppThemes.kGreen, size: 30),
+                      const SizedBox(width: 12),
+                      Expanded(child: Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: Colors.white))),
+                    ])),
+                    for (final (heading, body) in sections)
+                      _MayaToolCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(heading, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AppThemes.kDimGreen)),
+                        const SizedBox(height: 10),
+                        Text(body, style: const TextStyle(fontSize: 15, height: 1.65, color: Color(0xFFE1E9E4))),
+                      ])),
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.email_outlined),
@@ -6829,341 +6820,70 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
 
   void _showAboutDialog(BuildContext context) {
     SoundService.playClick();
-    showDialog(
-      context: context,
-      builder:
-          (c) => AlertDialog(
-            backgroundColor: AppThemes.kCardBg,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: const BorderSide(color: AppThemes.kBorder),
-            ),
-            title: Row(
-              children: const [
-                Icon(Icons.info_outline, color: AppThemes.kGreen, size: 20),
-                SizedBox(width: 8),
-                Text(
-                  'ABOUT MAYAJAAL',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
-            content: const SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'MAYA JAAL',
-                    style: TextStyle(
-                      color: AppThemes.kGreen,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 1.5,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    '— STREAM BEYOND LIMITS —',
-                    style: TextStyle(
-                      color: Colors.white54,
-                      fontSize: 9.5,
-                      letterSpacing: 1.5,
-                    ),
-                  ),
-                  SizedBox(height: 12),
-                  Text(
-                    'Version: v1.3.0 (Build 5)',
-                    style: TextStyle(color: Colors.white70, fontSize: 11.5),
-                  ),
-                  SizedBox(height: 6),
-                  Text(
-                    'MayaJaal is a next-generation video streaming and sharing platform for creators. Convert, share, and enjoy seamlessly with Matrix-grade encryption and quantum-speed streaming.',
-                    style: TextStyle(
-                      color: Colors.white60,
-                      fontSize: 11.5,
-                      height: 1.4,
-                    ),
-                  ),
-                  SizedBox(height: 10),
-                  Text(
-                    '👥 Video Sharing Platform · User-Generated Content',
-                    style: TextStyle(
-                      color: AppThemes.kDimGreen,
-                      fontSize: 10.5,
-                    ),
-                  ),
-                  SizedBox(height: 12),
-                  Divider(color: Colors.white10),
-                  SizedBox(height: 6),
-                  Text(
-                    '© 2026 MayaJaal. All rights reserved.',
-                    style: TextStyle(color: Colors.white38, fontSize: 10),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  SoundService.playClick();
-                  Navigator.pop(c);
-                },
-                child: const Text(
-                  'CLOSE',
-                  style: TextStyle(color: AppThemes.kGreen),
-                ),
-              ),
-            ],
-          ),
-    );
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => _MayaToolsPage(
+      title: 'About MayaJaal', icon: Icons.info_outline_rounded,
+      subtitle: 'Platform information',
+      children: [
+        _MayaToolCard(child: Column(children: [
+          ClipRRect(borderRadius: BorderRadius.circular(20), child: Image.asset(
+            'assets/icon/logo.png', width: 88, height: 88, fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => const Icon(Icons.play_circle_outline, size: 60, color: AppThemes.kGreen),
+          )),
+          const SizedBox(height: 16),
+          const Text.rich(TextSpan(style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Colors.white),
+            children: [TextSpan(text: 'Maya'), TextSpan(text: 'Jaal', style: TextStyle(color: AppThemes.kGreen))])),
+          const SizedBox(height: 8),
+          const Text('Android • Build $kAppCurrentVersionCode', style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 14)),
+          const SizedBox(height: 16),
+          const Text('Video streaming, sharing and creator tools in one place.', textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.5)),
+        ])),
+        _MayaToolCard(child: Column(children: [
+          _MayaToolRow(icon: Icons.language_rounded, title: 'Official website', subtitle: 'www.mayajaal.online',
+            onTap: () => _launchURL('https://www.mayajaal.online')),
+          const Divider(color: AppThemes.kBorder),
+          _MayaToolRow(icon: Icons.support_agent_outlined, title: 'Help & support', subtitle: 'Contact the MayaJaal team',
+            onTap: () { final root = navigatorKey.currentState?.overlay?.context; if (root != null && root.mounted) LegalPolicyDialog.showPolicy(root, 'support'); }),
+        ])),
+        const Center(child: Text('© 2026 MayaJaal. All rights reserved.', style: TextStyle(color: Colors.white54, fontSize: 12))),
+      ],
+    )));
   }
 
   void _showApiKeyDialog(BuildContext context) {
     SoundService.playClick();
-    showDialog(
-      context: context,
-      builder:
-          (c) => AlertDialog(
-            backgroundColor: AppThemes.kCardBg,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: const BorderSide(color: AppThemes.kBorder),
-            ),
-            title: Row(
-              children: const [
-                Icon(Icons.vpn_key, color: AppThemes.kGreen, size: 20),
-                SizedBox(width: 8),
-                Text(
-                  'YOUR API KEY',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '1. Tap COPY COMMAND below.\n'
-                    '2. Open the official MayaJaal Telegram bot in a private chat.\n'
-                    '3. Paste and send the full command. Do not add /api twice.\n'
-                    'Example only: /api MJ_DEMO_NOT_REAL\n'
-                    'Use your own copied command, not the example.\n'
-                    'After connection, send /account to verify. Never share your key.',
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 11.5,
-                      height: 1.4,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.black,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppThemes.kBorder),
-                    ),
-                    child: SelectableText(
-                      MayaJaalAccount.cachedApiKey ?? 'Loading...',
-                      style: const TextStyle(
-                        color: AppThemes.kGreen,
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                        letterSpacing: 1.2,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Email: ${MayaJaalAccount.cachedEmail ?? 'N/A'}',
-                    style: const TextStyle(
-                      color: Colors.white54,
-                      fontSize: 10.5,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () async {
-                  SoundService.playClick();
-                  final key = MayaJaalAccount.cachedApiKey ?? '';
-                  if (key.isNotEmpty) {
-                    Haptic.medium();
-                    await Clipboard.setData(ClipboardData(text: '/api ${key.trim()}'));
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          backgroundColor: AppThemes.kCardBg,
-                          content: Text(
-                            '✅ Command copied. Paste and send it in the bot.',
-                            style: TextStyle(color: AppThemes.kGreen),
-                          ),
-                        ),
-                      );
-                    }
-                  }
-                },
-                child: const Text(
-                  'COPY COMMAND',
-                  style: TextStyle(color: AppThemes.kGreen),
-                ),
-              ),
-              TextButton(
-                onPressed: () {
-                  SoundService.playClick();
-                  Navigator.pop(c);
-                },
-                child: const Text(
-                  'CLOSE',
-                  style: TextStyle(color: Colors.white54),
-                ),
-              ),
-            ],
-          ),
-    );
+    final owner = FirebaseAuth.instance.currentUser?.uid;
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => _MayaApiConnectionPage(owner: owner)));
   }
 
   void _showBotsDialog(BuildContext context) {
     SoundService.playClick();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppThemes.kBg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder:
-          (c) => Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(Icons.smart_toy, color: AppThemes.kGreen, size: 22),
-                    SizedBox(width: 8),
-                    Text(
-                      'MAYAJAAL BOTS',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Choose a bot to start converting',
-                  style: TextStyle(
-                    color: Colors.white.withOpacity(0.5),
-                    fontSize: 10.5,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                _botCard(
-                  context,
-                  icon: Icons.upload_rounded,
-                  color: AppThemes.kNeonCyan,
-                  title: 'Upload Bot',
-                  subtitle: 'Upload videos & get your stream link',
-                  url: 'https://t.me/Mayajaalfilebot',
-                ),
-                const SizedBox(height: 10),
-                _botCard(
-                  context,
-                  icon: Icons.link_rounded,
-                  color: AppThemes.kNeonPurple,
-                  title: 'Converter Bot',
-                  subtitle: 'Convert links & share easily',
-                  url: 'https://t.me/MayaJaalBulkConverterbot',
-                ),
-                const SizedBox(height: 14),
-              ],
-            ),
-          ),
-    );
-  }
-
-  Widget _botCard(
-    BuildContext context, {
-    required IconData icon,
-    required Color color,
-    required String title,
-    required String subtitle,
-    required String url,
-  }) {
-    return InkWell(
-      onTap: () {
-        SoundService.playClick();
-        Haptic.medium();
-        Navigator.pop(context);
-        _launchURL(url);
-      },
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: AppThemes.kCardBg,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppThemes.kBorder),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: Colors.black,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: color.withOpacity(0.6), width: 1.2),
-              ),
-              child: Icon(icon, color: color, size: 20),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: TextStyle(
-                      color: Colors.white.withOpacity(0.5),
-                      fontSize: 9.5,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.arrow_forward_ios, color: color, size: 12),
-          ],
-        ),
-      ),
-    );
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => _MayaToolsPage(
+      title: 'MayaJaal Bots', icon: Icons.smart_toy_outlined,
+      subtitle: 'Official creator automation tools',
+      children: [
+        _MayaToolCard(child: _MayaToolRow(
+          icon: Icons.cloud_upload_outlined, title: 'Upload Bot',
+          subtitle: 'Upload authorized videos and create share links.',
+          onTap: () => _launchURL('https://t.me/Mayajaalfilebot'),
+        )),
+        _MayaToolCard(child: _MayaToolRow(
+          icon: Icons.link_rounded, title: 'Converter Bot',
+          subtitle: 'Convert supported links and manage sharing.',
+          onTap: () => _launchURL('https://t.me/MayaJaalBulkConverterbot'),
+        )),
+        _MayaToolCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Connect your account', style: TextStyle(fontSize: 17, color: Colors.white, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          const Text('Use your private API command to link your bot account. Never publish your key.', style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
+          const SizedBox(height: 12),
+          FilledButton.icon(icon: const Icon(Icons.key_outlined), label: const Text('My API key'), onPressed: () {
+            final root = navigatorKey.currentState?.overlay?.context;
+            if (root != null && root.mounted) _showApiKeyDialog(root);
+          }),
+        ])),
+      ],
+    )));
   }
 
   Widget _staggered({required int index, required Widget child}) {
@@ -7862,6 +7582,112 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
 // SNAKE BORDER PAINTER
 // ═══════════════════════════════════════════════════════════════════════════════
 // Local vector social marks: no network image requests or blank white tiles.
+class _MayaToolsPage extends StatelessWidget {
+  const _MayaToolsPage({required this.title, required this.icon, required this.subtitle, required this.children});
+  final String title, subtitle;
+  final IconData icon;
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppThemes.kBg,
+    appBar: AppBar(title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 19))),
+    body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(16, 10, 16, 24), children: [
+      _MayaToolCard(child: Row(children: [
+        Container(width: 52, height: 52, decoration: BoxDecoration(
+          color: AppThemes.kGreen.withOpacity(.10), borderRadius: BorderRadius.circular(16)),
+          child: Icon(icon, color: AppThemes.kGreen, size: 27)),
+        const SizedBox(width: 14),
+        Expanded(child: Text(subtitle, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: Colors.white))),
+      ])),
+      ...children,
+    ])),
+  );
+}
+
+class _MayaToolCard extends StatelessWidget {
+  const _MayaToolCard({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.only(bottom: 12),
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: const Color(0xFF0E1511), borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: const Color(0xFF25352C)),
+    ), child: child,
+  );
+}
+
+class _MayaToolRow extends StatelessWidget {
+  const _MayaToolRow({required this.icon, required this.title, required this.subtitle, required this.onTap});
+  final IconData icon;
+  final String title, subtitle;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    leading: Container(width: 44, height: 44, decoration: BoxDecoration(
+      color: AppThemes.kGreen.withOpacity(.09), borderRadius: BorderRadius.circular(13)),
+      child: Icon(icon, color: AppThemes.kGreen, size: 24)),
+    title: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white)),
+    subtitle: Text(subtitle, style: const TextStyle(fontSize: 13, height: 1.35, color: Color(0xFFA0B0A7))),
+    trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+    onTap: onTap,
+  );
+}
+
+class _MayaApiConnectionPage extends StatefulWidget {
+  const _MayaApiConnectionPage({required this.owner});
+  final String? owner;
+  @override
+  State<_MayaApiConnectionPage> createState() => _MayaApiConnectionPageState();
+}
+
+class _MayaApiConnectionPageState extends State<_MayaApiConnectionPage> {
+  bool _revealed = false;
+  String get _key => widget.owner != null && _mayaAuthorized(widget.owner!)
+    ? (MayaJaalAccount.cachedApiKey ?? '').trim() : '';
+  @override
+  Widget build(BuildContext context) => StreamBuilder<User?>(
+    stream: FirebaseAuth.instance.authStateChanges(),
+    builder: (context, _) {
+      final key = _key;
+      return _MayaToolsPage(title: 'My API Key', icon: Icons.key_outlined,
+        subtitle: 'Secure bot connection', children: [
+        _MayaToolCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Private API key', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(child: Text(key.isEmpty ? 'Key unavailable' : _revealed ? key : '•••• •••• •••• ••••',
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 14, color: AppThemes.kDimGreen))),
+            IconButton(tooltip: _revealed ? 'Hide key' : 'Reveal key',
+              onPressed: key.isEmpty ? null : () => setState(() => _revealed = !_revealed),
+              icon: Icon(_revealed ? Icons.visibility_off_outlined : Icons.visibility_outlined)),
+          ]),
+          const SizedBox(height: 12),
+          SizedBox(width: double.infinity, child: FilledButton.icon(
+            icon: const Icon(Icons.copy_rounded), label: const Text('Copy bot command'),
+            onPressed: key.isEmpty ? null : () async {
+              final current = _key;
+              if (current.isEmpty) return;
+              await Clipboard.setData(ClipboardData(text: '/api $current'));
+              if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Command copied. Paste it in your private bot chat.')));
+            },
+          )),
+          const SizedBox(height: 8),
+          const Text('Keep this key private. Do not share it with anyone.', style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 13)),
+        ])),
+        const _MayaToolCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('How to connect', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700)),
+          SizedBox(height: 12),
+          Text('1. Copy your bot command.\n\n2. Open the official MayaJaal bot in a private Telegram chat.\n\n3. Paste and send the full command once.\n\n4. Send /account to verify your connection.',
+            style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
+        ])),
+      ]);
+    },
+  );
+}
+
 class _MayaSocialMarkPainter extends CustomPainter {
   const _MayaSocialMarkPainter(this.title);
   final String title;
@@ -12297,6 +12123,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() {
       _currentTheme = prefs.getString('app_theme') ?? 'Cyber Emerald';
       _language = prefs.getString('language') ?? 'English';
@@ -12338,27 +12165,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppThemes.kBg,
-      appBar: AppBar(title: Text(tr('settings')), actions: [IconButton(tooltip: 'AI translation trial', icon: const Icon(Icons.translate), onPressed: () => MayaAI.open(context))]),
-      body: ListView(
-        padding: const EdgeInsets.symmetric(vertical: 6),
+      appBar: AppBar(title: Text(tr('settings'), style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)), actions: [IconButton(tooltip: 'AI translation trial', icon: const Icon(Icons.translate), onPressed: () => MayaAI.open(context))]),
+      body: Theme(data: Theme.of(context).copyWith(listTileTheme: ListTileThemeData(tileColor: AppThemes.kCardBg, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)), contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6))), child: ListView(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 26),
         children: [
+          const _MayaToolCard(child: Row(children: [Icon(Icons.settings_outlined, color: AppThemes.kGreen, size: 30), SizedBox(width: 12), Expanded(child: Text('Personalize MayaJaal', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)))])),
           ListTile(
             leading: const Icon(
               Icons.volume_up,
               color: AppThemes.kGreen,
-              size: 20,
+              size: 24,
             ),
             title: Text(
               tr('sound_effects'),
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
               ),
             ),
             subtitle: Text(
               _soundEnabled ? 'Enabled' : 'Muted',
-              style: const TextStyle(color: Colors.white38, fontSize: 11),
+              style: const TextStyle(color: Color(0xFFA0B0A7), fontSize: 13),
             ),
             trailing: Switch(
               value: _soundEnabled,
@@ -12370,24 +12198,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
               },
             ),
           ),
-          Divider(color: Colors.white10),
+          Divider(color: AppThemes.kBorder, height: 18),
           ListTile(
             leading: const Icon(
               Icons.palette_outlined,
               color: AppThemes.kNeonCyan,
-              size: 20,
+              size: 24,
             ),
             title: Text(
               tr('dark_theme'),
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
               ),
             ),
             subtitle: Text(
               _currentTheme,
-              style: const TextStyle(color: Colors.white38, fontSize: 11),
+              style: const TextStyle(color: Color(0xFFA0B0A7), fontSize: 13),
             ),
             trailing: const Icon(
               Icons.arrow_forward_ios,
@@ -12396,24 +12224,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             onTap: _showThemeDialog,
           ),
-          Divider(color: Colors.white10),
+          Divider(color: AppThemes.kBorder, height: 18),
           ListTile(
             leading: const Icon(
               Icons.language,
               color: AppThemes.kGreen,
-              size: 20,
+              size: 24,
             ),
             title: Text(
               tr('language'),
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
               ),
             ),
             subtitle: Text(
               _language,
-              style: const TextStyle(color: Colors.white38, fontSize: 11),
+              style: const TextStyle(color: Color(0xFFA0B0A7), fontSize: 13),
             ),
             trailing: const Icon(
               Icons.arrow_forward_ios,
@@ -12422,7 +12250,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             onTap: _showLanguageDialog,
           ),
-          Divider(color: Colors.white10),
+          Divider(color: AppThemes.kBorder, height: 18),
           ListTile(
             leading: const Icon(Icons.shield_outlined, color: _mayaMint),
             title: Text(tr('comment_settings')),
@@ -12436,33 +12264,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
           ),
           ...[
-            const Divider(color: Colors.white10),
+            const Divider(color: AppThemes.kBorder, height: 18),
             ListTile(
               leading: const Icon(Icons.privacy_tip_outlined, color: AppThemes.kGreen, size: 20),
               title: const Text('Privacy preferences', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-              subtitle: const Text('Manage data and privacy choices', style: TextStyle(color: Colors.white38, fontSize: 11)),
+              subtitle: const Text('Manage data and privacy choices', style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 13)),
               trailing: const Icon(Icons.chevron_right, color: Colors.white24),
               onTap: () => MayaAds.settings(context),
             ),
           ],
-          const Divider(color: Colors.white10),
+          const Divider(color: AppThemes.kBorder, height: 18),
           ListTile(
             leading: const Icon(
               Icons.download,
               color: AppThemes.kGold,
-              size: 20,
+              size: 24,
             ),
             title: Text(
               tr('download_location'),
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
               ),
             ),
             subtitle: Text(
               _downloadLocation,
-              style: const TextStyle(color: Colors.white38, fontSize: 11),
+              style: const TextStyle(color: Color(0xFFA0B0A7), fontSize: 13),
             ),
             trailing: const Icon(
               Icons.arrow_forward_ios,
@@ -12471,7 +12299,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             onTap: _showDownloadLocationDialog,
           ),
-          Divider(color: Colors.white10),
+          Divider(color: AppThemes.kBorder, height: 18),
           Container(
             margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             padding: const EdgeInsets.all(12),
@@ -12498,7 +12326,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       SizedBox(height: 2),
                       Text(
-                        'Gmail-only · TLS 1.3 Encrypted · Verified',
+                        'Google sign-in and account controls',
                         style: TextStyle(color: Colors.white38, fontSize: 9.5),
                       ),
                     ],
@@ -12568,7 +12396,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 24),
           Center(
             child: Text(
-              '> MayaJaal v1.3.0 // Quantum Build',
+              'MayaJaal • Build $kAppCurrentVersionCode',
               style: TextStyle(
                 color: Colors.white.withOpacity(0.3),
                 fontSize: 10.5,
@@ -12576,7 +12404,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 
@@ -12738,7 +12566,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       padding: EdgeInsets.all(12),
                       child: Text(
                         'Some detailed screens currently use English.',
-                        style: TextStyle(color: Colors.white38, fontSize: 11),
+                        style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 13),
                       ),
                     ),
                     Expanded(
@@ -16641,10 +16469,10 @@ class _StatsScreenState extends State<StatsScreen>
       backgroundColor: AppThemes.kBg,
       appBar: AppBar(
         title: const Text(
-          'CREATOR STATS',
+          'Creator Stats',
           style: TextStyle(
-            letterSpacing: 1.2,
-            fontSize: 13,
+            letterSpacing: .1,
+            fontSize: 19,
             fontWeight: FontWeight.bold,
           ),
         ),
@@ -16742,7 +16570,7 @@ class _StatsScreenState extends State<StatsScreen>
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: AppThemes.kCardBg,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: AppThemes.kBorder),
               ),
               child: Row(
@@ -16787,7 +16615,7 @@ class _StatsScreenState extends State<StatsScreen>
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: AppThemes.kCardBg,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(18),
                   border: Border.all(color: AppThemes.kBorder),
                 ),
                 child: Row(
@@ -16800,10 +16628,7 @@ class _StatsScreenState extends State<StatsScreen>
                         border: Border.all(color: AppThemes.kBorder),
                       ),
                       child: Center(
-                        child: Text(
-                          rank['emoji'] as String,
-                          style: const TextStyle(fontSize: 22),
-                        ),
+                        child: Icon(Icons.workspace_premium_outlined, size: 27, color: rankColor),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -16850,7 +16675,7 @@ class _StatsScreenState extends State<StatsScreen>
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
                 color: AppThemes.kCardBg,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(20),
                 border: Border.all(color: AppThemes.kBorder),
               ),
               child: Column(
@@ -16876,18 +16701,18 @@ class _StatsScreenState extends State<StatsScreen>
                   const SizedBox(height: 2),
                   const Text(
                     'Verified platform views',
-                    style: TextStyle(color: Colors.white38, fontSize: 11),
+                    style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 12),
                   ),
                   const Divider(color: Colors.white10, height: 22),
                   Row(
                     children: [
                       Expanded(
-                        child: _statChip('👁 Total Views', '$totalViews'),
+                        child: _statChip('Total views', '$totalViews'),
                       ),
                       const SizedBox(width: 6),
-                      Expanded(child: _statChip('📅 Today', '$todayViews')),
+                      Expanded(child: _statChip('Today', '$todayViews')),
                       const SizedBox(width: 6),
-                      Expanded(child: _statChip('🔗 Links', '$totalLinks')),
+                      Expanded(child: _statChip('Links', '$totalLinks')),
                     ],
                   ),
                   const SizedBox(height: 8),
@@ -16906,7 +16731,7 @@ class _StatsScreenState extends State<StatsScreen>
                   ]),
                   const SizedBox(height: 6),
                   const Text('Estimated earnings; legacy app-login counts require attribution verification.',
-                    style: TextStyle(color: Colors.white38, fontSize: 11)),
+                    style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 12)),
                   const SizedBox(height: 10),
                   const Text('CREATOR EARNINGS RATES (USD)',
                     style: TextStyle(color: AppThemes.kGreen, fontSize: 12, fontWeight: FontWeight.bold)),
@@ -16951,9 +16776,17 @@ class _StatsScreenState extends State<StatsScreen>
                     const SizedBox(width: 6),
                     Expanded(child: _statChip('Total withdrawn', walletMoney('totalWithdrawn'))),
                   ]),
-                  TextButton(onPressed: () async {
-                    await launchUrl(Uri.parse('$kBackendBaseUrl/dashboard.html'), mode: LaunchMode.externalApplication);
-                  }, child: const Text('Withdrawal & transaction history')),
+                  const SizedBox(height: 12),
+                  SizedBox(width: double.infinity, child: FilledButton.icon(
+                    icon: const Icon(Icons.account_balance_wallet_outlined),
+                    label: const Text('Wallet & transaction history'),
+                    onPressed: () async {
+                      try {
+                        if (await launchUrl(Uri.parse('$kBackendBaseUrl/withdrawal.html'), mode: LaunchMode.externalApplication)) return;
+                      } catch (_) {}
+                      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open wallet. Try again.')));
+                    },
+                  )),
                 ],
               ),
             ),
@@ -16962,7 +16795,7 @@ class _StatsScreenState extends State<StatsScreen>
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: AppThemes.kCardBg,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(18),
                 border: Border.all(color: AppThemes.kBorder),
               ),
               child: Column(
@@ -17002,7 +16835,7 @@ class _StatsScreenState extends State<StatsScreen>
                   const SizedBox(height: 10),
                   const Text(
                     'Keep sharing your videos to unlock higher ranks and recognition across the MayaJaal creator community.',
-                    style: TextStyle(color: Colors.white38, fontSize: 9.5),
+                    style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 12),
                   ),
                 ],
               ),
@@ -17023,14 +16856,14 @@ class _StatsScreenState extends State<StatsScreen>
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: AppThemes.kCardBg,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(16),
                     border: Border.all(color: AppThemes.kBorder),
                   ),
                   child: const Center(
                     child: Text(
                       'No links yet. Use the bot to upload videos and start sharing.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white38, fontSize: 11),
+                      style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 12),
                     ),
                   ),
                 )
@@ -17047,7 +16880,7 @@ class _StatsScreenState extends State<StatsScreen>
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
                             color: AppThemes.kCardBg,
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(16),
                             border: Border.all(color: AppThemes.kBorder),
                           ),
                           child: Row(
@@ -17075,7 +16908,7 @@ class _StatsScreenState extends State<StatsScreen>
                                       name,
                                       style: const TextStyle(
                                         color: Colors.white,
-                                        fontSize: 11.5,
+                                        fontSize: 14,
                                         fontWeight: FontWeight.bold,
                                       ),
                                       maxLines: 1,
@@ -17113,7 +16946,7 @@ class _StatsScreenState extends State<StatsScreen>
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: AppThemes.kCardBg,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: AppThemes.kBorder),
               ),
               child: const Column(
@@ -17166,25 +16999,21 @@ class _StatsScreenState extends State<StatsScreen>
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
       decoration: BoxDecoration(
         color: Colors.black45,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: AppThemes.kBorder),
       ),
       child: Column(
         children: [
           Text(
             label,
-            style: const TextStyle(color: Colors.white38, fontSize: 8.5),
+            style: const TextStyle(color: Color(0xFFA0B0A7), fontSize: 11),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 3),
-          Text(
+          FittedBox(fit: BoxFit.scaleDown, child: Text(
             value,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
+            style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700),
+          )),
         ],
       ),
     );
