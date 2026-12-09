@@ -306,6 +306,23 @@ class _TelegramRangeStream {
   }
 }
 
+// The backend may supply a verified public channel link alongside the
+// existing private-format reference. Telegram still checks access on-device.
+Uri? mayaPremierePlaybackMessageUrl(Map data) {
+  Uri? parse(Object? value){
+    final uri=Uri.tryParse(value?.toString()??'');
+    if(uri==null||uri.scheme!='https'||uri.host!='t.me'||uri.hasPort||uri.userInfo.isNotEmpty||uri.hasQuery||uri.hasFragment)return null;
+    return uri;
+  }
+  final original=parse(data['messageUrl']);
+  if(original==null||!RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$').hasMatch(original.path))return null;
+  final publicLink=parse(data['publicMessageUrl']);
+  if(publicLink!=null&&RegExp(r'^/[A-Za-z][A-Za-z0-9_]{4,31}/[1-9][0-9]{0,15}$').hasMatch(publicLink.path)&&
+      publicLink.pathSegments.last==original.pathSegments.last&&
+      !const {'joinchat','addlist','proxy','socks','share','login'}.contains(publicLink.pathSegments.first.toLowerCase()))return publicLink;
+  return original;
+}
+
 class MayaTelegramNativeScreen extends StatefulWidget {
   final String messageUrl, title, uid;
   final int? initialChatId;
@@ -2741,8 +2758,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:18));
     if(response.statusCode!=200||response.bodyBytes.length>16384)throw StateError('Edition unavailable');
     final data=jsonDecode(response.body);
-    final link=data is Map&&data['success']==true&&data['playbackMode']=='telegram'?Uri.tryParse(data['messageUrl']?.toString()??''):null;
-    if(link==null||link.scheme!='https'||link.host!='t.me'||link.hasPort||link.userInfo.isNotEmpty||link.hasQuery||link.hasFragment||!RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$').hasMatch(link.path))throw StateError('Invalid edition');
+    final link=data is Map&&data['success']==true&&data['playbackMode']=='telegram'?mayaPremierePlaybackMessageUrl(data):null;
+    if(link==null)throw StateError('Invalid edition');
     if(!_valid||generation!=_videoOpenGeneration)throw StateError('Session closed');
     final info=await _td.request('getMessageLinkInfo',{'url':link.toString()},const Duration(seconds:12));
     if(!_valid||generation!=_videoOpenGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
@@ -3005,7 +3022,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if (!_valid || generation != _videoOpenGeneration) return;
       await _closeVideo();
       if(_valid && _videoOpenGeneration == generation + 1)setState(()=>_status=e is StateError&&e.message.toString().startsWith('Telegram video access')
-        ?'This video is not available to your Telegram account.'
+        ?(widget.premiereAds?'Telegram could not open this post for your account. The channel may require membership, or the post may no longer be accessible.':'This video is not available to your Telegram account.')
         :'Video unavailable. Check Telegram access, content permissions and device codec support. Retry or use Download if permitted.');
     }
   }
