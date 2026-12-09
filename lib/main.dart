@@ -677,8 +677,10 @@ class MayaPosterCache {
         final media = await MayaResolvedMedia.load(Uri.parse(source));
         await remember(source, media.thumbnail);
       } else if (uri != null && MayaCatalogSource.isWatchUri(uri)) {
-        final detail=await MayaCatalogRepository.shared.detail(uri);
-        await remember(source,detail.title.poster);
+        final poster=await MayaCatalogRepository.shared.backgroundPoster(uri);
+        if (_key(source)==key && FirebaseAuth.instance.currentUser?.uid==uid && poster.isNotEmpty) {
+          await remember(source,poster);
+        }
       } else if (uri != null &&
           _isMayaJaalHost(uri.host) &&
           uri.pathSegments.length == 2 &&
