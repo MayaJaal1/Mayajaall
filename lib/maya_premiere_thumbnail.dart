@@ -19,6 +19,11 @@ class MayaPremiereThumbnailLoader {
   void clear(){
     _generation++;_cache.clear();_pending.clear();_cacheBytes=0;_uid=null;
   }
+  Uint8List? peek({required String uid,required String id,required String version,required bool ownerPreview}){
+    if(_uid!=uid)return null;
+    final cached=_cache[jsonEncode([uid,id,version,ownerPreview])];
+    return cached!=null&&cached.expires.isAfter(DateTime.now())?cached.bytes:null;
+  }
   static bool isImage(Uint8List b) {
     if(b.length>=3&&b[0]==255&&b[1]==216&&b[2]==255)return true;
     if(b.length>=8&&b[0]==137&&b[1]==80&&b[2]==78&&b[3]==71&&
