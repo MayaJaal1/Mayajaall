@@ -16,6 +16,11 @@ extension _MayaGramSettings on _MayaTelegramNativeScreenState {
         final username=active is List&&active.isNotEmpty?active.first.toString():me['username']?.toString()??'';
         final name=[me['first_name'],me['last_name']].whereType<String>().where((v)=>v.isNotEmpty).join(' ');
         final photo=me['profile_photo'];
+        final autoJoinKey=me['id'] is int?_premiereAutoJoinKey(me['id'] as int):null;
+        final preferences=await SharedPreferences.getInstance();
+        await preferences.reload();
+        if(!_settingsValid(session))return;
+        final autoJoin=autoJoinKey!=null&&preferences.getBool(autoJoinKey)==true;
         final action=await Navigator.of(context).push<String>(MaterialPageRoute(builder:(page)=>Scaffold(
           backgroundColor:AppThemes.kBg,appBar:AppBar(title:const Text('MayaGram Settings')),
           body:SafeArea(child:ListView(padding:const EdgeInsets.symmetric(vertical:14),children:[
@@ -37,6 +42,13 @@ extension _MayaGramSettings on _MayaTelegramNativeScreenState {
               ('proxy','Connection and proxy',Icons.link),
             ])ListTile(leading:Icon(entry.$3,color:AppThemes.kGreen),title:Text(entry.$2),
               trailing:const Icon(Icons.chevron_right),onTap:()=>Navigator.pop(page,entry.$1)),
+            if(autoJoinKey!=null)SwitchListTile(
+              secondary:const Icon(Icons.play_circle_outline,color:AppThemes.kGreen),
+              title:const Text('Automatic Premiere channel joining'),
+              subtitle:const Text('When needed, join a public Telegram channel on poster tap. This changes your Telegram memberships.'),
+              value:autoJoin,
+              onChanged:(value)=>Navigator.pop(page,value?'premiereJoinOn':'premiereJoinOff'),
+            ),
             const Divider(),
             ListTile(leading:const Icon(Icons.person_outline),title:Text(name),subtitle:const Text('Current Telegram account'),trailing:const Icon(Icons.check,color:AppThemes.kGreen)),
             ListTile(leading:const Icon(Icons.logout,color:Colors.redAccent),title:const Text('Log out',style:TextStyle(color:Colors.redAccent)),onTap:()=>Navigator.pop(page,'logout')),
@@ -55,6 +67,16 @@ extension _MayaGramSettings on _MayaTelegramNativeScreenState {
                 _search.clear();_queueSearch('',remember:false);await _clearSearchHistory();
               }break;
             case 'proxy':await _mayaGramProxyStatus(session);break;
+            case 'premiereJoinOn':
+            case 'premiereJoinOff':
+              if(autoJoinKey==null||!_settingsValid(session))break;
+              final enabled=action=='premiereJoinOn';
+              if(enabled&&!await _communityConfirm('Enable automatic channel joining?','When you tap a Premiere poster, MayaGram may join its public Telegram channel if needed. This adds the channel to your Telegram account. You can turn this off at any time.'))break;
+              final currentKey=await _currentPremiereAutoJoinKey();
+              if(!_settingsValid(session)||currentKey!=autoJoinKey)break;
+              if(!await preferences.setBool(autoJoinKey,enabled))throw StateError('Preference not saved');
+              if(_settingsValid(session))_communityNotice(enabled?'Automatic Premiere joining enabled.':'Automatic Premiere joining disabled.');
+              break;
             case 'logout':
               if(await _communityConfirm('Log out of Telegram?','This ends the MayaGram Telegram session on this device. Your MayaJaal Google account remains signed in.')&&_settingsValid(session)){
                 await _clearSearchHistory();
