@@ -23,6 +23,14 @@ void main(){
     pending.complete('<main><h1>Iron Man</h1><p>2008</p></main>');
     await Future.wait([a,b]);expect(reads,1);
   });
+  test('background poster recovery never opens a rendered web page',() async {
+    var reads=0;
+    MayaCatalogRepository.renderDocument=(uri) async {reads++;return '<h1>Unexpected web view</h1>';};
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((_) async=>cinemaResponse('Unavailable',503)));
+    expect(await repo.backgroundPoster(Uri.parse('https://cinegram.tv/movie/123')),isEmpty);
+    expect(await repo.backgroundPoster(source),isEmpty);
+    expect(reads,0);
+  });
   test('the known blocked source is not retried through a different client',() async {
     var reads=0;MayaCatalogRepository.renderDocument=(uri) async{reads++;return '<h1>Unreachable</h1>';};
     final repo=MayaCatalogRepository(persist:false,client:MockClient((_) async=>cinemaResponse('Access denied',403)));
