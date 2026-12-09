@@ -198,7 +198,8 @@ class MayaAds {
       return false;
     }
     _lastManualRetry = now;
-    slotStatuses.value = <String, String>{};
+    // Retain the last real placement results while the user is on settings.
+    // Clearing these here hides the actual network error until another slot mounts.
     // A ready SDK does not need to be reinitialized to recreate visible slots.
     if (!sdkReady) {
       _recoveryAttempts = 0;
@@ -206,6 +207,7 @@ class MayaAds {
     }
     if (!canShow) return false;
     retryGeneration++;
+    deliveryStatus.value = 'Connection ready. Refreshing visible placements when you return.';
     changes.value++;
     return true;
   }
@@ -469,6 +471,8 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
   Timer? _retry;
   int _attempt = 0;
   int _generation = MayaAds.retryGeneration;
+  int _viewEpoch = 0;
+  bool _routeVisible = false;
   String get _placement => widget.placement ?? (widget.key is ValueKey ? (widget.key as ValueKey).value.toString() : widget.nativeAd ? 'native feed' : widget.mrec ? 'MREC feed' : widget.cover ? 'Cover feed' : 'banner');
   String? _widthNote;
   String? _blockedNote;
@@ -486,12 +490,20 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     MayaAds.changes.addListener(_changed); unawaited(MayaAds.load());
   }
+  bool get _eligibleHere => mounted && foreground && widget.active && MayaAds.canShow && ModalRoute.of(context)?.isCurrent == true;
+  @override void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible=ModalRoute.of(context)?.isCurrent == true;
+    if(visible&&!_routeVisible&&failed) _scheduleRetry();
+    _routeVisible=visible;
+  }
   void _changed() {
     if (!mounted) return;
     setState(() {
       if (!MayaAds.canShow || _generation != MayaAds.retryGeneration) {
         _generation = MayaAds.retryGeneration;
         failed = false; _retry?.cancel(); _attempt = 0;
+        _viewEpoch++;
         _forgetView();
       }
     });
@@ -510,10 +522,9 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     final delay = [60, 120, 240, 300][_attempt.clamp(0, 3).toInt()];
     _retry = Timer(Duration(seconds: delay), () {
       _retry = null;
-      if (mounted && foreground && widget.active && MayaAds.canShow &&
-          ModalRoute.of(context)?.isCurrent == true) {
+      if (_eligibleHere) {
         _attempt++;
-        setState(() => failed = false);
+        setState(() { failed = false; _viewEpoch++; });
       }
       // When an inactive route becomes visible, build() schedules another retry.
     });
@@ -522,7 +533,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       foreground = state == AppLifecycleState.resumed;
-      if (!foreground) { _forgetView(); _retry?.cancel(); }
+      if (!foreground) { _viewEpoch++; _forgetView(); _retry?.cancel(); }
     });
     if (foreground) {
       unawaited(MayaAds.load());
@@ -533,7 +544,7 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     if (widget.active && !oldWidget.active && failed) _scheduleRetry();
     if (widget.nativeAd != oldWidget.nativeAd || widget.mrec != oldWidget.mrec || widget.cover != oldWidget.cover) { failed = false; _retry?.cancel(); _attempt = 0; _forgetView(); }
-    if (!widget.active) { _retry?.cancel(); _forgetView(); }
+    if (!widget.active && oldWidget.active) { _viewEpoch++; _retry?.cancel(); _forgetView(); }
   }
   void _forgetView() {
     _timeout?.cancel();
@@ -543,13 +554,13 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     _creativeLoaded = false;
     _waitingForSdkRetry = false;
   }
-  void _onView(int id) {
-    if (!mounted) return;
+  void _onView(int id, int epoch) {
+    if (!_eligibleHere || epoch != _viewEpoch) return;
     _channel?.setMethodCallHandler(null); _timeout?.cancel();
     _viewId = id;
     final ch = MethodChannel('mayajaal/ads/view/$id'); _channel = ch;
     ch.setMethodCallHandler((call) async {
-      if (!mounted || _viewId != id || failed || !foreground || !widget.active || !MayaAds.canShow) return;
+      if (!_eligibleHere || _viewId != id || epoch != _viewEpoch || failed) return;
       if (call.method == 'status') {
         MayaAds.deliveryStatus.value = '${call.arguments ?? 'Ad request in progress'}';
         _record(MayaAds.deliveryStatus.value);
@@ -589,7 +600,9 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this); super.dispose();
   }
   @override Widget build(BuildContext context) {
-    if (!widget.active || !foreground || ModalRoute.of(context)?.isCurrent != true) { _forgetView(); return const SizedBox.shrink(); }
+    if (!widget.active || !foreground || ModalRoute.of(context)?.isCurrent != true) {
+      _forgetView(); return const SizedBox.shrink();
+    }
     if (!MayaAds.canShow || ((widget.mrec || widget.cover) && !MayaAds._startPermitted)) {
       _recordBlocked((widget.mrec || widget.cover) && !MayaAds._startPermitted ? 'Start.io rectangle not permitted' : MayaAds.eligibilityStatus);
       _forgetView(); return const SizedBox.shrink();
@@ -616,11 +629,12 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
         return const SizedBox.shrink();
       }
       _widthNote = null;
+      final epoch = _viewEpoch;
       return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Column(mainAxisSize: MainAxisSize.min, children: [
         if (_creativeLoaded)
           const Text('Sponsored', style: TextStyle(fontSize: 10, color: Colors.white54)),
         SizedBox(height: widget.nativeAd ? 320 : widget.mrec ? 250 : widget.cover ? 157 : 50, width: widget.nativeAd ? box.maxWidth : (widget.mrec || widget.cover) ? 300 : 320,
-          child: AndroidView(key: ValueKey('$_generation:${widget.nativeAd}:${widget.mrec}:${widget.cover}'), viewType: 'mayajaal/inmobi_slot', creationParams: {'native': widget.nativeAd, 'mrec': widget.mrec, 'cover': widget.cover}, creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: _onView)),
+          child: AndroidView(key: ValueKey('$_generation:$epoch:${widget.nativeAd}:${widget.mrec}:${widget.cover}'), viewType: 'mayajaal/inmobi_slot', creationParams: {'native': widget.nativeAd, 'mrec': widget.mrec, 'cover': widget.cover}, creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: (id) => _onView(id, epoch))),
       ]));
     });
   }
