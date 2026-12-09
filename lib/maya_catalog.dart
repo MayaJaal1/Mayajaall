@@ -1059,6 +1059,7 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
   bool _ready=false,_failed=false,_downloadStarted=false,_foreground=true,_autoStarted=false;
   String _status='Checking authorized video source…';
   Duration _resume=Duration.zero;
+  bool _openingWebPlayer=false;
   bool _current(int id)=>mounted&&id==_generation;
   @override void initState(){
     super.initState();
@@ -1136,6 +1137,26 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
     if(value.position>Duration.zero)_resume=value.position;
     if(value.hasError&&!_failed)setState((){_failed=true;_status='Playback interrupted. Retry to resume.';});
   }
+  bool get _canOpenWebPlayer {
+    final uri=_verified?.url;
+    return !widget.downloadOnly&&_remaining==0&&uri!=null&&
+      uri.scheme=='https'&&uri.host=='upload.wikimedia.org'&&
+      uri.userInfo.isEmpty&&uri.port==443&&uri.path.toLowerCase().endsWith('.mp4');
+  }
+  Future<void> _openWebPlayer() async {
+    if(!mounted||_openingWebPlayer||!_canOpenWebPlayer)return;
+    final uri=_verified!.url;
+    _openingWebPlayer=true;
+    try {
+      await _controller?.pause();
+      if(!mounted||!_canOpenWebPlayer||_verified?.url!=uri)return;
+      _autoStarted=true;
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder:(_)=>UniversalPlayer(embedUrl:uri.toString(),movieTitle:widget.film.title)));
+    } finally {
+      _openingWebPlayer=false;
+    }
+  }
   Future<void> _download() async {
     final media=_verified,user=FirebaseAuth.instance.currentUser;
     if(!mounted||_downloadStarted||media==null||!media.downloadable||user==null)return;
@@ -1180,6 +1201,8 @@ class _MayaOpenFilmPlayerState extends State<_MayaOpenFilmPlayer> with WidgetsBi
         if(playable&&c!=null)ValueListenableBuilder<VideoPlayerValue>(valueListenable:c,builder:(_,value,__)=>
           Column(children:[if(value.isBuffering)const LinearProgressIndicator(),VideoProgressIndicator(c,allowScrubbing:true),
             IconButton(icon:Icon(value.isPlaying?Icons.pause:Icons.play_arrow),onPressed:()=>value.isPlaying?c.pause():c.play())])),
+        if(_canOpenWebPlayer)
+          TextButton.icon(onPressed:()=>unawaited(_openWebPlayer()),icon:const Icon(Icons.ondemand_video),label:const Text('Web Player')),
         if(_verified?.downloadable==true&&FirebaseAuth.instance.currentUser!=null)
           TextButton.icon(onPressed:_downloadStarted?null:()=>unawaited(_download()),icon:const Icon(Icons.download),label:const Text('Download')),
         Text(widget.film.credit+' · '+widget.film.license,textAlign:TextAlign.center),
