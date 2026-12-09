@@ -472,6 +472,27 @@ class MayaCatalogRepository {
     }
   }
 
+  /// Background artwork lookup must never open a WebView or execute site scripts.
+  /// Keep interactive rendering confined to user-requested detail/playback routes.
+  Future<String> backgroundPoster(Uri uri) async {
+    final key=uri.removeFragment().toString();
+    final cached=_details[key]?.$2.title.poster;
+    if(cached!=null&&cached.isNotEmpty)return cached;
+    final local=_localTitles[key]?.poster;
+    if(local!=null&&local.isNotEmpty)return local;
+    try {
+      final provider=MayaCatalogProviders.forUri(uri);
+      if(provider!=null&&MayaCatalogProviders.isTitle(uri)){
+        final source=await _get(uri,expectedOrigin:provider.origin);
+        return MayaCatalogProviders.parseDetail(source,uri).title.poster;
+      }
+      if(MayaCatalogSource.isWatchUri(uri,origin)){
+        return MayaCatalogParser.detail(await _get(uri.removeFragment()),uri).title.poster;
+      }
+    }catch(_){}
+    return '';
+  }
+
   Future<MayaCatalogDetail> detail(Uri uri, {bool force = false, bool renderPlayback = false}) async {
     if (!MayaCatalogSource.isWatchUri(uri, origin) && !MayaCatalogProviders.isTitle(uri)) {
       throw const MayaCatalogException('This is not a supported movie or episode link.');
