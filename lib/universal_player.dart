@@ -1,8 +1,8 @@
 import 'dart:io';
 
-import 'package:dio/dio.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
@@ -30,8 +30,9 @@ class UniversalPlayer extends StatefulWidget {
 }
 
 class _UniversalPlayerState extends State<UniversalPlayer> {
-  final Dio _dio = Dio();
-  CancelToken? _cancel;
+  http.Client? _downloadClient;
+  bool _cancelled = false;
+  Future<WebViewController>? _webReady;
   bool _downloading = false;
   double? _progress;
   VideoPlayerController? _native;
@@ -53,8 +54,31 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
       final controller = VideoPlayerController.networkUrl(uri);
       _native = controller;
       _nativeReady = _prepareNative(controller);
+    } else if (_httpsUrl(widget.embedUrl) != null) {
+      _webReady = _prepareWeb();
     }
   }
+
+  Future<WebViewController> _prepareWeb() async {
+    final controller = WebViewController();
+    await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+    await controller.setNavigationDelegate(NavigationDelegate(
+      onNavigationRequest: (request) => _httpsUrl(request.url) != null
+          ? NavigationDecision.navigate : NavigationDecision.prevent,
+    ));
+    await controller.loadRequest(_httpsUrl(widget.embedUrl)!);
+    return controller;
+  }
+
+  Widget _webPlayer() => FutureBuilder<WebViewController>(
+    future: _webReady,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) return const Center(child: Text('Web player unavailable'));
+      final controller = snapshot.data;
+      if (controller == null) return const Center(child: CircularProgressIndicator());
+      return WebViewWidget(controller: controller);
+    },
+  );
 
   Future<bool> _prepareNative(VideoPlayerController controller) async {
     try {
@@ -72,7 +96,10 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
     if (controller != null && controller.value.isInitialized) {
       try { await controller.pause(); } catch (_) {}
     }
-    if (mounted) setState(() => _useWeb = true);
+    if (mounted && !_useWeb) setState(() {
+      _useWeb = true;
+      if (_httpsUrl(widget.embedUrl) != null) _webReady ??= _prepareWeb();
+    });
   }
 
   Widget _nativePlayer() {
@@ -155,8 +182,9 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
   Future<void> _downloadVideo() async {
     final uri = _downloadUri;
     if (uri == null || _downloading) return;
-    final token = CancelToken();
-    _cancel = token;
+    final client = http.Client();
+    _downloadClient = client;
+    _cancelled = false;
     setState(() {
       _downloading = true;
       _progress = null;
@@ -175,26 +203,35 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
       final destination = File('${directory.path}/${name}_$stamp.mp4');
       final temp = File('${destination.path}.part');
       partial = temp;
-      final result = await _dio.download(
-        uri.toString(),
-        temp.path,
-        cancelToken: token,
-        deleteOnError: true,
-        options: Options(
-          followRedirects: false,
-          receiveTimeout: const Duration(seconds: 45),
-          validateStatus: (status) => status == 200,
-        ),
-        onReceiveProgress: (received, total) {
-          if (mounted && total > 0) {
-            setState(() => _progress = (received / total).clamp(0.0, 1.0).toDouble());
-          }
-        },
-      );
-      final type = result.headers.value('content-type')?.split(';').first.trim().toLowerCase();
-      if (type != 'video/mp4' && type != 'application/octet-stream') {
+      final request = http.Request('GET', uri)..followRedirects = false;
+      final response = await client.send(request).timeout(const Duration(seconds: 45));
+      final type = response.headers['content-type']?.split(';').first.trim().toLowerCase();
+      if (response.statusCode != 200 ||
+          (type != 'video/mp4' && type != 'application/octet-stream')) {
         throw const FormatException('Expected an MP4 file');
       }
+      final total = response.contentLength;
+      const maxBytes = 2 * 1024 * 1024 * 1024;
+      if (total != null && total > maxBytes) throw const FormatException('File too large');
+      var received = 0;
+      final sink = await temp.open(mode: FileMode.write);
+      try {
+        await for (final chunk in response.stream.timeout(const Duration(seconds: 45))) {
+          if (_cancelled || !mounted) throw StateError('Cancelled');
+          received += chunk.length;
+          if (received > maxBytes) throw const FormatException('File too large');
+          await sink.writeFrom(chunk);
+          if (mounted && total != null && total > 0) {
+            final progress = (received / total).clamp(0.0, 1.0).toDouble();
+            if (_progress == null || progress - _progress! >= .01 || progress == 1) {
+              setState(() => _progress = progress);
+            }
+          }
+        }
+      } finally {
+        await sink.close();
+      }
+      if (total != null && received != total) throw const FormatException('Incomplete file');
       if (await temp.length() < 12) {
         throw const FormatException('Empty or incomplete video');
       }
@@ -208,7 +245,7 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
       } finally {
         await input.close();
       }
-      if (token.isCancelled) return;
+      if (_cancelled || !mounted) return;
       await temp.rename(destination.path);
       partial = null;
       if (!mounted) return;
@@ -226,7 +263,7 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
         ),
       ));
     } catch (_) {
-      _message(token.isCancelled
+      _message(_cancelled
           ? 'Download cancelled.'
           : 'Download failed. Check the approved MP4 source and try again.');
     } finally {
@@ -237,7 +274,8 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
           // Avoid masking the original download error.
         }
       }
-      _cancel = null;
+      client.close();
+      _downloadClient = null;
       if (mounted) {
         setState(() {
           _downloading = false;
@@ -247,10 +285,14 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
     }
   }
 
+  void _cancelDownload() {
+    _cancelled = true;
+    _downloadClient?.close();
+  }
+
   @override
   void dispose() {
-    _cancel?.cancel('Player closed');
-    _dio.close(force: true);
+    _cancelDownload();
     final controller = _native;
     _native = null;
     controller?.dispose();
@@ -280,21 +322,7 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
                 ? _nativePlayer()
                 : embed == null
                 ? const Center(child: Text('Invalid HTTPS player URL'))
-                : InAppWebView(
-                    initialUrlRequest: URLRequest(url: WebUri(embed.toString())),
-                    initialSettings: InAppWebViewSettings(
-                      mediaPlaybackRequiresUserGesture: false,
-                      allowsInlineMediaPlayback: true,
-                      javaScriptEnabled: true,
-                      useShouldOverrideUrlLoading: true,
-                    ),
-                    shouldOverrideUrlLoading: (controller, action) async {
-                      final url = action.request.url;
-                      return url != null && _httpsUrl(url.toString()) != null
-                          ? NavigationActionPolicy.ALLOW
-                          : NavigationActionPolicy.CANCEL;
-                    },
-                  ),
+                : _webPlayer(),
           ),
           if (_downloading)
             SafeArea(
@@ -311,7 +339,7 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
                             ? 'Downloading…'
                             : 'Downloading: ${(_progress! * 100).toStringAsFixed(1)}%'),
                         TextButton(
-                          onPressed: () => _cancel?.cancel('Cancelled by user'),
+                          onPressed: _cancelDownload,
                           child: const Text('Cancel'),
                         ),
                       ],
