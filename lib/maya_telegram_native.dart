@@ -15,7 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
 import 'package:path_provider/path_provider.dart';
-import 'main.dart' show NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, MayaDownload, MayaDownloadsScreen, MayaPublicDownloads, mayaTelegramLinkScreen, mayaTelegramCanOpenLink, mayaTelegramPostsDeleted, mayaCreateCatalogReferral;
+import 'main.dart' show NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, MayaDownload, MayaDownloadsScreen, MayaPublicDownloads, mayaTelegramLinkScreen, mayaTelegramCanOpenLink, mayaTelegramPostsDeleted, mayaCreateCatalogReferral, mayaShowGramNotice, mayaClearGramNotice;
 import 'maya_ads.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -64,6 +64,7 @@ class _TdSession {
   Set<int> deletedIn(int chat) => _deletedByChat[chat] ?? const <int>{};
   final authUpdates = StreamController<String>.broadcast();
   final messageUpdates = StreamController<Map<String,dynamic>>.broadcast();
+  final _noticeIds=<String>{};
   final closed = Completer<void>();
   Isolate? _worker;
   Future<void>? _closing;
@@ -99,7 +100,7 @@ class _TdSession {
             while(ids.length>2000) {ids.remove(ids.first);}
             while(_deletedByChat.length>100) {_deletedByChat.remove(_deletedByChat.keys.first);}
           }
-          if (const ['updateNewMessage','updateMessageSendSucceeded','updateMessageSendFailed','updateMessageContent','updateDeleteMessages','updateMessageInteractionInfo','updateMessageEdited','updateChatPhoto','updateChatTitle','updateChatLastMessage','updateChatReadInbox','updatePoll'].contains(result['@type']) && !messageUpdates.isClosed) messageUpdates.add(result);
+          if (const ['updateNewMessage','updateMessageSendSucceeded','updateMessageSendFailed','updateMessageContent','updateDeleteMessages','updateMessageInteractionInfo','updateMessageEdited','updateChatPhoto','updateChatTitle','updateChatLastMessage','updateChatReadInbox','updatePoll','updateNotificationGroup'].contains(result['@type']) && !messageUpdates.isClosed) messageUpdates.add(result);
           if (result['@type'] == 'updateAuthorizationState') {
             final state = result['authorization_state'];
             if (state is Map) _auth(state['@type']?.toString() ?? '', state);
@@ -124,7 +125,7 @@ class _TdSession {
       telegramCodeExpected = false;
       nextCodeIsSms = false;
     }
-    if (value != 'authorizationStateReady') {syncedContactNames.clear();_deletedByChat.clear();}
+    if (value != 'authorizationStateReady') {syncedContactNames.clear();_deletedByChat.clear();_noticeIds.clear();}
     if (details != null) {
       deliveryHint = MayaTelegramUi.otpHint(details);
       final info = details['code_info'];
@@ -307,6 +308,7 @@ class _TelegramRangeStream {
 
 class MayaTelegramNativeScreen extends StatefulWidget {
   final String messageUrl, title, uid;
+  final int? initialChatId;
   final bool videosOnly, groupsOnly, premiereAds;
   final String? catalogReferral;
   final Future<String?> Function()? premierePoster;
@@ -316,7 +318,7 @@ class MayaTelegramNativeScreen extends StatefulWidget {
   final VoidCallback? onExit;
   final ValueChanged<bool>? onChatVisibilityChanged;
   const MayaTelegramNativeScreen({super.key, this.messageUrl='',
-    this.title='Telegram', required this.uid,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.premierePoster,this.premiereQuality = '',this.premiereInitialId='',this.premiereEditions=const [],this.shareVideo,this.onExit,this.onChatVisibilityChanged});
+    this.title='Telegram', required this.uid,this.initialChatId,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.premierePoster,this.premiereQuality = '',this.premiereInitialId='',this.premiereEditions=const [],this.shareVideo,this.onExit,this.onChatVisibilityChanged});
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
@@ -369,6 +371,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   static Future<void>? _retiringSession;
   static StreamSubscription<User?>? _sharedAuth;
   static StreamSubscription<Map<String, dynamic>>? _sharedDeletions;
+  static StreamSubscription<String>? _sharedNoticeAuth;
   static const _apiId=int.fromEnvironment('MAYA_TELEGRAM_API_ID');
   static const _apiHash=String.fromEnvironment('MAYA_TELEGRAM_API_HASH');
   static const _storage=FlutterSecureStorage();
@@ -651,6 +654,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   }
   bool get _browse=>widget.messageUrl.isEmpty;
   bool _busy=false,_ownsSession=false,_opening=false,_stopped=false,_waitingSession=false;
+  bool _openedNoticeChat=false;
 
   bool get _valid=>mounted&&!_stopped&&FirebaseAuth.instance.currentUser?.uid==widget.uid;
   @override void initState(){
@@ -699,7 +703,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             unawaited(_retireSession(connected));
           }
         });
+        _sharedNoticeAuth=connected.authUpdates.stream.listen((state){if(state!='authorizationStateReady')mayaClearGramNotice();});
         _sharedDeletions = connected.messageUpdates.stream.listen((update) {
+          if(update['@type']=='updateNotificationGroup')unawaited(_showLocalNotice(connected,uid,update));
           final chat = update['chat_id'];
           final ids = update['message_ids'];
           if (FirebaseAuth.instance.currentUser?.uid == uid &&
@@ -744,6 +750,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     unawaited(_sharedDeletions?.cancel());
     _sharedAuth = null;
     _sharedDeletions = null;
+    unawaited(_sharedNoticeAuth?.cancel()); _sharedNoticeAuth=null;
+    mayaClearGramNotice();
     final pending = session.close();
     _retiringSession = pending;
     try {
@@ -751,6 +759,55 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     } finally {
       if (identical(_retiringSession, pending)) _retiringSession = null;
     }
+  }
+
+  // TDLib decides which notifications are eligible, including mute settings.
+  // Private chat information stays on this device; no OneSignal broadcast.
+  static Future<void> _showLocalNotice(_TdSession session,String uid,Map<String,dynamic> update) async {
+    bool valid()=>identical(_sharedSession,session)&&_sharedUid==uid&&
+      FirebaseAuth.instance.currentUser?.uid==uid&&session.auth=='authorizationStateReady'&&
+      WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
+    if(!valid())return;
+    final chatId=update['chat_id'], groupId=update['notification_group_id'], added=update['added_notifications'];
+    if(chatId is! int||chatId==0||groupId is! int||added is! List)return;
+    final fresh=<Map>[];
+    final now=DateTime.now().millisecondsSinceEpoch~/1000;
+    for(final n in added.whereType<Map>()){
+      final type=n['type'],date=n['date'],id=n['id'];
+      if(type is! Map||type['@type']!='notificationTypeNewMessage'||id is! int||
+          date is! int||date<now-120||date>now+60)continue;
+      final msg=type['message'];
+      if(msg is! Map||msg['is_outgoing']==true)continue;
+      final key=groupId.toString()+':'+id.toString();
+      if(session._noticeIds.add(key))fresh.add(n);
+    }
+    while(session._noticeIds.length>1024){session._noticeIds.remove(session._noticeIds.first);}
+    if(fresh.isEmpty)return;
+    try{
+      final chat=await session.request('getChat',{'chat_id':chatId},const Duration(seconds:5));
+      if(!valid()||chat['id']!=chatId)return;
+      final type=chat['type'], settings=chat['notification_settings'];
+      // Respect explicit mute, and use TDLib scope rules if the chat inherits them.
+      if(settings is Map&&settings['use_default_mute_for']!=true&&(settings['mute_for'] as num? ?? 0)>0)return;
+      if(settings is Map&&settings['use_default_mute_for']==true){
+        final scope=type is Map&&type['@type']=='chatTypeSupergroup'&&type['is_channel']==true
+          ?'notificationSettingsScopeChannelChats':type is Map&&const {'chatTypeBasicGroup','chatTypeSupergroup'}.contains(type['@type'])
+          ?'notificationSettingsScopeGroupChats':'notificationSettingsScopePrivateChats';
+        final defaults=await session.request('getScopeNotificationSettings',{'scope':{'@type':scope}},const Duration(seconds:5));
+        if((defaults['mute_for'] as num? ?? 0)>0||!valid())return;
+      }
+      final title=chat['title']?.toString().trim()??'';
+      final channel=type is Map&&type['@type']=='chatTypeSupergroup'&&type['is_channel']==true;
+      String? photoPath;
+      final photo=chat['photo'];
+      final small=photo is Map?photo['small']:null;
+      final local=small is Map?small['local']:null;
+      if(local is Map&&local['is_downloading_completed']==true&&local['path'] is String)photoPath=local['path'] as String;
+      if(!valid())return;
+      mayaShowGramNotice(uid,title.isEmpty?'MayaGram':title,
+        channel?'New channel post':'New message',photoPath:photoPath,
+        count:fresh.length,chatId:chatId,valid:valid);
+    }catch(_){}
   }
 
   void _releaseSession() {
@@ -850,7 +907,18 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           _status = '';
         });
       }else if(state=='authorizationStateReady'){
-        if(_browse) { await _restoreSearchPreferences(); if(_valid)await _loadChats(); } else {
+        if(_browse) {
+          await _restoreSearchPreferences();
+          if(_valid)await _loadChats();
+          final chatId=widget.initialChatId;
+          if(_valid&&chatId!=null&&!_openedNoticeChat){
+            _openedNoticeChat=true;
+            try{
+              final chat=await _td.request('getChat',{'chat_id':chatId},const Duration(seconds:8));
+              if(_valid&&chat['id']==chatId)await _loadMessages(chat);
+            }catch(_){if(_valid)setState(()=>_status='Chat unavailable. Choose it from your chat list.');}
+          }
+        } else {
           setState(()=>_status='Telegram connected. Checking your video…');
           await _openVideo();
         }
