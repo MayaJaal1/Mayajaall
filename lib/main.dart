@@ -5945,30 +5945,8 @@ class LivePulseCard extends StatefulWidget {
 class _LivePulseCardState extends State<LivePulseCard>
     with SingleTickerProviderStateMixin {
   late AnimationController _animCtrl;
-  final List<double> _viewHistory = [
-    0.0,
-    1.0,
-    1.0,
-    2.0,
-    3.0,
-    5.0,
-    4.0,
-    6.0,
-    8.0,
-    9.0,
-  ];
-  final List<double> _linkHistory = [
-    0.0,
-    0.0,
-    1.0,
-    1.0,
-    1.0,
-    2.0,
-    2.0,
-    2.0,
-    3.0,
-    3.0,
-  ];
+  final List<double> _viewHistory = [];
+  final List<double> _linkHistory = [];
 
   int _prevViews = -1;
   int _prevLinks = -1;
@@ -6010,10 +5988,10 @@ class _LivePulseCardState extends State<LivePulseCard>
       stream: MayaJaalAccount.getDashboardStream(),
       builder: (context, snapshot) {
         final data = snapshot.data ?? {};
-        final totalViews = (data['totalViews'] ?? 0) as int;
-        final totalLinks = (data['totalLinks'] ?? 0) as int;
+        final totalViews = int.tryParse('${data['totalViews'] ?? 0}') ?? 0;
+        final totalLinks = int.tryParse('${data['totalLinks'] ?? 0}') ?? 0;
 
-        _pushTelemetry(totalViews, totalLinks);
+        if (snapshot.hasData) _pushTelemetry(totalViews, totalLinks);
 
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -6049,7 +6027,7 @@ class _LivePulseCardState extends State<LivePulseCard>
                   ),
                   const SizedBox(width: 8),
                   const Text(
-                    'LIVE OSCILLOSCOPE PULSE',
+                    'CREATOR OVERVIEW',
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: 10,
@@ -6148,7 +6126,10 @@ class _LivePulseCardState extends State<LivePulseCard>
                 ],
               ),
               const SizedBox(height: 10),
-              ClipRRect(
+              if (_viewHistory.length < 2)
+                const Text('Trend appears as verified activity changes.',
+                  style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 11))
+              else ClipRRect(
                 borderRadius: BorderRadius.circular(8),
                 child: Container(
                   height: 52,
@@ -6791,7 +6772,7 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
     super.initState();
     _slideController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 600),
+      duration: const Duration(milliseconds: 240),
     )..forward();
   }
 
@@ -6821,18 +6802,18 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
   Future<void> _launchURL(String url, {bool inApp = false}) async {
     SoundService.playClick();
     Haptic.light();
+    final target = Uri.tryParse(url);
+    if (target == null || target.scheme != 'https') return;
     try {
-      final target = Uri.parse(url);
-      if (!mounted) return;
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => MayaJaalBrowserScreen(initialUrl: target.toString()),
-        ),
+      // Use the system browser for Google/Firebase sign-in and official social links.
+      // Never pass authentication tokens in URLs or into third-party WebViews.
+      if (await launchUrl(target, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {}
+    final root = navigatorKey.currentContext;
+    if (root != null && root.mounted) {
+      ScaffoldMessenger.maybeOf(root)?.showSnackBar(
+        const SnackBar(content: Text('Could not open this link. Please try again.')),
       );
-    } catch (e) {
-      try {
-        await launchUrl(Uri.parse(url));
-      } catch (_) {}
     }
   }
 
@@ -7272,7 +7253,7 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                           ],
                         ),
                         Text(
-                          'OPTIONS',
+                          'ACCOUNT & TOOLS',
                           style: TextStyle(
                             color: Colors.white38,
                             fontSize: 7.5,
@@ -7322,8 +7303,8 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       child: Row(
                         children: [
                           Container(
-                            width: 32,
-                            height: 32,
+                            width: 44,
+                            height: 44,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
                               border: Border.all(color: AppThemes.kBorder),
@@ -7348,7 +7329,7 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                                       size: 18,
                                     ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 12),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -7357,24 +7338,24 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                                   user?.displayName ?? user?.email ?? 'User',
                                   style: const TextStyle(
                                     color: Colors.white,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 Row(
                                   children: [
                                     Icon(
-                                      Icons.verified,
-                                      color: AppThemes.kDimGreen,
-                                      size: 9,
+                                      user?.emailVerified == true ? Icons.verified : Icons.person_outline,
+                                      color: user?.emailVerified == true ? AppThemes.kDimGreen : Colors.white54,
+                                      size: 14,
                                     ),
                                     const SizedBox(width: 3),
                                     Text(
-                                      'Verified Account',
+                                      user?.emailVerified == true ? 'Verified account' : 'Account',
                                       style: TextStyle(
-                                        color: Colors.white38,
-                                        fontSize: 8.5,
+                                        color: const Color(0xFFA0B0A7),
+                                        fontSize: 11,
                                       ),
                                     ),
                                   ],
@@ -7390,16 +7371,15 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                     index: 2,
                     child: _snakeItem(
                       context,
-                      icon: Icons.insights,
+                      icon: Icons.insights_outlined,
                       color: AppThemes.kGold,
                       title: 'Creator Stats',
-                      subtitle: 'Views, links & rank analytics',
+                      subtitle: 'Verified views & link performance',
                       onTap: () {
                         SoundService.playClick();
                         Haptic.medium();
                         Navigator.pop(context);
-                        Navigator.push(
-                          context,
+                        navigatorKey.currentState?.push(
                           MaterialPageRoute(
                             builder: (_) => const StatsScreen(),
                           ),
@@ -7411,13 +7391,14 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                     index: 4,
                     child: _snakeItem(
                       context,
-                      icon: Icons.vpn_key,
+                      icon: Icons.vpn_key_outlined,
                       color: AppThemes.kNeonPurple,
                       title: 'My API Key',
-                      subtitle: 'View & copy for Telegram bot',
+                      subtitle: 'Secure bot connection',
                       onTap: () {
                         Navigator.pop(context);
-                        _showApiKeyDialog(context);
+                        final root = navigatorKey.currentState?.overlay?.context;
+                        if (root != null && root.mounted) _showApiKeyDialog(root);
                       },
                     ),
                   ),
@@ -7425,13 +7406,14 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                     index: 5,
                     child: _snakeItem(
                       context,
-                      icon: Icons.smart_toy,
+                      icon: Icons.smart_toy_outlined,
                       color: AppThemes.kGold,
                       title: 'MayaJaal Bots',
-                      subtitle: 'Upload & Converter automation',
+                      subtitle: 'Upload & converter tools',
                       onTap: () {
                         Navigator.pop(context);
-                        _showBotsDialog(context);
+                        final root = navigatorKey.currentState?.overlay?.context;
+                        if (root != null && root.mounted) _showBotsDialog(root);
                       },
                     ),
                   ),
@@ -7439,10 +7421,10 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                     index: 6,
                     child: _snakeItem(
                       context,
-                      icon: Icons.share,
+                      icon: Icons.share_outlined,
                       color: AppThemes.kNeonCyan,
                       title: 'Share MayaJaal App',
-                      subtitle: 'Invite friends & boost rank',
+                      subtitle: 'Invite friends to MayaJaal',
                       onTap: () {
                         Navigator.pop(context);
                         _shareApp();
@@ -7450,19 +7432,35 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                     ),
                   ),
                   _staggered(
+                    index: 6,
+                    child: _snakeItem(
+                      context,
+                      icon: Icons.dashboard_outlined,
+                      color: AppThemes.kNeonCyan,
+                      title: 'Web Dashboard',
+                      subtitle: 'Earnings, wallet & account controls',
+                      onTap: () {
+                        Navigator.pop(context);
+                        _launchURL(
+                          'https://www.mayajaal.online/dashboard.html',
+                          inApp: false,
+                        );
+                      },
+                    ),
+                  ),
+                  _staggered(
                     index: 7,
                     child: _snakeItem(
                       context,
-                      icon: Icons.settings,
+                      icon: Icons.settings_outlined,
                       color: AppThemes.kGreen,
                       title: 'App Settings',
-                      subtitle: 'Themes, sound & language options',
+                      subtitle: 'Theme, language & preferences',
                       onTap: () {
                         SoundService.playClick();
                         Haptic.medium();
                         Navigator.pop(context);
-                        Navigator.push(
-                          context,
+                        navigatorKey.currentState?.push(
                           MaterialPageRoute(
                             builder: (_) => const SettingsScreen(),
                           ),
@@ -7594,23 +7592,6 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       ),
                     ),
                   ),
-                  _staggered(
-                    index: 13,
-                    child: _snakeItem(
-                      context,
-                      icon: Icons.dashboard,
-                      color: AppThemes.kNeonCyan,
-                      title: 'Web Dashboard',
-                      subtitle: 'Open www.mayajaal.online',
-                      onTap: () {
-                        Navigator.pop(context);
-                        _launchURL(
-                          'https://www.mayajaal.online/dashboard',
-                          inApp: false,
-                        );
-                      },
-                    ),
-                  ),
                   if (user != null &&
                       user.emailVerified &&
                       user.email?.toLowerCase() == 'mayajaalsupport@gmail.com' &&
@@ -7656,10 +7637,11 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       icon: Icons.privacy_tip_outlined,
                       color: Colors.white70,
                       title: 'Privacy Policy',
-                      subtitle: 'Security & user rights',
+                      subtitle: 'Data, privacy & user rights',
                       onTap: () {
                         Navigator.pop(context);
-                        LegalPolicyDialog.showPolicy(context, 'privacy');
+                        final root = navigatorKey.currentState?.overlay?.context;
+                        if (root != null && root.mounted) LegalPolicyDialog.showPolicy(root, 'privacy');
                       },
                     ),
                   ),
@@ -7670,10 +7652,11 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       icon: Icons.description_outlined,
                       color: Colors.white70,
                       title: 'Terms & Conditions',
-                      subtitle: 'Operating guidelines',
+                      subtitle: 'Platform rules & usage terms',
                       onTap: () {
                         Navigator.pop(context);
-                        LegalPolicyDialog.showPolicy(context, 'terms');
+                        final root = navigatorKey.currentState?.overlay?.context;
+                        if (root != null && root.mounted) LegalPolicyDialog.showPolicy(root, 'terms');
                       },
                     ),
                   ),
@@ -7684,10 +7667,11 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       icon: Icons.copyright_outlined,
                       color: const Color(0xFFFB7185),
                       title: 'DMCA Policy',
-                      subtitle: '17 U.S.C. § 512 notice framework',
+                      subtitle: 'Copyright & takedown notices',
                       onTap: () {
                         Navigator.pop(context);
-                        LegalPolicyDialog.showPolicy(context, 'dmca');
+                        final root = navigatorKey.currentState?.overlay?.context;
+                        if (root != null && root.mounted) LegalPolicyDialog.showPolicy(root, 'dmca');
                       },
                     ),
                   ),
@@ -7698,10 +7682,11 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       icon: Icons.handshake_outlined,
                       color: AppThemes.kNeonCyan,
                       title: 'Creator Program Terms',
-                      subtitle: 'Creator engagement & integrity',
+                      subtitle: 'Creator program guidelines',
                       onTap: () {
                         Navigator.pop(context);
-                        LegalPolicyDialog.showPolicy(context, 'partner');
+                        final root = navigatorKey.currentState?.overlay?.context;
+                        if (root != null && root.mounted) LegalPolicyDialog.showPolicy(root, 'partner');
                       },
                     ),
                   ),
@@ -7712,10 +7697,11 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       icon: Icons.support_agent_outlined,
                       color: AppThemes.kGold,
                       title: 'Help & Support',
-                      subtitle: '24/7 Creator Operations Desk',
+                      subtitle: 'Contact the support team',
                       onTap: () {
                         Navigator.pop(context);
-                        LegalPolicyDialog.showPolicy(context, 'support');
+                        final root = navigatorKey.currentState?.overlay?.context;
+                        if (root != null && root.mounted) LegalPolicyDialog.showPolicy(root, 'support');
                       },
                     ),
                   ),
@@ -7726,10 +7712,11 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       icon: Icons.info_outline,
                       color: AppThemes.kNeonCyan,
                       title: 'About MayaJaal',
-                      subtitle: 'Version & platform info',
+                      subtitle: 'Version & platform details',
                       onTap: () {
                         Navigator.pop(context);
-                        _showAboutDialog(context);
+                        final root = navigatorKey.currentState?.overlay?.context;
+                        if (root != null && root.mounted) _showAboutDialog(root);
                       },
                     ),
                   ),
@@ -7755,7 +7742,7 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                             size: 20,
                           ),
                           title: const Text(
-                            'Logout Session',
+                            'Sign out',
                             style: TextStyle(
                               color: Colors.redAccent,
                               fontWeight: FontWeight.bold,
@@ -7764,7 +7751,8 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                           ),
                           onTap: () {
                             Navigator.pop(context);
-                            _logout(context);
+                            final root = navigatorKey.currentState?.overlay?.context;
+                            if (root != null && root.mounted) _logout(root);
                           },
                         ),
                       ),
@@ -7787,46 +7775,10 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
     required String title,
     required String subtitle,
     required VoidCallback onTap,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      child: ListTile(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        leading: Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: Colors.black,
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(color: AppThemes.kBorder),
-          ),
-          child: Icon(icon, color: color, size: 18),
-        ),
-        title: Text(
-          title,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12.5,
-            fontWeight: FontWeight.bold,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: Text(
-          subtitle,
-          style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 9.5),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        trailing: const Icon(
-          Icons.arrow_forward_ios,
-          color: Colors.white24,
-          size: 12,
-        ),
-        onTap: onTap,
-      ),
-    );
-  }
+  }) => _premiumMenuRow(
+    leading: Icon(icon, color: color, size: 23),
+    color: color, title: title, subtitle: subtitle, onTap: onTap,
+  );
 
   Widget _socialItem(
     BuildContext context, {
@@ -7836,56 +7788,120 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
     required String title,
     required String subtitle,
     required VoidCallback onTap,
+  }) => _premiumMenuRow(
+    leading: SizedBox(
+      width: 25, height: 25,
+      child: CustomPaint(painter: _MayaSocialMarkPainter(title)),
+    ),
+    color: color, title: title, subtitle: subtitle, onTap: onTap,
+  );
+
+  Widget _premiumMenuRow({
+    required Widget leading,
+    required Color color,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
   }) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      child: ListTile(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        leading: Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(9),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+      child: Material(
+        color: const Color(0xFF0D1410),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(15),
+          side: const BorderSide(color: Color(0xFF1D2B23)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          splashColor: color.withOpacity(.10),
+          highlightColor: color.withOpacity(.06),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            child: Row(
+              children: [
+                Container(
+                  width: 43, height: 43,
+                  decoration: BoxDecoration(
+                    color: color.withOpacity(.09),
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(color: color.withOpacity(.18)),
+                  ),
+                  alignment: Alignment.center,
+                  child: leading,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: const TextStyle(
+                        color: Color(0xFFF3F7F4), fontSize: 14,
+                        fontWeight: FontWeight.w700, letterSpacing: .05,
+                      ), maxLines: 2, overflow: TextOverflow.ellipsis),
+                      const SizedBox(height: 3),
+                      Text(subtitle, style: const TextStyle(
+                        color: Color(0xFFA0B0A7), fontSize: 11.5, height: 1.25,
+                      ), maxLines: 2, overflow: TextOverflow.ellipsis),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Icon(Icons.chevron_right_rounded, color: Color(0xFF71877A), size: 20),
+              ],
+            ),
           ),
-          padding: const EdgeInsets.all(4),
-          child: Image.network(
-            imageUrl,
-            fit: BoxFit.contain,
-            errorBuilder:
-                (c, e, s) => Icon(fallbackIcon, color: color, size: 18),
-          ),
         ),
-        title: Text(
-          title,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12.5,
-            fontWeight: FontWeight.bold,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: Text(
-          subtitle,
-          style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 9.5),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        trailing: const Icon(
-          Icons.arrow_forward_ios,
-          color: Colors.white24,
-          size: 12,
-        ),
-        onTap: onTap,
       ),
     );
   }
+
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // SNAKE BORDER PAINTER
 // ═══════════════════════════════════════════════════════════════════════════════
+// Local vector social marks: no network image requests or blank white tiles.
+class _MayaSocialMarkPainter extends CustomPainter {
+  const _MayaSocialMarkPainter(this.title);
+  final String title;
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 24, size.height / 24);
+    final paint = Paint()..isAntiAlias = true;
+    if (title.startsWith('Instagram')) {
+      final box = const Rect.fromLTWH(1, 1, 22, 22);
+      paint.shader = const LinearGradient(
+        begin: Alignment.bottomLeft, end: Alignment.topRight,
+        colors: [Color(0xFFFFC24B), Color(0xFFE1306C), Color(0xFF833AB4)],
+      ).createShader(box);
+      canvas.drawRRect(RRect.fromRectAndRadius(box, const Radius.circular(6)), paint);
+      paint.shader = null;
+      paint.color = Colors.white;
+      paint.style = PaintingStyle.stroke;
+      paint.strokeWidth = 1.6;
+      canvas.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(5.5,5.5,13,13), const Radius.circular(4)), paint);
+      canvas.drawCircle(const Offset(12,12), 3.1, paint);
+      paint.style = PaintingStyle.fill;
+      canvas.drawCircle(const Offset(16.2,7.9), .9, paint);
+    } else if (title.startsWith('YouTube')) {
+      paint.color = const Color(0xFFFF0033);
+      canvas.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(0,4,24,16), const Radius.circular(4.5)), paint);
+      paint.color = Colors.white;
+      canvas.drawPath(Path()..moveTo(9.5,8)..lineTo(16,12)..lineTo(9.5,16)..close(), paint);
+    } else {
+      paint.color = const Color(0xFF229ED9);
+      canvas.drawCircle(const Offset(12,12), 11.5, paint);
+      paint.color = Colors.white;
+      canvas.drawPath(Path()..moveTo(4.5,11.4)..lineTo(19.6,5.9)..lineTo(16.4,18.5)..lineTo(11.2,14.7)..lineTo(8.9,17)..lineTo(9.5,12.9)..lineTo(16.8,8.5)..lineTo(7.7,12.3)..close(), paint);
+    }
+    canvas.restore();
+  }
+  @override
+  bool shouldRepaint(covariant _MayaSocialMarkPainter oldDelegate) => oldDelegate.title != title;
+}
+
 class SnakeBorderPainter extends CustomPainter {
   final double progress;
   final Color color;
