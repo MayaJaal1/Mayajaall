@@ -2764,10 +2764,13 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final info=await _td.request('getMessageLinkInfo',{'url':link.toString()},const Duration(seconds:12));
     if(!_valid||generation!=_videoOpenGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
     final message=info['message'];
-    if(message is! Map||message['can_be_saved']!=true)throw StateError('Media access unavailable');
+    if(message is! Map||!await _telegramPlaybackPermitted(message))throw StateError('Media access unavailable');
+    if(!_valid||generation!=_videoOpenGeneration)throw StateError('Session closed');
     final typed=Map<String,dynamic>.from(message);
-    final media=_videoMedia(typed),file=_videoFile(typed);
-    if(media==null||file is! Map||file['id'] is! int||file['size'] is! int||(file['size'] as int)<=0)throw StateError('Invalid video');
+    final media=_videoMedia(typed);
+    if(media==null)throw StateError('Unsupported media');
+    final file=await _telegramPlaybackFile(typed);
+    if(!_valid||generation!=_videoOpenGeneration)throw StateError('Session closed');
     final declared=media['mime_type']?.toString()??'',name=media['file_name']?.toString().toLowerCase()??'';
     final mime=declared.startsWith('video/')?declared:name.endsWith('.mkv')?'video/x-matroska':name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':'video/mp4';
     final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
@@ -2870,6 +2873,33 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }catch(_){if(valid())ScaffoldMessenger.of(page).showSnackBar(const SnackBar(content:Text('This Telegram post has no accessible linked comments, or discussion is disabled.')));}
   }
 
+  // Older and newer TDLib schemas expose save permission differently.
+  // Never infer authorization from the channel or a missing boolean.
+  Future<bool> _telegramPlaybackPermitted(Map message) async {
+    if(!_valid||_td.auth!='authorizationStateReady'||message['can_be_saved']==false)return false;
+    if(message['has_protected_content']==true||message['has_protected_content_by_current_user']==true||
+        message['has_protected_content_by_other_user']==true)return false;
+    if(message['can_be_saved']==true)return true;
+    final chat=message['chat_id'],id=message['id'];
+    if(chat is! int||id is! int)return false;
+    try{
+      final p=await _td.request('getMessageProperties',{'chat_id':chat,'message_id':id},const Duration(seconds:8));
+      return _valid&&_td.auth=='authorizationStateReady'&&p['@type']=='messageProperties'&&
+        p['can_be_saved']==true&&p['has_protected_content_by_current_user']!=true&&p['has_protected_content_by_other_user']!=true;
+    }catch(_){return false;}
+  }
+
+  Future<Map> _telegramPlaybackFile(Map<String,dynamic> message) async {
+    final file=_videoFile(message);
+    if(file==null||file['id'] is! int)throw StateError('No media file');
+    if(file['size'] is int&&(file['size'] as int)>0)return file;
+    // Resolve the exact size from TDLib, never use estimated byte counts
+    // as the length of an HTTP range stream.
+    final fresh=await _td.request('getFile',{'file_id':file['id']},const Duration(seconds:8));
+    if(!_valid||fresh['id']!=file['id']||fresh['size'] is! int||(fresh['size'] as int)<=0)throw StateError('Media size unavailable');
+    return fresh;
+  }
+
   Future<Map<String,dynamic>> _resolvePremiereMessage() async {
     // Device-local history references never enter the MayaJaal backend.
     final local=MayaTelegramUi.parseHistoryReference(Uri.tryParse(widget.messageUrl));
@@ -2897,7 +2927,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final message=selected??info?['message'];
       if(message is! Map)throw StateError('Message unavailable');
       // Do not export protected or paid media through a custom HTTP bridge.
-      if(message['can_be_saved']!=true)throw StateError('Protected media');
+      if(!await _telegramPlaybackPermitted(message))throw StateError('Protected media');
+      if(!_valid||generation!=_videoOpenGeneration)return;
       final content=message['content'];
       if(content is! Map)throw StateError('Not a video');
       final typed=Map<String,dynamic>.from(message);
@@ -2913,8 +2944,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final image = direct ? null : _messageImage(typed);
       final posterFuture = image == null ? Future<String?>.value(null) : _cachedImage(image);
       final onlinePoster = direct ? null : widget.premierePoster?.call();
-      final file=_videoFile(typed);
-      if(file is! Map||file['id'] is! int||file['size'] is! int||(file['size'] as int)<=0)throw StateError('No media file');
+      final file=await _telegramPlaybackFile(typed);
+      if(!_valid||generation!=_videoOpenGeneration)return;
       final declaredMime=media['mime_type']?.toString()??'';
       final name=media['file_name']?.toString().toLowerCase()??'';
       final mime=declaredMime.startsWith('video/')?declaredMime:name.endsWith('.mkv')?'video/x-matroska':name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':'video/mp4';
@@ -2958,7 +2989,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           final post=edition.isEmpty?typed:_editionPosts[edition];
           if(post==null||post['chat_id'] is! int||post['id'] is! int)return false;
           final fresh=await _td.request('getMessage',{'chat_id':post['chat_id'],'message_id':post['id']},const Duration(seconds:8));
-          if(!_valid||generation!=_videoOpenGeneration||fresh['id']!=post['id']||fresh['can_be_saved']!=true)return false;
+          if(!_valid||generation!=_videoOpenGeneration||fresh['id']!=post['id']||fresh['chat_id']!=post['chat_id'])return false;
+          if(!await _telegramPlaybackPermitted(fresh)||!_valid||generation!=_videoOpenGeneration)return false;
           return _videoFile(fresh)?['id']==_videoFile(post)?['id'];
         },
         telegramHistoryPoster:()async{
@@ -3021,9 +3053,24 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }catch(e){
       if (!_valid || generation != _videoOpenGeneration) return;
       await _closeVideo();
-      if(_valid && _videoOpenGeneration == generation + 1)setState(()=>_status=e is StateError&&e.message.toString().startsWith('Telegram video access')
-        ?(widget.premiereAds?'Telegram could not open this post for your account. The channel may require membership, or the post may no longer be accessible.':'This video is not available to your Telegram account.')
-        :'Video unavailable. Check Telegram access, content permissions and device codec support. Retry or use Download if permitted.');
+      if(_valid && _videoOpenGeneration == generation + 1){
+        final reason=e is StateError?e.message.toString():'';
+        final String status;
+        if(reason.startsWith('Telegram video access')||reason=='Message unavailable'){
+          status='Telegram could not open this post for your account. Check channel access. (TG-01)';
+        }else if(reason=='Protected media'){
+          status='Telegram did not confirm permission to play this media. Check channel access or content restrictions. (TG-02)';
+        }else if(reason=='Unsupported media'||reason=='Not a video'){
+          status='This post is not a supported video or video document. (TG-03)';
+        }else if(reason=='No media file'||reason=='Media size unavailable'){
+          status='Telegram did not provide complete video file details. Retry video. (TG-04)';
+        }else if(e is TimeoutException){
+          status='Telegram did not respond in time. Retry video. (TG-05)';
+        }else{
+          status='Video could not be prepared on this device. Retry video. (TG-06)';
+        }
+        setState(()=>_status=status);
+      }
     }
   }
   @override void dispose(){
