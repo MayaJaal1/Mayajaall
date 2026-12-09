@@ -199,16 +199,27 @@ class MayaCinemaProbe {
           'This source did not provide a supported video address.',
         );
       }
-      final request =
-          http.Request('GET', uri)
-            ..followRedirects = false
-            ..headers.addAll(media.headers)
-            ..headers.addAll({
-              'Range': 'bytes=0-4095',
-              'Accept': '*/*',
-              'Accept-Encoding': 'identity',
-            });
-      final response = await client.send(request);
+      Future<http.StreamedResponse> requestPrefix({required bool ranged}) {
+        final request = http.Request('GET', uri)
+          ..followRedirects = false
+          ..headers.addAll(media.headers)
+          ..headers.addAll({
+            'Accept': '*/*',
+            'Accept-Encoding': 'identity',
+          });
+        request.headers.removeWhere((key, _) => key.toLowerCase() == 'range');
+        if (ranged) request.headers['Range'] = 'bytes=0-4095';
+        return client.send(request);
+      }
+      var response = await requestPrefix(ranged: true);
+      // Some authorized origins do not implement HTTP byte ranges. Try a
+      // normal GET once, still inspecting only a bounded prefix below.
+      // Never retry an authentication or access denial this way.
+      if (response.statusCode == 416 ||
+          response.statusCode == 501) {
+        await response.stream.listen((_) {}).cancel();
+        response = await requestPrefix(ranged: false);
+      }
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers['location'];
         await response.stream.listen((_) {}).cancel();
