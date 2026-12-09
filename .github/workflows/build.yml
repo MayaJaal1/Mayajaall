@@ -6,6 +6,7 @@ name: Build MayaJaal APK
     - fix/playback-v17
     - fix/playback-v18
     - telegram-native-playback
+    - fix/ota-legacy-1095
   workflow_dispatch:
     inputs:
       update_mode:
@@ -43,9 +44,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && 'shorebird_patch') || ((contains(github.event.head_commit.message, '[ota-validation]') || contains(github.event.head_commit.message, '[native-branding]')) && 'shorebird_release') || (github.ref == 'refs/heads/main' && 'shorebird_patch') || 'apk' }}
-      MAYA_PATCH_RELEASE: ${{ inputs.patch_release || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && '1.8.2+1092') || vars.MAYA_OTA_RELEASE_VERSION || '1.8.2+1095' }}
-      MAYA_PATCH_TRACK: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && 'stable') || inputs.patch_track) || 'staging' }}
+      MAYA_UPDATE_MODE: ${{ (github.ref == 'refs/heads/fix/ota-legacy-1095' && 'shorebird_patch') || inputs.update_mode || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && 'shorebird_patch') || ((contains(github.event.head_commit.message, '[ota-validation]') || contains(github.event.head_commit.message, '[native-branding]')) && 'shorebird_release') || (github.ref == 'refs/heads/main' && 'shorebird_patch') || 'apk' }}
+      MAYA_PATCH_RELEASE: ${{ (github.ref == 'refs/heads/fix/ota-legacy-1095' && '1.8.2+1095') || inputs.patch_release || (contains(github.event.head_commit.message, '[ota-device-test-1092]') && '1.8.2+1092') || vars.MAYA_OTA_RELEASE_VERSION || '1.8.2+1095' }}
+      MAYA_PATCH_TRACK: ${{ (github.ref == 'refs/heads/fix/ota-legacy-1095' && (github.event_name == 'push' && 'stable' || inputs.patch_track)) || github.ref == 'refs/heads/main' && ((github.event_name == 'push' && 'stable') || inputs.patch_track) || 'staging' }}
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4

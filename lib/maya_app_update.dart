@@ -73,19 +73,27 @@ class MayaAppUpdate {
     try {
       await Future<void>.delayed(_checkDelay);
       if (_disposed || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      // A final local keeps null promotion valid in the dialog builder.
-      final release = await (_loadRelease?.call() ?? _fetchRelease()).catchError((Object _, StackTrace __) => null);
+      // Check for a compatible code patch without waiting on the full APK catalog.
+      // Capture errors immediately so an optional release lookup cannot block OTA.
+      final releaseFuture = (_loadRelease?.call() ?? _fetchRelease())
+          .timeout(const Duration(seconds: 15))
+          .catchError((Object _, StackTrace __) => null);
       final context = navigator.currentState?.overlay?.context;
       if (_disposed || context == null || !context.mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       if (_loadRelease == null) {
-        final installed = await _channel.invokeMethod<int>('installedBuild');
+        final installed = await _channel.invokeMethod<int>('installedBuild')
+            .timeout(const Duration(seconds: 5));
         if (_disposed || !context.mounted) return;
-        // Always check for a compatible stable OTA patch before offering an APK.
-        final equivalent = release?.equivalentBuild == installed ? release?.equivalentPatch : null;
-        final handled = await _checkSmartPatch(context, equivalentPatch: equivalent);
-        if (handled != false || release == null || _disposed || !context.mounted) return;
+        final handled = await _checkSmartPatch(context,
+            releaseFuture: releaseFuture, installedBuild: installed);
+        if (handled != false || _disposed || !context.mounted) return;
+        // The legacy maintenance track continues delivering compatible Dart fixes.
+        // The separately published 1175 native migration is optional, not an
+        // equivalent patch. Users can still obtain it from the official website.
+        if (installed == 1095 && (await releaseFuture)?.build == 1175) return;
       }
+      final release = await releaseFuture;
       if (release == null || _disposed || !context.mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       await showDialog<void>(
@@ -101,43 +109,56 @@ class MayaAppUpdate {
     }
   }
 
-  Future<bool?> _checkSmartPatch(BuildContext context, {int? equivalentPatch}) async {
+  Future<bool?> _checkSmartPatch(BuildContext context, {
+    required Future<MayaUpdateRelease?> releaseFuture, required int? installedBuild,
+  }) async {
     try {
       final updater = ShorebirdUpdater();
       if (!updater.isAvailable) return false;
-      final current = (await updater.readCurrentPatch())?.number ?? 0;
-      final status = await updater.checkForUpdate().timeout(const Duration(seconds: 12));
+      final current = (await updater.readCurrentPatch()
+          .timeout(const Duration(seconds: 5)))?.number ?? 0;
+      final next = (await updater.readNextPatch()
+          .timeout(const Duration(seconds: 5)))?.number ?? 0;
+      // A verified pending patch can be applied without another network request.
+      final pending = next > 0 && next != current;
+      final status = pending ? UpdateStatus.restartRequired
+          : await updater.checkForUpdate().timeout(const Duration(seconds: 12));
       if (_disposed || !context.mounted ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return false;
-      if (status != UpdateStatus.outdated && status != UpdateStatus.restartRequired) {
-        return equivalentPatch != null && current >= equivalentPatch;
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return null;
+      if (status == UpdateStatus.restartRequired || status == UpdateStatus.outdated) {
+        await showDialog<void>(
+          context: context, barrierDismissible: false,
+          barrierColor: Colors.black.withOpacity(.65),
+          builder: (_) => _MayaSmartPatchDialog(updater: updater,
+              downloaded: status == UpdateStatus.restartRequired),
+        );
+        return true;
       }
-      final next = (await updater.readNextPatch())?.number ?? 0;
-      if (status == UpdateStatus.restartRequired && next == current) {
-        return equivalentPatch != null && current >= equivalentPatch;
-      }
-      await showDialog<void>(
-        context: context, barrierDismissible: false,
-        barrierColor: Colors.black.withOpacity(.65),
-        builder: (_) => _MayaSmartPatchDialog(updater: updater,
-            downloaded: status == UpdateStatus.restartRequired),
-      );
-      return true;
-    } catch (_) { /* A failed OTA check is not proof that a full APK is needed. Retry on next foreground. */ return null; }
+      final release = await releaseFuture;
+      final equivalent = release?.equivalentBuild == installedBuild
+          ? release?.equivalentPatch : null;
+      return equivalent != null && current >= equivalent;
+    } catch (error) {
+      debugPrint('MayaJaal smart patch check unavailable: $error');
+      // A network or Shorebird error alone is not evidence of a required APK.
+      // But independently validated, newer official releases must remain visible.
+      // If the APK is known to be equivalent to a patch for this installed base,
+      // defer the full download until the patch status can be established.
+      if (_disposed || !context.mounted ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return null;
+      final release = await releaseFuture;
+      if (release == null || installedBuild == null ||
+          release.build <= installedBuild ||
+          release.equivalentBuild == installedBuild) return null;
+      return false;
+    }
   }
 
   Future<MayaUpdateRelease?> _fetchRelease() async {
       final build = await _channel.invokeMethod<int>('installedBuild');
       if (build == null) return null;
-      final cache = await mayaUpdateDirectory();
-      if (await cache.exists()) {
-        await for (final file in cache.list()) {
-          final m = RegExp(r'^maya-(\d+)\.apk(?:\.part)?$').firstMatch(file.uri.pathSegments.last);
-          if (file is File && m != null && int.parse(m[1]!) <= build) {
-            try { await file.delete(); } catch (_) {}
-          }
-        }
-      }
+      // Cache housekeeping is optional and must not suppress release discovery.
+      unawaited(_cleanOldDownloads(build));
       final response = await http.get(Uri.parse(_releaseApi), headers: {
         'Accept': 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
@@ -147,6 +168,20 @@ class MayaAppUpdate {
       if (json is! Map<String, dynamic>) return null;
       return MayaUpdateRelease.parse(json, build);
   }
+
+  Future<void> _cleanOldDownloads(int build) async {
+    try {
+      final cache = await mayaUpdateDirectory();
+      if (!await cache.exists()) return;
+      await for (final file in cache.list()) {
+        final m = RegExp(r'^maya-(\d+)\.apk(?:\.part)?$').firstMatch(file.uri.pathSegments.last);
+        if (file is File && m != null && int.parse(m[1]!) <= build) {
+          try { await file.delete(); } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
 }
 
 Future<Directory> mayaUpdateDirectory() async {
@@ -534,10 +569,16 @@ class _MayaSmartPatchDialogState extends State<_MayaSmartPatchDialog> {
     try {
       if (!_ready) {
         await widget.updater.update();
-        final state = await widget.updater.checkForUpdate();
+        final current = (await widget.updater.readCurrentPatch())?.number ?? 0;
+        final next = (await widget.updater.readNextPatch())?.number ?? 0;
         if (!mounted) return;
-        if (state == UpdateStatus.upToDate) { Navigator.of(context).pop(); return; }
-        if (state != UpdateStatus.restartRequired) throw StateError('Patch is not ready');
+        if (next <= 0 || next == current) {
+          final state = await widget.updater.checkForUpdate()
+              .timeout(const Duration(seconds: 12));
+          if (!mounted) return;
+          if (state == UpdateStatus.upToDate) { Navigator.of(context).pop(); return; }
+          if (state != UpdateStatus.restartRequired) throw StateError('Patch is not ready');
+        }
         setState(() => _ready = true);
       }
       await _restart();
