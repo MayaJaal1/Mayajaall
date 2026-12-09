@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:mayajaal/maya_cinema_media.dart';
 import 'package:mayajaal/maya_ads.dart';
 
@@ -83,6 +85,36 @@ void main() {
     final media = MayaCinemaMedia.fromEvent(event(url: 'https://media.example.com/playlist?id=example'))!;
     expect(media.format, 'hls');
     expect(media.url.path, '/playlist');
+  });
+  test('video probe retries a range-incompatible server with a bounded normal GET', () async {
+    final calls = <http.Request>[];
+    final client = MockClient((request) async {
+      calls.add(request);
+      if (calls.length == 1) return http.Response('', 416);
+      return http.Response.bytes([0,0,0,24,102,116,121,112,105,115,111,109], 200,
+        headers: {'content-length': '12'});
+    });
+    try {
+      final media = await MayaCinemaProbe.verify(
+        MayaCinemaMedia(url: Uri.parse('https://media.example.com/video.mp4')), client: client);
+      expect(media.format, 'mp4');
+      expect(calls.length, 2);
+      expect(calls.first.headers.entries.firstWhere((entry) => entry.key.toLowerCase() == 'range').value, 'bytes=0-4095');
+      expect(calls.last.headers.keys.any((key) => key.toLowerCase() == 'range'), isFalse);
+    } finally { client.close(); }
+  });
+  test('video probe does not retry an access denial', () async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      return http.Response('', 403);
+    });
+    try {
+      await expectLater(MayaCinemaProbe.verify(
+        MayaCinemaMedia(url: Uri.parse('https://media.example.com/video.mp4')), client: client),
+        throwsA(isA<MayaCinemaSourceException>()));
+      expect(calls, 1);
+    } finally { client.close(); }
   });
   test('ad breaks follow foreground watch time once each, independent of seeks', () {
     final schedule = MayaVideoAdSchedule();
