@@ -2277,6 +2277,20 @@ Map<String,dynamic> _premiereDisplayRow(Map row) {
   return Map<String,dynamic>.from(row);
 }
 
+Future<String?> _premiereOfficialArtwork(Map<String,dynamic> row) async {
+  final user=FirebaseAuth.instance.currentUser;
+  final id=row['id'];
+  if(user==null||row['draft']==true||id is! String||!RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(id))return null;
+  try {
+    final uri=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'artwork':id});
+    final response=await _mayaCatalogRequest(user,(token)=>http.get(uri,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:8))).timeout(const Duration(seconds:10));
+    if(FirebaseAuth.instance.currentUser?.uid!=user.uid||response.statusCode!=200||response.bodyBytes.length>4096)return null;
+    final data=jsonDecode(response.body);
+    final poster=data is Map&&data['success']==true&&data['poster'] is String?Uri.tryParse(data['poster'] as String):null;
+    return _PremierePublicArtworkCache.allowed(poster)?poster.toString():null;
+  }catch(_){return null;}
+}
+
 Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   final editorial=Uri.tryParse(row['editorialPoster']?.toString()??'');
   if(editorial!=null&&editorial.scheme=='https'&&editorial.port==443&&editorial.userInfo.isEmpty&&!editorial.hasQuery&&!editorial.hasFragment&&
@@ -2302,6 +2316,8 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
       }
       final verifiedArtwork=await mayaPremiereTvmazePoster(row);
       if(verifiedArtwork!=null)return verifiedArtwork;
+      final officialArtwork=await _premiereOfficialArtwork(row);
+      if(officialArtwork!=null)return officialArtwork;
       final candidates = <Map<String,dynamic>>[];
       void collect(MayaCatalogPage page) {
         candidates.addAll(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
@@ -2429,7 +2445,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
             });
           if(Uri.tryParse(online)?.host=='static.tvmaze.com'){
             return Stack(fit:StackFit.expand,children:[image,Positioned(left:4,bottom:4,child:InkWell(
-              onTap:()=>launchUrl(Uri.https('www.tvmaze.com','/shows/${mayaPremiereTvmazeId(widget.row)}'),mode:LaunchMode.externalApplication),
+              onTap:()=>launchUrl(Uri.https('www.tvmaze.com',mayaPremiereTvmazeId(widget.row)==null?'/':'/shows/${mayaPremiereTvmazeId(widget.row)}'),mode:LaunchMode.externalApplication),
               child:const ColoredBox(color:Colors.black87,child:Padding(padding:EdgeInsets.all(3),child:Text('TVmaze',style:TextStyle(fontSize:8,color:Colors.white70))))))]);
           }
           return image;
