@@ -1688,7 +1688,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       await _loadPremiereDeletions(user.uid);
       Future<http.Response> request(String kind)=>_mayaCatalogRequest(user,(token)=>http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{
         'category':kind,'q':query,'page':'$page',
-        if(ownerPreview)'view':'owner' else 'ready':'1',if(!ownerPreview)'sort':'release',if(!ownerPreview)'grouped':'1',
+        if(ownerPreview)'view':'owner' else 'ready':'1',if(!ownerPreview)'sort':'latest',if(!ownerPreview)'grouped':'1',
       }),headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:20)));
       // Prefer separate categories, but retry the public combined feed if
       // parallel first-page requests time out or encounter a transient error.
@@ -1761,6 +1761,10 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         _ownerAvailable = data['ownerPreviewAvailable'] == true;
         if (!more) _rows.clear();
         final combined=mayaPremiereGroupRows([..._rows,...rows]);
+        if(!_ownerPreview){
+          int stamp(Map row)=>row['publishedAt'] is num?(row['publishedAt'] as num).toInt():0;
+          combined.sort((a,b){final order=stamp(b).compareTo(stamp(a));return order!=0?order:a['id'].toString().compareTo(b['id'].toString());});
+        }
         _rows..clear()..addAll(combined);
         final next = data['nextPage'];
         _nextPage = next is int && next > page ? next : null;
@@ -2424,12 +2428,25 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
         if(FirebaseAuth.instance.currentUser?.uid != widget.uid) {
           return const Center(child: Icon(Icons.movie_outlined));
         }
+        Widget placeholder()=>ColoredBox(
+          color:AppThemes.kCardBg,
+          child:Center(child:Padding(padding:const EdgeInsets.all(6),child:Column(
+            mainAxisSize:MainAxisSize.min,
+            children:[
+              Icon(Icons.movie_outlined,color:AppThemes.kGreen,size:widget.height<90?18:28),
+              const SizedBox(height:4),
+              Text(widget.row['title']?.toString()??'Video',textAlign:TextAlign.center,
+                maxLines:widget.height<90?1:3,overflow:TextOverflow.ellipsis,
+                style:TextStyle(color:Colors.white70,fontSize:widget.height<90?9:12,fontWeight:FontWeight.w600)),
+            ],
+          ))),
+        );
         Widget fallback() => FutureBuilder<Uint8List?>(future:_image,initialData:_mayaPremiereThumbnails.peek(uid:widget.uid,id:widget.id,version:widget.version,ownerPreview:widget.ownerPreview),builder:(context,snapshot){
           if(FirebaseAuth.instance.currentUser?.uid != widget.uid)return const SizedBox.shrink();
           final data=snapshot.data;
-          if(data==null)return const Center(child:Icon(Icons.movie_outlined,color:Colors.white38));
+          if(data==null)return placeholder();
           return Image.memory(data,fit:widget.fit,cacheWidth:500,gaplessPlayback:true,
-            errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined,color:Colors.white38)));
+            errorBuilder:(_,__,___)=>placeholder());
         });
         final online=poster.data;
         // Internet artwork wins even when Telegram supplies valid thumbnail bytes.
