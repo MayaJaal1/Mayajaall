@@ -914,6 +914,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           'system_version':'','application_version':'MayaJaal',
         });
       }else if(state=='authorizationStateWaitPhoneNumber'){
+        _autoJoinAtLogin=false;_pendingAutoJoinChoice=null;
         unawaited(_loadCountries());
         _prefillTelegramPhone();
         if(_valid)setState(()=>_status='Choose your country and enter your mobile number.');
@@ -924,6 +925,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           _status = '';
         });
       }else if(state=='authorizationStateReady'){
+        await _storePremiereLoginChoice();
+        if(!_valid||_td.auth!='authorizationStateReady')return;
         if(_browse) {
           await _restoreSearchPreferences();
           if(_valid)await _loadChats();
@@ -975,6 +978,37 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   }
   final _lastName = TextEditingController();
   bool _acceptedTelegramTerms = false;
+  bool _autoJoinAtLogin=false;
+  bool? _pendingAutoJoinChoice;
+  String _premiereAutoJoinKey(int account)=>'maya.telegram.premiere.autojoin.v1.'+widget.uid+'.'+account.toString();
+
+  Future<String?> _currentPremiereAutoJoinKey() async {
+    final session=_td;
+    if(!_valid||session.auth!='authorizationStateReady')return null;
+    final me=await session.request('getMe',const {},const Duration(seconds:8));
+    if(!_valid||!identical(session,_td)||session.auth!='authorizationStateReady'||me['id'] is! int)return null;
+    return _premiereAutoJoinKey(me['id'] as int);
+  }
+  Future<bool> _premiereAutoJoinEnabled() async {
+    try{
+      final key=await _currentPremiereAutoJoinKey();
+      if(key==null)return false;
+      final prefs=await SharedPreferences.getInstance();
+      await prefs.reload();
+      return _valid&&_td.auth=='authorizationStateReady'&&prefs.getBool(key)==true;
+    }catch(_){return false;}
+  }
+  Future<void> _storePremiereLoginChoice() async {
+    final choice=_pendingAutoJoinChoice;
+    _pendingAutoJoinChoice=null;
+    if(choice==null)return;
+    try{
+      final key=await _currentPremiereAutoJoinKey();
+      if(key==null)return;
+      final prefs=await SharedPreferences.getInstance();
+      if(_valid&&_td.auth=='authorizationStateReady')await prefs.setBool(key,choice);
+    }catch(_){}
+  }
 
   void _prefillTelegramPhone() {
     final verified = FirebaseAuth.instance.currentUser?.phoneNumber;
@@ -1149,6 +1183,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       case 'authorizationStateWaitPhoneNumber':
         final number=MayaTelegramUi.phone(value,_country.dial);
         if(number==null){setState(()=>_status='Enter a valid international mobile number.');return;}
+        _pendingAutoJoinChoice=_autoJoinAtLogin;
         type='setAuthenticationPhoneNumber'; fields={'phone_number':number,'settings':null};break;
       case 'authorizationStateWaitRegistration':
         if (!_acceptedTelegramTerms) return;
@@ -2917,8 +2952,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     try{info=await resolve();}catch(_){}
     if(!active())throw StateError('Screen closed');
     if(info?['message'] is Map)return info!;
-    // Only Premiere's verified public post references may offer a join.
-    // Never join silently, join a private channel, or bypass a ban/approval.
+    // Only verified public Premiere posts and a prior, revocable opt-in
+    // may trigger automatic membership. Never join private or banned chats.
     final link=Uri.tryParse(widget.messageUrl);
     if(!widget.premiereAds||widget.premiereInitialId.isEmpty||link==null||
        link.scheme!='https'||link.host!='t.me'||link.hasPort||link.userInfo.isNotEmpty||link.hasQuery||link.hasFragment||
@@ -2935,17 +2970,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(!active()||membership is! Map||membership['@type']!='chatMemberStatusLeft'||
        group['is_channel']!=true)throw StateError('Telegram video access unavailable');
     if(!context.mounted||ModalRoute.of(context)?.isCurrent!=true)throw StateError('Screen closed');
-    final name=chat['title']?.toString().trim()??'';
-    final agreed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-      title:const Text('Join channel and play?'),
-      content:Text('This video may require membership in '+(name.isEmpty?'@'+username:name+' (@'+username+')')+'. Joining adds the channel to your Telegram account. You can leave it later.'),
-      actions:[
-        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
-        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Join & play')),
-      ],
-    ));
+    if(!await _premiereAutoJoinEnabled())throw StateError('Telegram auto join disabled');
     if(!active()||ModalRoute.of(context)?.isCurrent!=true)throw StateError('Screen closed');
-    if(agreed!=true)throw StateError('Telegram join cancelled');
     setState(()=>_status='Joining channel…');
     try{await _td.request('joinChat',{'chat_id':chatId},const Duration(seconds:15));}
     catch(_){throw StateError('Telegram join unavailable');}
@@ -3099,8 +3125,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(_valid && _videoOpenGeneration == generation + 1){
         final reason=e is StateError?e.message.toString():'';
         final String status;
-        if(reason=='Telegram join cancelled'){
-          status='Channel not joined. You can retry or go back.';
+        if(reason=='Telegram auto join disabled'){
+          status='This video requires channel access. You can enable automatic Premiere channel joining in MayaGram Settings.';
         }else if(reason=='Telegram join unavailable'){
           status='Telegram did not confirm channel membership. Approval may be required. (TG-07)';
         }else if(reason.startsWith('Telegram video access')||reason=='Message unavailable'){
@@ -3264,6 +3290,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               onPressed: _busy ? null : _chooseTelegramPhone,
               icon: const Icon(Icons.sim_card_outlined),
               label: const Text('Use device phone number'),
+            ),
+            if(phone)CheckboxListTile(
+              contentPadding:EdgeInsets.zero,
+              controlAffinity:ListTileControlAffinity.leading,
+              value:_autoJoinAtLogin,
+              onChanged:_busy?null:(value)=>setState(()=>_autoJoinAtLogin=value==true),
+              title:const Text('Automatically join Premiere channels'),
+              subtitle:const Text('Optional. When you tap a Premiere poster, MayaGram may join its public Telegram channel if needed for playback. This adds a channel to your Telegram account. Turn off anytime in MayaGram Settings.'),
             ),
             if (registration) ...[
               const SizedBox(height: 12),
