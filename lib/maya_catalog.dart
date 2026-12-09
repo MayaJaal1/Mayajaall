@@ -954,7 +954,6 @@ class _MayaDirectMediaScreenState extends State<_MayaDirectMediaScreen> {
     ]),
   );
 }
-}
 
 class _MayaOpenFilmsScreen extends StatefulWidget {
   const _MayaOpenFilmsScreen();
