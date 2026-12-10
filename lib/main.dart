@@ -7973,6 +7973,10 @@ class StreamPreviewScreen extends StatefulWidget {
   // Local Telegram streams are scoped to the current native session and never
   // enter the link resolver, persistent history, or sharing workflow.
   final NativeVideoPlayerScreen? localTelegramPlayer;
+  final bool localTelegramPending;
+  final String localTelegramError;
+  final VoidCallback? retryLocalTelegram;
+  final String localTelegramLanguage;
   final Widget? telegramPoster;
   final Future<void> Function(BuildContext)? onTelegramShare;
   final String localTelegramPoster, localTelegramDetails, localTelegramQuality, localTelegramDuration;
@@ -7982,12 +7986,13 @@ class StreamPreviewScreen extends StatefulWidget {
   final VoidCallback? retryReferral;
   const StreamPreviewScreen({super.key, required this.targetUrl, this.catalogReferral,
     this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio})
-    :resolvingReferral=false,referralError='',retryReferral=null,localTelegramPlayer=null,telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
-  const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen player,
+    :resolvingReferral=false,referralError='',retryReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
+  const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen? player,
+    this.initialTitle='',this.localTelegramPending=false,this.localTelegramError='',this.retryLocalTelegram,this.localTelegramLanguage='',
     this.telegramPoster,this.onTelegramShare,this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
-    :resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialTitle='',initialThumbnail='',preferredAudio=null;
+    :resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialThumbnail='',preferredAudio=null;
   const StreamPreviewScreen.referral({super.key,required this.resolvingReferral,this.referralError='',this.retryReferral})
-    :targetUrl='',initialTitle='MayaJaal Video',initialThumbnail='',preferredAudio=null,catalogReferral=null,localTelegramPlayer=null,telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
+    :targetUrl='',initialTitle='MayaJaal Video',initialThumbnail='',preferredAudio=null,catalogReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
 }
@@ -7995,11 +8000,12 @@ class StreamPreviewScreen extends StatefulWidget {
 class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver, MayaResumeRoute<StreamPreviewScreen> {
   @override
-  Map<String,dynamic> get resumePlace => widget.localTelegramPlayer != null
+  Map<String,dynamic> get resumePlace => _localTelegram
     ? {'type':'tab','tab':mayaResumeObserver.tab}
     : {'type':'preview','source':widget.targetUrl,'title':_videoTitle,
        'poster':_thumbnailUrl,'audio':widget.preferredAudio,'tab':mayaResumeObserver.tab,
        if (widget.catalogReferral != null) 'catalogReferral': widget.catalogReferral};
+  bool get _localTelegram=>widget.localTelegramPending||widget.localTelegramPlayer!=null;
   String _streamUrl = '';
   String _videoTitle = 'MayaJaal Video';
   String _uploaderName = '@mayajaal';
@@ -8083,13 +8089,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       _resolveError = widget.referralError;
       return;
     }
-    final local=widget.localTelegramPlayer;
-    if(local!=null){
-      _videoTitle=local.title;
-      _uploaderName=local.uploader;
-      _videoSize=widget.localTelegramDetails;
-      _previewQuality=widget.localTelegramQuality;
-      _previewDuration=widget.localTelegramDuration;
+    if(_localTelegram){
+      _syncLocalTelegramPreview();
       _startCountdown();
       return;
     }
@@ -8142,6 +8143,24 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       unawaited(_loadCachedMayaPreview());
       unawaited(_secureInit());
     }
+  }
+
+  void _syncLocalTelegramPreview(){
+    final local=widget.localTelegramPlayer;
+    _videoTitle=local?.title??(widget.initialTitle.isEmpty?'Telegram video':widget.initialTitle);
+    _uploaderName=local?.uploader??'Telegram';
+    _videoSize=widget.localTelegramDetails;
+    _previewQuality=widget.localTelegramQuality;
+    _previewDuration=widget.localTelegramDuration;
+    _previewLanguage=widget.localTelegramLanguage;
+    _resolveError=widget.localTelegramError;
+    _isResolving=local==null&&_resolveError.isEmpty;
+  }
+
+  @override
+  void didUpdateWidget(covariant StreamPreviewScreen oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(widget.localTelegramPending)_syncLocalTelegramPreview();
   }
 
   Future<void> _loadCachedMayaPreview() async {
@@ -8494,6 +8513,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       }
       return;
     }
+    if(_localTelegram)return;
     if (_isCinema) {
       setState(() => _loadingPlayback = true);
       try {
@@ -8612,11 +8632,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   @override
   Widget build(BuildContext context) {
     final referralPlaceholder=widget.resolvingReferral||widget.referralError.isNotEmpty;
-    final canPlay=!referralPlaceholder&&_isReadyToPlay&&(_isCinema||widget.localTelegramPlayer!=null||(!_isResolving&&_resolveError.isEmpty&&_streamUrl.isNotEmpty));
+    final canPlay=!referralPlaceholder&&_isReadyToPlay&&(_localTelegram ? widget.localTelegramPlayer!=null&&_resolveError.isEmpty : (_isCinema||(!_isResolving&&_resolveError.isEmpty&&_streamUrl.isNotEmpty)));
     return Scaffold(
       backgroundColor:AppThemes.kBg,
       appBar:AppBar(title:const MayaBrandTitle(section:'Preview'),actions:[
-        if(!referralPlaceholder&&(widget.localTelegramPlayer==null || widget.onTelegramShare!=null)) IconButton(tooltip:'Share video',icon:const Icon(Icons.share_outlined),onPressed:_shareStreamDirect),
+        if(!referralPlaceholder&&(!_localTelegram || widget.onTelegramShare!=null)) IconButton(tooltip:'Share video',icon:const Icon(Icons.share_outlined),onPressed:_shareStreamDirect),
         IconButton(tooltip:'Home',icon:const Icon(Icons.home_outlined),onPressed:_goToHome),
       ]),
       body:SafeArea(child:SingleChildScrollView(
@@ -8628,7 +8648,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             child:ClipRRect(borderRadius:BorderRadius.circular(14),child:AspectRatio(aspectRatio:16/9,
             child:Stack(fit:StackFit.expand,children:[
               const ColoredBox(color:Colors.black),
-              if(widget.localTelegramPlayer!=null)
+              if(_localTelegram)
                 (widget.telegramPoster ?? (widget.localTelegramPoster.isNotEmpty
                   ?Image.file(File(widget.localTelegramPoster),fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38)))
                   :const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38))))
@@ -8672,13 +8692,15 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               _previewDetailFact(Icons.language,'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
               if(_videoAge.isNotEmpty)...[const SizedBox(height:14),_previewDetailFact(Icons.calendar_today_outlined,'Uploaded',_videoAge)],
             ])),
-          if(!referralPlaceholder&&(widget.localTelegramPlayer==null || widget.onTelegramShare!=null))...[
+          if(!referralPlaceholder&&(!_localTelegram || widget.onTelegramShare!=null))...[
             const SizedBox(height:12),
             OutlinedButton.icon(onPressed:_shareStreamDirect,icon:const Icon(Icons.share_outlined),label:const Text('SHARE VIDEO')),
           ],
           const SizedBox(height:12),
           if(!referralPlaceholder&&(widget.localTelegramPlayer==null||widget.localTelegramPlayer!.telegramAdsAllowed)) const MayaAdSlot(key:ValueKey('waiting_above_play')),
           const SizedBox(height:8),
+          if(widget.localTelegramError.isNotEmpty&&widget.retryLocalTelegram!=null)
+            OutlinedButton.icon(onPressed:widget.retryLocalTelegram,icon:const Icon(Icons.refresh),label:const Text('RETRY VIDEO')),
           if(widget.referralError.isNotEmpty && widget.retryReferral!=null)
             OutlinedButton.icon(onPressed:widget.retryReferral,icon:const Icon(Icons.refresh),label:const Text('RETRY VIDEO')),
           if (!referralPlaceholder && _resolveError.isNotEmpty && !_isResolving &&
