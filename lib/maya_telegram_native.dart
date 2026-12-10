@@ -3279,6 +3279,19 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     super.dispose();
   }
   @override Widget build(BuildContext context){
+    // Keep the normal Telegram login/error UI, but do not flash the login
+    // screen when a signed-in Premiere viewer is simply resolving a video.
+    if(widget.premiereAds&&!_browse&&_state=='authorizationStateReady'&&(_opening||_waitingSession)){
+      return Scaffold(
+        backgroundColor:AppThemes.kBg,
+        appBar:AppBar(title:const Text('MayaJaal Preview')),
+        body:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+          const CircularProgressIndicator(),
+          const SizedBox(height:12),
+          Text(widget.title, maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center),
+        ])),
+      );
+    }
     final phone=_state=='authorizationStateWaitPhoneNumber';
     final smsOtp = _state == 'authorizationStateWaitCode' && _td.smsCodeExpected;
     final telegramOtp = _state == 'authorizationStateWaitCode' && _td.telegramCodeExpected;
