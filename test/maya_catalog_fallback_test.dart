@@ -17,7 +17,7 @@ void main(){
       '<button class="server-chip" data-url="https://rozgarlelo.modiplay.xyz/player?id=$id" data-server-index="0"><span class="server-name">Cineverse</span></button></div>',200)));
   test('an unavailable provider can use the same published movie with the requested audio',() async {
     final detail=await repository().matchingDetail(original(),source:source,audioLanguage:'hi');
-    expect(detail?.title.uri.toString(),'https://m1.multimovies.courses/movie/sample');
+    expect(detail?.title.uri.toString(),'https://m1.multimovies.bar/movie/sample');
     expect(detail?.externalId,'123');expect(detail?.servers,isNotEmpty);
   });
   test('matching names and years never override a conflicting public movie ID',() async {
@@ -81,7 +81,7 @@ void main(){
       return cinemaResponse('<h1 class="cinejoy-detail-title">Sample</h1>', 200);
     }));
     final detail = await repo.detail(old);
-    expect(requests, [old, current]);
+    expect(requests, [current]);
     expect(detail.title.uri, current);
     expect(MayaCatalogSource.isWatchUri(current), isTrue);
     expect(MayaCatalogSource.isWatchUri(current.replace(host: 'm1.multimovies.bar.example.invalid')), isFalse);

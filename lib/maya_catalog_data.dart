@@ -31,8 +31,31 @@ extension MayaCatalogKindLabel on MayaCatalogKind {
 class MayaCatalogSource {
   static final base = Uri.parse(const String.fromEnvironment(
     'MAYAJAAL_CATALOG_BASE',
-    defaultValue: 'https://m1.multimovies.courses',
+    defaultValue: 'https://m1.multimovies.bar',
   ));
+
+  static const networks = <String, String>{
+    'netflix': 'Netflix', 'disney-hotstar': 'Jio Hotstar',
+    'jio-ott': 'Jio OTT', 'zee-5': 'ZEE5',
+    'sony-liv': 'Sony LIV', 'amazon-prime': 'Prime Video',
+  };
+
+  /// Keep saved links usable without depending on the retired host.
+  static Uri canonicalUri(Uri uri) => uri.host == 'm1.multimovies.courses'
+      ? uri.replace(host: 'm1.multimovies.bar') : uri;
+
+  static bool isCatalogUri(Uri? uri) {
+    if (uri == null || !sameOrigin(uri) || uri.hasFragment) return false;
+    final path = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (path.length == 2 && path[0] == 'provider') return networks.containsKey(path[1]);
+    return path.length == 1 && path[0] == 'catalog' &&
+        (!uri.queryParameters.containsKey('provider') ||
+         networks.containsKey(uri.queryParameters['provider']));
+  }
+
+  static String providerForUri(Uri uri) => !isCatalogUri(uri) ? '' :
+      uri.pathSegments.first == 'provider' ? uri.pathSegments[1] :
+      uri.queryParameters['provider'] ?? '';
 
   static String siteHost(String host) => switch (host) {
     'm1.multimovies.courses' => 'm1.multimovies.bar',
@@ -64,9 +87,14 @@ class MayaCatalogSource {
     String query = '',
     int page = 1,
     Uri? origin,
+    String provider = '',
   }) {
+    if (provider.isNotEmpty && !networks.containsKey(provider)) {
+      throw const MayaCatalogException('This provider is unavailable.');
+    }
     final q = query.trim();
     return (origin ?? base).replace(path: '/catalog', fragment: '', queryParameters: {
+      if (provider.isNotEmpty) 'provider': provider,
       if (kind.sourceValue.isNotEmpty) 'type': kind.sourceValue,
       if (q.isNotEmpty) 'q': q.length > 200 ? q.substring(0, 200) : q,
       'sort': 'latest',
@@ -292,7 +320,8 @@ class MayaCatalogParser {
       if (href == null) continue;
       final target = uri.resolve(href);
       if (!MayaCatalogSource.isWatchUri(target, uri) ||
-          target.pathSegments.length != 6) continue;
+          target.pathSegments.length != 6 ||
+          target.pathSegments.take(2).join('/') != uri.pathSegments.take(2).join('/')) continue;
       final p = target.pathSegments;
       episodes.putIfAbsent(target.path, () => MayaCatalogEpisode(
         uri: target, season: int.parse(p[3]), number: int.parse(p[5]),
@@ -303,14 +332,16 @@ class MayaCatalogParser {
       ));
     }
     final servers = <MayaCatalogServer>[];
+    final serverIndices = <int>{};
     for (final chip in doc.querySelectorAll('#playerServerGrid .server-chip[data-url]')) {
       final address = Uri.tryParse(chip.attributes['data-url'] ?? '');
       final index = int.tryParse(chip.attributes['data-server-index'] ?? '');
       final name = _clean(chip.querySelector('.server-name')?.text);
-      if (address == null || address.scheme != 'https' || address.userInfo.isNotEmpty ||
-          address.host.isEmpty || index == null || index < 0 || index > 99 ||
-          name.isEmpty) continue;
-      servers.add(MayaCatalogServer(index, name, address));
+      final safe = address == null ? null : MayaCatalogProviders.publicMediaUri(address.toString(), uri);
+      if (safe == null || index == null || index < 0 || index > 99 ||
+          name.isEmpty || !serverIndices.add(index)) continue;
+      servers.add(MayaCatalogServer(index, name, safe,
+          direct: MayaCatalogProviders.direct(safe)));
     }
     return MayaCatalogDetail(
       title: MayaCatalogTitle(
@@ -338,8 +369,18 @@ class MayaCatalogParser {
 
 class MayaCatalogRepository {
   static final shared = MayaCatalogRepository();
+  static final _networkRepositories = <String, MayaCatalogRepository>{};
+  static MayaCatalogRepository forProvider(String provider) {
+    if (provider.isEmpty) return shared;
+    if (!MayaCatalogSource.networks.containsKey(provider)) {
+      throw const MayaCatalogException('This provider is unavailable.');
+    }
+    return _networkRepositories.putIfAbsent(provider,
+        () => MayaCatalogRepository(provider: provider));
+  }
   final http.Client _client;
   final Uri origin;
+  final String provider;
   final bool persist;
   final bool additionalSources;
   static Future<String> Function(Uri)? renderDocument;
@@ -359,22 +400,29 @@ class MayaCatalogRepository {
   Future<void>? _hydrateFeed;
   Timer? _saveFeed;
   MayaCatalogRepository({
-    http.Client? client, Uri? origin, this.persist = true, DateTime Function()? clock,
+    http.Client? client, Uri? origin, this.persist = true, this.provider = '', DateTime Function()? clock,
     bool? includeAdditionalSources,
   }) : _client = client ?? http.Client(),
        origin = origin ?? MayaCatalogSource.base,
-       additionalSources = includeAdditionalSources ?? (client == null && origin == null),
+       additionalSources = provider.isEmpty && (includeAdditionalSources ?? (client == null && origin == null)),
        now = clock ?? DateTime.now;
+
+  MayaCatalogRepository withProvider(String value) => value == provider ? this :
+      MayaCatalogRepository(client: _client, origin: origin, persist: persist,
+          clock: now, provider: value, includeAdditionalSources: additionalSources);
 
   Stream<MayaCatalogPage> watchPage({MayaCatalogKind kind = MayaCatalogKind.all,
     String query = '', int page = 1, bool force = false, String language = ''}) =>
-      this._watchFeed(kind,query.trim(),page,force,language);
+      provider.isEmpty ? this._watchFeed(kind,query.trim(),page,force,language) :
+      this.page(kind:kind,query:query,page:page,force:force,language:language).asStream();
 
-  Uri _redirectedUri(Uri uri) => uri.replace(host: _redirectedHosts[uri.host] ?? uri.host);
+  Uri _redirectedUri(Uri uri) => MayaCatalogSource.canonicalUri(
+      uri.replace(host: _redirectedHosts[uri.host] ?? uri.host));
 
   Future<String> _get(Uri uri, {Uri? expectedOrigin}) async {
     final allowedOrigin = expectedOrigin ?? origin;
     final requested = uri;
+    uri = MayaCatalogSource.canonicalUri(uri);
     for (var redirect = 0; redirect < 4; redirect++) {
       if (!MayaCatalogSource.sameOrigin(uri, allowedOrigin)) {
         throw const MayaCatalogException('The library address is unavailable.');
@@ -415,7 +463,7 @@ class MayaCatalogRepository {
     MayaCatalogKind kind = MayaCatalogKind.all, String query = '',
     int page = 1, bool force = false, String language = '',
   }) {
-    final uri = MayaCatalogSource.catalogUri(kind: kind, query: query, page: page, origin: origin);
+    final uri = MayaCatalogSource.catalogUri(kind: kind, query: query, page: page, origin: origin, provider: provider);
     final key = uri.toString() + (language.isEmpty ? '' : '|language=$language');
     if (_pending.containsKey(key)) return _pending[key]!;
     final cached = _pages[key];
@@ -464,7 +512,7 @@ class MayaCatalogRepository {
       }
       if (_pages.length >= 40) _pages.remove(_pages.keys.first);
       _pages[key] = (now(), result);
-      if (language.isEmpty && !uri.queryParameters.containsKey('q') &&
+      if (provider.isEmpty && language.isEmpty && !uri.queryParameters.containsKey('q') &&
           !uri.queryParameters.containsKey('type') && uri.queryParameters['page'] == '1') {
         updates.add(result);
       }

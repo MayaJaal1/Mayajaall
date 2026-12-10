@@ -4,22 +4,29 @@ Color _cinemaAccent(BuildContext context) => Theme.of(context).colorScheme.prima
 
 class MayaCatalogScreen extends StatefulWidget {
   final MayaCatalogKind initialKind;
-  final String initialQuery;
+  final String initialQuery, initialProvider;
   final MayaCatalogRepository? repository;
   final bool focusSearch;
   const MayaCatalogScreen({
     super.key, this.initialKind = MayaCatalogKind.all,
-    this.initialQuery = '', this.repository,this.focusSearch=false,
+    this.initialQuery = '', this.initialProvider = '', this.repository,this.focusSearch=false,
   });
   @override
   State<MayaCatalogScreen> createState() => _MayaCatalogScreenState();
 }
 
 class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLocaleState<MayaCatalogScreen>, MayaResumeRoute<MayaCatalogScreen> {
-  @override Map<String,dynamic> get resumePlace=>{'type':'catalog','kind':_kind.name,'query':_query,'tab':mayaResumeObserver.tab};
+  @override Map<String,dynamic> get resumePlace=>{'type':'catalog','kind':_kind.name,'query':_query,'provider':_provider,'tab':mayaResumeObserver.tab};
   late final TextEditingController _search = TextEditingController(text: widget.initialQuery);
   late MayaCatalogKind _kind = widget.initialKind;
   late String _query = widget.initialQuery.trim();
+  late String _provider = MayaCatalogSource.networks.containsKey(widget.initialProvider)
+      ? widget.initialProvider : '';
+  final _providerRepositories = <String, MayaCatalogRepository>{};
+  MayaCatalogRepository get _repository => widget.repository == null
+      ? MayaCatalogRepository.forProvider(_provider)
+      : _providerRepositories.putIfAbsent(_provider,
+          () => widget.repository!.withProvider(_provider));
   String _contentLanguage = mayaCinemaContentLanguage.value;
   Timer? _debounce;
   @override
@@ -101,12 +108,41 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
         ),
       ),
       _CinemaFilters(value: _kind, onChanged: (kind) => setState(() => _kind = kind)),
+      _CinemaNetworks(value: _provider, onChanged: (value) {
+        setState(() => _provider = value); rememberPlace();
+      }),
       MayaCinemaLanguageFilter(value: _contentLanguage, onChanged: (value) => setState(() => _contentLanguage = value)),
       const MayaAdSlot(key: ValueKey('cinema_search_banner')),
       Expanded(child: MayaCatalogGrid(
-        kind: _kind, query: _query, language: _contentLanguage, repository: widget.repository,
+        kind: _kind, query: _query, language: _contentLanguage, repository: _repository,
       )),
     ]),
+  );
+}
+
+class _CinemaNetworks extends StatelessWidget {
+  final String value;
+  final ValueChanged<String> onChanged;
+  const _CinemaNetworks({required this.value, required this.onChanged});
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 44,
+    child: ListView.separated(
+      key: const ValueKey('cinema_provider_filters'),
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      itemCount: MayaCatalogSource.networks.length + 1,
+      separatorBuilder: (_, __) => const SizedBox(width: 8),
+      itemBuilder: (context, index) {
+        final provider = index == 0 ? '' : MayaCatalogSource.networks.keys.elementAt(index - 1);
+        return ChoiceChip(
+          key: ValueKey('cinema_provider_$provider'),
+          label: Text(provider.isEmpty ? 'All providers' : MayaCatalogSource.networks[provider]!),
+          selected: value == provider, showCheckmark: false,
+          onSelected: (_) => onChanged(provider),
+        );
+      },
+    ),
   );
 }
 
@@ -821,7 +857,7 @@ Future<({Uri url, bool eligible})> mayaCreateCatalogReferral(Uri source) async {
   return (url: link, eligible: signed && data['earningsEnabled'] == true);
 }
 
-Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title, {Uri? telegramPost}) async {
+Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title) async {
   final action = await showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
@@ -831,20 +867,11 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
         onTap: () => Navigator.pop(sheet, 'copy')),
       ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal link'),
         onTap: () => Navigator.pop(sheet, 'share')),
-      if (telegramPost != null)
-        ListTile(leading: const Icon(Icons.link_rounded), title: const Text('Copy Telegram post link'),
-          subtitle: telegramPost.path.startsWith('/c/') ? const Text('Members only') : null,
-          onTap: () => Navigator.pop(sheet, 'telegram')),
     ])),
   );
   if (action == null || !context.mounted) return;
   final messenger = ScaffoldMessenger.of(context);
   try {
-    if (action == 'telegram' && telegramPost != null) {
-      await Clipboard.setData(ClipboardData(text: telegramPost.toString()));
-      if (context.mounted) messenger.showSnackBar(const SnackBar(content: Text('Telegram post link copied.')));
-      return;
-    }
     final referral = await mayaCreateCatalogReferral(source);
     if (!context.mounted) return;
     if (action == 'copy') {
@@ -860,9 +887,6 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
     messenger.showSnackBar(SnackBar(
       content: Text(error is FormatException && error.source == null ? error.message :
         'MayaJaal could not create a share link right now.'),
-      action: telegramPost == null ? null : SnackBarAction(label: 'Copy Telegram link', onPressed: () {
-        unawaited(Clipboard.setData(ClipboardData(text: telegramPost.toString())));
-      }),
     ));
   }
 }
@@ -1511,7 +1535,11 @@ Future<List<Map<String,dynamic>>> _premiereMovieEditions(User user,Map<String,dy
 }
 
 Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic> row, String uid) async {
-  if(FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,row))return;
+  if(!_mayaAuthorized(uid)){
+    if(context.mounted)Navigator.of(context).popUntil((route)=>route.isFirst);
+    return;
+  }
+  if(_premiereRowDeleted(uid,row))return;
   final episodic=const {'series','anime'}.contains(row['category']);
   if(episodic&&(row['premiereGroup'] is String||row['_localEditions'] is List)&&row['_editionSelected']!=true&&row['draft']!=true){
     await _mayaOpenPremiereGroup(context,row,uid);return;
@@ -1541,7 +1569,6 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
     if(row['playbackMode']=='telegram'){
       final selected=Map<String,dynamic>.from(row);
       final id=selected['id'] as String;
-      Uri? telegramPost;
       // Open the preview before any source request; prepare only its selected
       // approved record while the visible ten-second clock runs.
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(
@@ -1564,11 +1591,10 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
           final editions=movieEditions!=null?await movieEditions:
             (selected['editions'] as List? ?? const []).whereType<Map>().map((x)=>Map<String,dynamic>.from(x)).toList();
           if(FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,selected))throw StateError('Source unavailable');
-          telegramPost=message;
           return (message.toString(),editions);
         },
         shareVideo:(page)=>_mayaCatalogShareSheet(page,Uri.https('www.mayajaal.online','/premiere/$id'),
-          selected['title']?.toString()??'MayaJaal Premiere',telegramPost:telegramPost),
+          selected['title']?.toString()??'MayaJaal Premiere'),
       )));
       return;
     }
@@ -1597,8 +1623,7 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
         premiereInitialId:row['id'] as String,
         premiereEditions:(row['editions'] as List? ?? const []).whereType<Map>().map((x)=>Map<String,dynamic>.from(x)).toList(),
         shareVideo:(context) => _mayaCatalogShareSheet(context,
-          Uri.https('www.mayajaal.online', '/premiere/${row['id']}'), row['title']?.toString() ?? 'MayaJaal Premiere',
-          telegramPost: message))));
+          Uri.https('www.mayajaal.online', '/premiere/${row['id']}'), row['title']?.toString() ?? 'MayaJaal Premiere'))));
       return;
     }
     final url=data is Map&&data['success']==true&&data['playbackUrl'] is String?Uri.tryParse(data['playbackUrl'] as String):null;
@@ -2185,7 +2210,11 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
   }
   void _open([Map<String,dynamic>? row]){
     final uid=FirebaseAuth.instance.currentUser?.uid;
-    if(row!=null&&uid!=null&&uid==_uid){
+    if(uid==null||!_mayaAuthorized(uid)){
+      Navigator.of(context).popUntil((route)=>route.isFirst);
+      return;
+    }
+    if(row!=null&&uid==_uid){
       unawaited(_mayaOpenVerifiedPremiere(context,row,uid));
       return;
     }

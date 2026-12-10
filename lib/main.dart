@@ -75,7 +75,6 @@ const int kAppCurrentVersionCode = int.fromEnvironment('MAYA_APP_BUILD_NUMBER',d
 
 const List<String> kAllowedEmailDomains = ['@gmail.com', '@googlemail.com'];
 
-const int kMinAccountAgeSeconds = 60;
 const int kMaxLoginAttempts = 5;
 const int kLoginWindowMinutes = 10;
 const String _kHmacSecret =
@@ -1965,15 +1964,6 @@ class SecurityGuard {
     return user.emailVerified == true;
   }
 
-  static bool isAccountOldEnough(
-    User user, {
-    int seconds = kMinAccountAgeSeconds,
-  }) {
-    final created = user.metadata.creationTime;
-    if (created == null) return false;
-    return DateTime.now().difference(created).inSeconds >= seconds;
-  }
-
   static Future<String?> validateUser(User user) async {
     if (!isGoogleProvider(user)) {
       return 'Only Google sign-in is allowed.';
@@ -1983,9 +1973,6 @@ class SecurityGuard {
     }
     if (!isEmailVerified(user)) {
       return 'Your Gmail is not verified by Google. Please verify and retry.';
-    }
-    if (!isAccountOldEnough(user)) {
-      return 'This account is too new. Please wait a minute and try again.';
     }
     try {
       final token = await user.getIdToken(false).timeout(const Duration(seconds: 15));
@@ -2422,6 +2409,29 @@ class MayaJaalAccount {
   }
 
   static bool get isLoggedIn => FirebaseAuth.instance.currentUser != null;
+
+  // Premiere requires an existing users/<uid> record in addition to a
+  // verified Firebase token. Confirm that record before opening protected UI.
+  static Future<void> ensureUserProfile(User user) async {
+    if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
+      throw StateError('Account changed');
+    }
+    final ref = _rtdb.child('users/${user.uid}');
+    final snapshot = await ref.get();
+    if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
+      throw StateError('Account changed');
+    }
+    if (snapshot.exists) return;
+    // Match the website's profile-only registration fields. Never initialize
+    // or overwrite balances, earnings, privileges or moderation status here.
+    await ref.update({
+      'uid': user.uid,
+      'name': user.displayName ?? 'User',
+      'email': user.email ?? '',
+      'photoURL': user.photoURL ?? '',
+      'lastLogin': DateTime.now().toUtc().toIso8601String(),
+    });
+  }
 
   static Future<void> syncUserToRTDB(User user) async {
     try {
@@ -4458,7 +4468,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   String _buildUrlFromLink(Uri uri) {
     final referralId = _mayaCatalogShareId(uri);
     if (referralId != null) return '$kBackendBaseUrl/cinema-share/$referralId';
-    if (MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri)) return uri.toString();
+    if (MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri)) return uri.toString();
     final channelId = _mayaChannelId(uri);
     if (channelId != null) return '$kBackendBaseUrl/channel/$channelId';
     String videoId = '';
@@ -4749,6 +4759,16 @@ class _AuthGateState extends State<AuthGate> {
     String? error;
     try {
       error = await SecurityGuard.fullGate(user).timeout(const Duration(seconds: 30));
+      if (error == null && mounted && generation == _generation &&
+          FirebaseAuth.instance.currentUser?.uid == user.uid) {
+        try {
+          await MayaJaalAccount.ensureUserProfile(user)
+              .timeout(const Duration(seconds: 15));
+        } catch (e) {
+          debugPrint('MayaAuth: user profile registration failed: $e');
+          error = 'Your account profile could not be registered. Check internet and retry.';
+        }
+      }
     } catch (e) {
       debugPrint('Auth gate check: $e');
       error = 'Session verification unavailable. Check internet and retry.';
@@ -5581,7 +5601,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             break;
           }
           if (uri != null &&
-              (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri))) {
+              (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri))) {
             _openedShare=true;
             Navigator.of(context).push<void>(
               MaterialPageRoute(
@@ -7707,6 +7727,7 @@ class StreamPreviewScreen extends StatefulWidget {
   final bool localTelegramPending;
   final String localTelegramError;
   final VoidCallback? retryLocalTelegram;
+  final VoidCallback? requestLocalTelegramJoin;
   final String localTelegramLanguage;
   final Widget? telegramPoster;
   final Future<void> Function(BuildContext)? onTelegramShare;
@@ -7717,13 +7738,13 @@ class StreamPreviewScreen extends StatefulWidget {
   final VoidCallback? retryReferral;
   const StreamPreviewScreen({super.key, required this.targetUrl, this.catalogReferral,
     this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio})
-    :resolvingReferral=false,referralError='',retryReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
+    :resolvingReferral=false,referralError='',retryReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen? player,
-    this.initialTitle='',this.localTelegramPending=false,this.localTelegramError='',this.retryLocalTelegram,this.localTelegramLanguage='',
+    this.initialTitle='',this.localTelegramPending=false,this.localTelegramError='',this.retryLocalTelegram,this.requestLocalTelegramJoin,this.localTelegramLanguage='',
     this.telegramPoster,this.onTelegramShare,this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
     :resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialThumbnail='',preferredAudio=null;
   const StreamPreviewScreen.referral({super.key,required this.resolvingReferral,this.referralError='',this.retryReferral})
-    :targetUrl='',initialTitle='MayaJaal Video',initialThumbnail='',preferredAudio=null,catalogReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
+    :targetUrl='',initialTitle='MayaJaal Video',initialThumbnail='',preferredAudio=null,catalogReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
 }
@@ -7754,6 +7775,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool _previewHandedOff = false;
   bool _previewForeground = true;
   final MayaPreviewClock _previewClock = MayaPreviewClock();
+  String? _previewOwnerUid;
+  bool get _previewAuthorized=>_previewOwnerUid!=null&&_mayaAuthorized(_previewOwnerUid!);
 
   String _videoSize = '';
   String _previewQuality='',_previewDuration='',_previewLanguage='';
@@ -7797,23 +7820,16 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     _thumbnailUrl = widget.initialThumbnail;
 
 
-    if (!MayaJaalAccount.isLoggedIn) {
+    final previewUid=FirebaseAuth.instance.currentUser?.uid;
+    if (previewUid==null||!_mayaAuthorized(previewUid)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            backgroundColor: AppThemes.kCardBg,
-            content: Text(
-              'Please login to watch videos',
-              style: TextStyle(color: AppThemes.kGreen),
-            ),
-          ),
-        );
-        // AuthGate owns the login screen; do not create an independent route.
+        // AuthGate owns the login screen. Never paint the preview before login.
         Navigator.of(context).popUntil((route) => route.isFirst);
       });
       return;
     }
+    _previewOwnerUid=previewUid;
 
     if (widget.resolvingReferral || widget.referralError.isNotEmpty) {
       _isResolving = widget.resolvingReferral;
@@ -7875,6 +7891,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       unawaited(_secureInit());
     }
   }
+
+  bool _playAfterExplicitJoin=false;
 
   void _syncLocalTelegramPreview(){
     final local=widget.localTelegramPlayer;
@@ -8231,7 +8249,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool _loadingPlayback = false;
 
   Future<void> _launchNativePlayer() async {
-    if (_loadingPlayback || !_isReadyToPlay) return;
+    if (_loadingPlayback || !_isReadyToPlay || !_previewAuthorized) return;
     final local=widget.localTelegramPlayer;
     if(local!=null){
       setState(()=>_loadingPlayback=true);
@@ -8340,10 +8358,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   void _goToHome() {
     SoundService.playClick();
     Haptic.heavy();
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const MainNavigationHolder()),
-      (route) => false,
-    );
+    // Keep the central AuthGate as the root of the navigation stack.
+    Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
   Widget _buildProfessionalCountdown()=>Center(child:Container(
@@ -8362,8 +8378,16 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   @override
   Widget build(BuildContext context) {
+    if(!_previewAuthorized)return const ColoredBox(color:AppThemes.kBg);
     final referralPlaceholder=widget.resolvingReferral||widget.referralError.isNotEmpty;
     final canPlay=!referralPlaceholder&&_isReadyToPlay&&(_localTelegram ? widget.localTelegramPlayer!=null&&_resolveError.isEmpty : (_isCinema||(!_isResolving&&_resolveError.isEmpty&&_streamUrl.isNotEmpty)));
+    if(_playAfterExplicitJoin&&canPlay&&widget.localTelegramPlayer!=null&&!_loadingPlayback){
+      WidgetsBinding.instance.addPostFrameCallback((_){
+        if(!mounted||!_playAfterExplicitJoin||!_previewForeground||ModalRoute.of(context)?.isCurrent!=true||widget.localTelegramPlayer==null||_resolveError.isNotEmpty)return;
+        _playAfterExplicitJoin=false;
+        unawaited(_launchNativePlayer());
+      });
+    }
     return Scaffold(
       backgroundColor:AppThemes.kBg,
       appBar:AppBar(title:const MayaBrandTitle(section:'Preview'),actions:[
@@ -8389,10 +8413,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                     if(mounted&&_capturedThumbB64.isEmpty)setState(()=>_capturedThumbB64=b64);
                   }),
               if(widget.resolvingReferral)const Center(child:CircularProgressIndicator()),
-              if(!referralPlaceholder&&!canPlay&&_resolveError.isEmpty&&!_isReadyToPlay)_buildProfessionalCountdown(),
+              if(!referralPlaceholder&&!canPlay&&(_resolveError.isEmpty||widget.requestLocalTelegramJoin!=null)&&!_isReadyToPlay)_buildProfessionalCountdown(),
               if(canPlay)Center(child:SizedBox(width:174,child:_buildRedSnakePlayButton())),
               if(_isResolving&&_isReadyToPlay&&_resolveError.isEmpty)const Center(child:CircularProgressIndicator()),
-              if(_resolveError.isNotEmpty)Center(child:Container(color:Colors.black87,padding:const EdgeInsets.all(12),
+              if(_resolveError.isNotEmpty&&widget.requestLocalTelegramJoin==null)Center(child:Container(color:Colors.black87,padding:const EdgeInsets.all(12),
                 child:Text(_resolveError,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white)))),
             ])))),
           const SizedBox(height:10),
@@ -8430,14 +8454,21 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           const SizedBox(height:12),
           if(!referralPlaceholder&&(widget.localTelegramPlayer==null||widget.localTelegramPlayer!.telegramAdsAllowed)) const MayaAdSlot(key:ValueKey('waiting_above_play')),
           const SizedBox(height:8),
-          if(widget.localTelegramError.isNotEmpty&&widget.retryLocalTelegram!=null)
+          if(widget.requestLocalTelegramJoin!=null)...[
+            const Text('This video requires Telegram channel membership. Join this channel to watch.',textAlign:TextAlign.center),
+            const SizedBox(height:8),
+            FilledButton.icon(onPressed:(){
+              setState(()=>_playAfterExplicitJoin=true);
+              widget.requestLocalTelegramJoin?.call();
+            },icon:const Icon(Icons.check_circle_outline),label:const Text('Join channel & play')),
+          ]else if(widget.localTelegramError.isNotEmpty&&widget.retryLocalTelegram!=null)
             OutlinedButton.icon(onPressed:widget.retryLocalTelegram,icon:const Icon(Icons.refresh),label:const Text('RETRY VIDEO')),
           if(widget.referralError.isNotEmpty && widget.retryReferral!=null)
             OutlinedButton.icon(onPressed:widget.retryReferral,icon:const Icon(Icons.refresh),label:const Text('RETRY VIDEO')),
           if (!referralPlaceholder && _resolveError.isNotEmpty && !_isResolving &&
                (_isOpenFile || _isTeraBox || _isMayaVideoLink(Uri.tryParse(widget.targetUrl) ?? Uri())))
              OutlinedButton.icon(onPressed: _isOpenFile ? _prepareOpenFile : _isTeraBox ? _secureInitForTeraBox : _secureInit, icon: const Icon(Icons.refresh), label: const Text('RETRY VIDEO')),
-          Text(canPlay?'Tap Play on the preview to watch.':_resolveError.isNotEmpty?'Video unavailable.':_isResolving?'Loading video details…':'Preparing your video…',
+          Text(widget.requestLocalTelegramJoin!=null?'Your permission is required to join.':canPlay?'Tap Play on the preview to watch.':_resolveError.isNotEmpty?'Video unavailable.':_isResolving?'Loading video details…':'Preparing your video…',
             textAlign:TextAlign.center,style:const TextStyle(color:Colors.white60,fontSize:12)),
           const SizedBox(height:12),
           if(!referralPlaceholder&&(widget.localTelegramPlayer==null||widget.localTelegramPlayer!.telegramAdsAllowed)) const MayaAdSlot(key:ValueKey('waiting_below_play')),
@@ -8577,7 +8608,7 @@ bool mayaTelegramCanOpenLink(Uri target) {
   if(target.scheme!='https'||target.userInfo.isNotEmpty||target.port!=443)return false;
   return _mayaCatalogShareId(target)!=null||_mayaChannelId(target)!=null||
     ((target.host=='mayajaal.online'||target.host=='www.mayajaal.online')&&target.path.startsWith('/v/'))||
-    MayaCatalogSource.isWatchUri(target)||MayaOpenFileResolver.isShareUri(target)||TeraBoxResolver.isTeraBoxLink(target.toString());
+    MayaCatalogSource.isWatchUri(target)||MayaCatalogSource.isCatalogUri(target)||MayaOpenFileResolver.isShareUri(target)||TeraBoxResolver.isTeraBoxLink(target.toString());
 }
 Widget mayaTelegramLinkScreen(String target) => _mayaLinkScreen(target);
 
@@ -8592,6 +8623,10 @@ bool _isMayaCatalogAlias(Uri uri) =>
     RegExp(r'^(?:9999999999\.[a-f0-9]{32}|8[0-9]{9}\.[a-f0-9]{6})$').hasMatch(uri.queryParameters['t'] ?? '');
 
 Widget _mayaLinkScreen(String target) {
+  final uid=FirebaseAuth.instance.currentUser?.uid;
+  if(uid==null||!_mayaAuthorized(uid)){
+    return const _MayaProtectedRouteRedirect();
+  }
   final uri = Uri.tryParse(target);
   final referralId = _mayaCatalogShareId(uri);
   if (referralId != null) return _MayaCatalogReferralEntry(id: referralId);
@@ -8604,6 +8639,13 @@ Widget _mayaLinkScreen(String target) {
     return MayaTelegramNativeScreen(uid: telegramUid, messageUrl: post.toString(),
         title: 'Telegram video', videosOnly: true);
   }
+  if (MayaCatalogSource.isCatalogUri(uri)) {
+    final catalog = uri!;
+    return MayaCatalogScreen(initialProvider: MayaCatalogSource.providerForUri(catalog),
+        initialQuery: catalog.queryParameters['q'] ?? '',
+        initialKind: catalog.queryParameters['type'] == 'tv' ? MayaCatalogKind.series :
+            catalog.queryParameters['type'] == 'movie' ? MayaCatalogKind.movies : MayaCatalogKind.all);
+  }
   if (MayaCatalogSource.isWatchUri(uri)) {
     return MayaCatalogDetailScreen(source: uri!);
   }
@@ -8611,6 +8653,16 @@ Widget _mayaLinkScreen(String target) {
   return id == null
       ? StreamPreviewScreen(targetUrl: target)
       : MayaChannelPage(channel: ChannelScreen.channels.child(id));
+}
+
+class _MayaProtectedRouteRedirect extends StatelessWidget {
+  const _MayaProtectedRouteRedirect();
+  @override Widget build(BuildContext context){
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(context.mounted)Navigator.of(context).popUntil((route)=>route.isFirst);
+    });
+    return const ColoredBox(color:AppThemes.kBg);
+  }
 }
 
 class MayaChannelsApi {
@@ -9865,7 +9917,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
       match.group(0)!.replaceFirst(RegExp(r'[.,;!?)]+$'), ''),
     );
     if (uri == null) return;
-    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri) || TeraBoxResolver.isTeraBoxLink(uri.toString())) {
+    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri) || TeraBoxResolver.isTeraBoxLink(uri.toString())) {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => _mayaLinkScreen(uri.toString())),
       );
@@ -14300,27 +14352,31 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       return const ProfessionalLoader(message: 'Preparing playback…');
     return LayoutBuilder(
       builder:
-          (context, box) => GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _onScreenTapped,
-            onDoubleTapDown: (d) => _onDoubleTap(d, box.maxWidth),
-            onDoubleTap: () {},
-            onLongPressStart: _screenLocked ? null : (_) => _onLongPressStart(),
-            onLongPressEnd: _screenLocked ? null : (_) => _onLongPressEnd(),
-            onVerticalDragStart:
-                _screenLocked
-                    ? null
-                    : (d) => _onVerticalDragStart(d, box.maxWidth),
-            onVerticalDragUpdate:
-                _screenLocked
-                    ? null
-                    : (d) => _onVerticalDragUpdate(d, box.maxHeight),
-            onVerticalDragEnd: _screenLocked ? null : _onVerticalDragEnd,
-            child: Stack(
+          (context, box) {
+            TapDownDetails? doubleTapDetails;
+            return Stack(
               fit: StackFit.expand,
               alignment: Alignment.center,
               children: [
                 _buildScaledVideo(),
+                // The gesture surface is behind the controls, not their parent.
+                // A control tap must never also seek or toggle the video surface.
+                Positioned.fill(child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _onScreenTapped,
+                  onDoubleTapDown: (d) => doubleTapDetails = d,
+                  onDoubleTap: () {
+                    final details = doubleTapDetails;
+                    doubleTapDetails = null;
+                    if (details != null) _onDoubleTap(details, box.maxWidth);
+                  },
+                  onDoubleTapCancel: () => doubleTapDetails = null,
+                  onLongPressStart: _screenLocked ? null : (_) => _onLongPressStart(),
+                  onLongPressEnd: _screenLocked ? null : (_) => _onLongPressEnd(),
+                  onVerticalDragStart: _screenLocked ? null : (d) => _onVerticalDragStart(d, box.maxWidth),
+                  onVerticalDragUpdate: _screenLocked ? null : (d) => _onVerticalDragUpdate(d, box.maxHeight),
+                  onVerticalDragEnd: _screenLocked ? null : _onVerticalDragEnd,
+                )),
                 if (_brightness < 1)
                   IgnorePointer(
                     child: ColoredBox(
@@ -14510,8 +14566,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ),
               ],
-            ),
-          ),
+            );
+          },
     );
   }
 

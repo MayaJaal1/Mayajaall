@@ -68,8 +68,6 @@ async def inspect(browser, slug, gate):
                     result["status"] = "playing" if playing else "metadata_ready"
                     result["server"] = index
                     break
-                if any(e.get("type") == "protected" for e in events):
-                    break
         except Exception as error:
             result["reason"] = type(error).__name__ + ": " + str(error).splitlines()[0][:200]
         finally:

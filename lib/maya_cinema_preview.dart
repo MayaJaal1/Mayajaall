@@ -8,19 +8,45 @@ class MayaSnakePlayButton extends StatefulWidget {
   @override State<MayaSnakePlayButton> createState()=>_MayaSnakePlayButtonState();
 }
 class _MayaSnakePlayButtonState extends State<MayaSnakePlayButton> with SingleTickerProviderStateMixin {
-  late final AnimationController _light=AnimationController(vsync:this,duration:const Duration(seconds:3))..repeat();
+  late final AnimationController _light=AnimationController(vsync:this,duration:const Duration(milliseconds:2800))..repeat();
+  bool _pressed=false;
   @override void dispose(){_light.dispose();super.dispose();}
-  @override Widget build(BuildContext context)=>Semantics(button:true,label:widget.label,child:Material(color:Colors.black,
-    borderRadius:BorderRadius.circular(10),child:InkWell(onTap:widget.loading?null:widget.onPressed,borderRadius:BorderRadius.circular(10),
-      child:SizedBox(height:58,width:double.infinity,child:AnimatedBuilder(animation:_light,builder:(_,child)=>CustomPaint(
-        painter:SnakeBorderPainter(progress:MediaQuery.disableAnimationsOf(context)?0:_light.value,color:AppThemes.kRed),child:child),
-        child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[
-          if(widget.loading)const SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:2,color:AppThemes.kRed))
-          else const Icon(Icons.play_arrow_rounded,color:Colors.white,size:26),
-          const SizedBox(width:9),Text(widget.label,style:const TextStyle(color:Colors.white,fontSize:15,fontWeight:FontWeight.w800,letterSpacing:.8)),
-        ])),
-      )),
-    ));
+  @override Widget build(BuildContext context) {
+    final enabled=!widget.loading&&widget.onPressed!=null;
+    final reduceMotion=MediaQuery.disableAnimationsOf(context);
+    return Semantics(button:true,enabled:enabled,label:widget.label,
+      child:AnimatedScale(scale:_pressed&&enabled&&!reduceMotion ? 0.97 :1.0,
+        duration:const Duration(milliseconds:110),curve:Curves.easeOutCubic,
+        child:DecoratedBox(decoration:BoxDecoration(
+          borderRadius:BorderRadius.circular(10),
+          gradient:const LinearGradient(begin:Alignment.topLeft,end:Alignment.bottomRight,
+            colors:[Color(0xFF087F73),Color(0xFF00645D),Color(0xFF164B62)]),
+          border:Border.all(color:const Color(0xFF78F4CA),width:1),
+          boxShadow:const [BoxShadow(color:Color(0x8800E6A6),blurRadius:18,spreadRadius:1),
+            BoxShadow(color:Colors.black54,blurRadius:10,offset:Offset(0,5))]),
+          child:Material(type:MaterialType.transparency,borderRadius:BorderRadius.circular(10),
+            child:InkWell(onTap:enabled?widget.onPressed:null,borderRadius:BorderRadius.circular(10),
+              onHighlightChanged:(value){if(mounted&&_pressed!=value)setState(()=>_pressed=value);},
+              splashColor:Colors.white24,highlightColor:Colors.white12,
+              child:SizedBox(height:58,width:double.infinity,child:AnimatedBuilder(animation:_light,
+                builder:(_,child)=>CustomPaint(foregroundPainter:SnakeBorderPainter(
+                  progress:reduceMotion?0:_light.value,color:AppThemes.kRed),child:child),
+                child:ExcludeSemantics(child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[
+                  Container(width:32,height:32,decoration:BoxDecoration(color:Colors.white.withValues(alpha:.15),
+                    shape:BoxShape.circle),alignment:Alignment.center,
+                    child:widget.loading?const SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:2,color:Colors.white))
+                      :const Icon(Icons.play_arrow_rounded,color:Colors.white,size:26)),
+                  const SizedBox(width:8),
+                  Flexible(child:Text(widget.label,overflow:TextOverflow.ellipsis,
+                    style:const TextStyle(color:Colors.white,fontSize:15,fontWeight:FontWeight.w800,letterSpacing:.5))),
+                ])),
+              )),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// A poster always remains underneath. A real resolved stream is previewed
