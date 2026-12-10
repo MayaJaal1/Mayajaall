@@ -330,12 +330,14 @@ class MayaTelegramNativeScreen extends StatefulWidget {
   final String? catalogReferral;
   final Future<String?> Function()? premierePoster;
   final String premiereQuality, premiereInitialId;
+  final Map<String,dynamic> premierePreviewRow;
+  final Future<(String,List<Map<String,dynamic>>)> Function()? preparePremiere;
   final List<Map<String,dynamic>> premiereEditions;
   final Future<void> Function(BuildContext)? shareVideo;
   final VoidCallback? onExit;
   final ValueChanged<bool>? onChatVisibilityChanged;
   const MayaTelegramNativeScreen({super.key, this.messageUrl='',
-    this.title='Telegram', required this.uid,this.initialChatId,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.premierePoster,this.premiereQuality = '',this.premiereInitialId='',this.premiereEditions=const [],this.shareVideo,this.onExit,this.onChatVisibilityChanged});
+    this.title='Telegram', required this.uid,this.initialChatId,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.premierePoster,this.premiereQuality = '',this.premiereInitialId='',this.premiereEditions=const [],this.premierePreviewRow=const {},this.preparePremiere,this.shareVideo,this.onExit,this.onChatVisibilityChanged});
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
@@ -669,7 +671,16 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(_valid)setState(()=>_downloading=false);
     }
   }
-  bool get _browse=>widget.messageUrl.isEmpty;
+  bool get _browse=>widget.messageUrl.isEmpty&&widget.preparePremiere==null;
+  String? _preparedMessageUrl;
+  List<Map<String,dynamic>>? _preparedEditions;
+  String get _messageUrl=>_preparedMessageUrl??widget.messageUrl;
+  List<Map<String,dynamic>> get _premiereEditions=>_preparedEditions??widget.premiereEditions;
+  NativeVideoPlayerScreen? _premierePreparedPlayer;
+  Widget? _premierePreparedPoster;
+  String _premierePreparedSize='',_premierePreparedQuality='',_premierePreparedDuration='',_premierePreparationError='';
+  Future<String?>? _premierePreviewPosterFuture;
+  bool get _inlinePremiere=>widget.premiereAds&&!_browse;
   bool _busy=false,_ownsSession=false,_opening=false,_stopped=false,_waitingSession=false;
   bool _openedNoticeChat=false;
 
@@ -1928,7 +1939,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _videoOpenGeneration++;
     final range = _range;
     _range = null;
-    if (_valid) setState(() { _opening = false; _status = ''; });
+    if (_valid) setState(() { _opening = false; _status = ''; _premierePreparedPlayer=null;_premierePreparedPoster=null; });
     await range?.close();
     await _closeEditionRanges();
   }
@@ -2858,7 +2869,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     for(final id in ids){final range=_editionRanges.remove(id);_editionUrls.remove(id);await range?.close();}
   }
   Future<Uri> _resolvePremiereEdition(String id) async {
-    if(!_valid||FirebaseAuth.instance.currentUser?.uid!=widget.uid||!widget.premiereEditions.any((x)=>x['id']==id))throw StateError('Edition unavailable');
+    if(!_valid||FirebaseAuth.instance.currentUser?.uid!=widget.uid||!_premiereEditions.any((x)=>x['id']==id))throw StateError('Edition unavailable');
     final cached=_editionUrls[id];if(cached!=null)return cached;
     final generation=_videoOpenGeneration;
     final user=FirebaseAuth.instance.currentUser;
@@ -3012,7 +3023,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
 
   Future<Map<String,dynamic>> _resolvePremiereMessage() async {
     // Device-local history references never enter the MayaJaal backend.
-    final local=MayaTelegramUi.parseHistoryReference(Uri.tryParse(widget.messageUrl));
+    final local=MayaTelegramUi.parseHistoryReference(Uri.tryParse(_messageUrl));
     if(local!=null){
       final me=await _td.request('getMe',const {},const Duration(seconds:8));
       if(!_valid||me['id']!=local.account)throw StateError('Telegram video access unavailable: sign in to the original Telegram account');
@@ -3022,14 +3033,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     }
     final generation=_videoOpenGeneration;
     bool active()=>_valid&&generation==_videoOpenGeneration&&_td.auth=='authorizationStateReady';
-    Future<Map<String,dynamic>> resolve()=>_td.request('getMessageLinkInfo',{'url':widget.messageUrl},const Duration(seconds:12));
+    Future<Map<String,dynamic>> resolve()=>_td.request('getMessageLinkInfo',{'url':_messageUrl},const Duration(seconds:12));
     Map<String,dynamic>? info;
     try{info=await resolve();}catch(_){}
     if(!active())throw StateError('Screen closed');
     if(info?['message'] is Map)return info!;
     // Only an authenticated Premiere playback item and an explicit,
     // revocable opt-in may trigger membership. Telegram enforces invite policy.
-    final link=Uri.tryParse(widget.messageUrl);
+    final link=Uri.tryParse(_messageUrl);
     if(widget.premiereAds&&widget.premiereInitialId.isNotEmpty&&link!=null&&
        link.scheme=='https'&&link.host=='t.me'&&!link.hasPort&&link.userInfo.isEmpty&&!link.hasQuery&&!link.hasFragment&&
        RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$').hasMatch(link.path)){
@@ -3044,7 +3055,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(!active()||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
       if(response.statusCode!=200||response.bodyBytes.length>16384)throw StateError('Telegram invite unavailable');
       final data=jsonDecode(response.body);
-      if(data is! Map||data['success']!=true||data['playbackMode']!='telegram'||data['messageUrl']!=widget.messageUrl)
+      if(data is! Map||data['success']!=true||data['playbackMode']!='telegram'||data['messageUrl']!=_messageUrl)
         throw StateError('Telegram invite unavailable');
       final invite=data['inviteLink'];
       if(invite is! String||!RegExp(r'^https://t\.me/(?:\+|joinchat/)[A-Za-z0-9_-]{8,128}$').hasMatch(invite))
@@ -3107,7 +3118,12 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final generation = ++_videoOpenGeneration;
     _opening=true;
     try{
-      setState(()=>_status='Checking your channel access…');
+      setState((){_status='Checking your channel access…';_premierePreparationError='';});
+      if(widget.preparePremiere!=null){
+        final prepared=await widget.preparePremiere!();
+        if(!_valid||generation!=_videoOpenGeneration||_td.auth!='authorizationStateReady')return;
+        _preparedMessageUrl=prepared.$1;_preparedEditions=prepared.$2;
+      }
       final info=selected==null?await _resolvePremiereMessage():null;
       if (!_valid || generation != _videoOpenGeneration) return;
       final message=selected??info?['message'];
@@ -3129,7 +3145,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final direct = _browse && !widget.videosOnly && seconds > 0 && seconds < 60;
       final image = direct ? null : _messageImage(typed);
       final posterFuture = image == null ? Future<String?>.value(null) : _cachedImage(image);
-      final onlinePoster = direct ? null : widget.premierePoster?.call();
+      final onlinePoster = direct ? null : (_premierePreviewPosterFuture??=widget.premierePoster?.call());
       final file=await _telegramPlaybackFile(typed);
       if(!_valid||generation!=_videoOpenGeneration)return;
       final declaredMime=media['mime_type']?.toString()??'';
@@ -3160,7 +3176,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       }
       if(!_valid||generation!=_videoOpenGeneration||!identical(_range,range))return;
       final publicCommunity=widget.premiereAds&&widget.premiereInitialId.isNotEmpty;
-      final firstEdition=widget.premiereEditions.where((e)=>e['id']==widget.premiereInitialId).firstOrNull;
+      final firstEdition=_premiereEditions.where((e)=>e['id']==widget.premiereInitialId).firstOrNull;
       final group=firstEdition?['premiereGroup']?.toString()??'';
       final episode=firstEdition?['editionEpisode']?.toString()??'';
       final communitySource=publicCommunity?Uri.https('www.mayajaal.online','/premiere-community',
@@ -3200,36 +3216,49 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         catalogReferral: widget.catalogReferral, onTelegramShare: share,
         telegramAdsAllowed: _communityAds || widget.premiereAds,
         sourceDuration: Duration(seconds: seconds),
-        premiereInitialId:widget.premiereInitialId,premiereEditions:widget.premiereEditions,
-        resolvePremiereEdition:widget.premiereEditions.length>1?_resolvePremiereEdition:null,
+        premiereInitialId:widget.premiereInitialId,premiereEditions:_premiereEditions,
+        resolvePremiereEdition:_premiereEditions.length>1?_resolvePremiereEdition:null,
         retainPremiereEdition:(id)=>_closeEditionRanges(keep:id),
       );
-      await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) {
-        if (direct) return player;
+      Widget makePoster(){
         final fallback = _inlineThumbnail(typed,
           const Center(child: Icon(Icons.movie_outlined, size: 48, color: Colors.white38)));
+        return FutureBuilder<String?>(
+          future: onlinePoster,
+          builder: (_, poster) {
+            Widget telegramFallback() => FutureBuilder<String?>(
+              future: posterFuture,
+              builder: (_, snapshot) {
+                final path = snapshot.data;
+                return path == null ? fallback : Image.file(File(path), fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => fallback);
+              },
+            );
+            final url = poster.data;
+            return url == null ? telegramFallback() : Image.network(url,fit:BoxFit.contain,
+              errorBuilder: (_, __, ___) => telegramFallback());
+          },
+        );
+      }
+      final quality=widget.premiereQuality.isNotEmpty ? widget.premiereQuality : media['height'] is int && (media['height'] as int) > 0 ? '${media['height']}p' : '';
+      final durationText=seconds > 0 ? '${seconds ~/ 3600}h ${(seconds % 3600) ~/ 60}m' : '';
+      if(_inlinePremiere){
+        if(!_valid||generation!=_videoOpenGeneration)return;
+        setState((){
+          _premierePreparedPlayer=player;
+          _premierePreparedPoster=makePoster();
+          _premierePreparedSize=_videoSize(typed);
+          _premierePreparedQuality=quality;
+          _premierePreparedDuration=durationText;
+        });
+        return;
+      }
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) {
+        if (direct) return player;
         return StreamPreviewScreen.telegram(
-          onTelegramShare: share,
-          telegramPoster: FutureBuilder<String?>(
-            future: onlinePoster,
-            builder: (_, poster) {
-              Widget telegramFallback() => FutureBuilder<String?>(
-                future: posterFuture,
-                builder: (_, snapshot) {
-                  final path = snapshot.data;
-                  return path == null ? fallback : Image.file(File(path), fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) => fallback);
-                },
-              );
-              final url = poster.data;
-              return url == null ? telegramFallback() : Image.network(url,fit:BoxFit.contain,
-                errorBuilder: (_, __, ___) => telegramFallback());
-            },
-          ),
-          localTelegramDetails: _videoSize(typed),
-          localTelegramQuality: widget.premiereQuality.isNotEmpty ? widget.premiereQuality : media['height'] is int && (media['height'] as int) > 0 ? '${media['height']}p' : '',
-          localTelegramDuration: seconds > 0 ? '${seconds ~/ 3600}h ${(seconds % 3600) ~/ 60}m' : '',
-          player: player,
+          onTelegramShare: share,telegramPoster:makePoster(),
+          localTelegramDetails:_videoSize(typed),localTelegramQuality:quality,localTelegramDuration:durationText,
+          player:player,
         );
       }));
       if (!_valid || generation != _videoOpenGeneration) return;
@@ -3261,7 +3290,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         }else{
           status='Video could not be prepared on this device. Retry video. (TG-06)';
         }
-        setState(()=>_status=status);
+        setState((){_status=status;_premierePreparationError=status;});
       }
     }
   }
@@ -3279,17 +3308,34 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     super.dispose();
   }
   @override Widget build(BuildContext context){
-    // Keep the normal Telegram login/error UI, but do not flash the login
-    // screen when a signed-in Premiere viewer is simply resolving a video.
-    if(widget.premiereAds&&!_browse&&_state=='authorizationStateReady'&&(_opening||_waitingSession)){
-      return Scaffold(
-        backgroundColor:AppThemes.kBg,
-        appBar:AppBar(title:const Text('MayaJaal Preview')),
-        body:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
-          const CircularProgressIndicator(),
-          const SizedBox(height:12),
-          Text(widget.title, maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center),
-        ])),
+    // The same preview route starts its clock immediately. Only real Telegram
+    // sign-in challenges replace it; membership and media preparation do not.
+    final requiresLogin=const {'authorizationStateWaitPhoneNumber','authorizationStateWaitCode','authorizationStateWaitEmailCode','authorizationStateWaitEmailAddress','authorizationStateWaitPassword','authorizationStateWaitRegistration','authorizationStateWaitOtherDeviceConfirmation'}.contains(_state);
+    if(_inlinePremiere&&!requiresLogin){
+      final row=widget.premierePreviewRow;
+      final size=row['size'],duration=row['duration'];
+      final initialSize=size is num&&size>0?'${(size/(1024*1024)).toStringAsFixed(1)} MiB':'';
+      final initialDuration=duration is num&&duration>0?'${duration.toInt()~/60}m ${duration.toInt()%60}s':'';
+      final languages=row['languages'];
+      final error=!_valid?'MayaJaal account changed. Close this screen.':_premierePreparationError.isNotEmpty?_premierePreparationError:
+        (!_waitingSession&&!_ownsSession?_status:'');
+      return StreamPreviewScreen.telegram(
+        player:_valid&&_state=='authorizationStateReady'?_premierePreparedPlayer:null,
+        initialTitle:widget.title,localTelegramPending:true,localTelegramError:error,
+        retryLocalTelegram:!_valid?null:()=>unawaited(_state=='authorizationStateReady'?_openVideo():_start()),
+        localTelegramDetails:_premierePreparedSize.isNotEmpty?_premierePreparedSize:initialSize,
+        localTelegramQuality:_premierePreparedQuality.isNotEmpty?_premierePreparedQuality:widget.premiereQuality,
+        localTelegramDuration:_premierePreparedDuration.isNotEmpty?_premierePreparedDuration:initialDuration,
+        localTelegramLanguage:languages is List?languages.whereType<String>().join(' / '):'',
+        onTelegramShare:widget.shareVideo,
+        telegramPoster:_premierePreparedPoster??FutureBuilder<String?>(
+          future:_premierePreviewPosterFuture??=widget.premierePoster?.call(),
+          builder:(_,snapshot){
+            const fallback=Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38));
+            final url=snapshot.data;
+            return url==null?fallback:Image.network(url,fit:BoxFit.contain,errorBuilder:(_,__,___)=>fallback);
+          },
+        ),
       );
     }
     final phone=_state=='authorizationStateWaitPhoneNumber';
