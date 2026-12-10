@@ -8,17 +8,162 @@ bool _mayaIsAnnouncementId(String value) => RegExp(
   r'^maya_(?:premiere_[a-f0-9]{64}|updates_build_[1-9][0-9]{0,9})$',
 ).hasMatch(value);
 
+_MayaLocalAnnouncements? _mayaLocalNoticeCache;
+
+class _MayaLocalAnnouncements {
+  _MayaLocalAnnouncements(this.uid);
+  final String uid;
+  DateTime? retryServerAfter;
+  DateTime? _checked;
+  Future<void>? _loading;
+  Future<void> _writing = Future.value();
+  List<Map<String, dynamic>> _premieres = [];
+  Map<String, dynamic>? _update;
+
+  String get _preferenceKey => 'maya_announcement_read_v1_$uid';
+
+  Future<void> _refresh(User user) async {
+    final previous = _checked;
+    if (previous != null &&
+        DateTime.now().difference(previous) < const Duration(minutes: 2))
+      return;
+    _checked = DateTime.now();
+    await Future.wait([
+      () async {
+        try {
+          final endpoint = Uri.parse(
+            '$kBackendBaseUrl/api/telegram-cinema/catalog',
+          ).replace(
+            queryParameters: {'grouped': '1', 'sort': 'latest', 'page': '1'},
+          );
+          final response = await _mayaCatalogRequest(
+            user,
+            (token) => http
+                .get(
+                  endpoint,
+                  headers: {
+                    'Authorization': 'Bearer $token',
+                    'Accept': 'application/json',
+                  },
+                )
+                .timeout(const Duration(seconds: 8)),
+          );
+          if (response.statusCode != 200 ||
+              response.bodyBytes.length > 512 * 1024 ||
+              !_mayaAuthorized(uid))
+            return;
+          final body = jsonDecode(response.body);
+          if (body is Map<String, dynamic> &&
+              body['success'] == true &&
+              body['items'] is List) {
+            _premieres = MayaAnnouncementFeed.premiere(body, DateTime.now());
+          }
+        } catch (_) {}
+      }(),
+      () async {
+        try {
+          final response = await http
+              .get(Uri.parse('$kBackendBaseUrl/api/check-update'))
+              .timeout(const Duration(seconds: 8));
+          if (response.statusCode != 200 ||
+              response.bodyBytes.length > 32 * 1024 ||
+              !_mayaAuthorized(uid))
+            return;
+          final body = jsonDecode(response.body);
+          if (body is Map<String, dynamic>) {
+            final update = MayaAnnouncementFeed.update(
+              body,
+              installedBuild: kAppCurrentVersionCode,
+              now: DateTime.now(),
+            );
+            if (update?['id'] != _update?['id']) _update = update;
+          }
+        } catch (_) {}
+      }(),
+    ]);
+  }
+
+  List<Map<String, dynamic>> get _rows => [
+    ..._premieres,
+    if (_update case final version?) version,
+  ];
+
+  Future<Map<String, dynamic>> list(User user) async {
+    final task = _loading ??= _refresh(user);
+    try {
+      await task;
+      return applyReadMarks({'notifications': _rows, 'pushConfigured': false});
+    } finally {
+      if (identical(_loading, task)) _loading = null;
+    }
+  }
+
+  Future<Map<String, dynamic>> applyReadMarks(
+    Map<String, dynamic> result,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!_mayaAuthorized(uid)) return {};
+    final read =
+        prefs.getStringList(_preferenceKey)?.toSet() ?? const <String>{};
+    final rows = result['notifications'];
+    if (read.isEmpty || rows is! List) return result;
+    return {
+      ...result,
+      'notifications':
+          rows
+              .whereType<Map>()
+              .map(
+                (row) => {...row, if (read.contains(row['id'])) 'read': true},
+              )
+              .toList(),
+    };
+  }
+
+  Future<Map<String, dynamic>> markRead(String? id) async {
+    final previous = _writing;
+    final done = Completer<void>();
+    _writing = done.future;
+    try {
+      await previous;
+      final prefs = await SharedPreferences.getInstance();
+      if (!_mayaAuthorized(uid)) return {};
+      final keys = id == null ? _rows.map((row) => row['id'] as String) : [id];
+      final read = {...?prefs.getStringList(_preferenceKey), ...keys}.toList();
+      final keep = math.max(0, read.length - 100);
+      await prefs.setStringList(_preferenceKey, read.sublist(keep));
+      return {'success': true};
+    } finally {
+      done.complete();
+    }
+  }
+}
+
 Future<Map<String, dynamic>> _mayaAnnouncements(
   String uid, {
   bool markRead = false,
   String? id,
 }) async {
   final user = FirebaseAuth.instance.currentUser;
-  if (user?.uid != uid || !_mayaAuthorized(uid)) return {};
+  if (user == null || user.uid != uid || !_mayaAuthorized(uid)) return {};
+  final saved = _mayaLocalNoticeCache;
+  final cache =
+      saved?.uid == uid
+          ? saved!
+          : (_mayaLocalNoticeCache = _MayaLocalAnnouncements(uid));
+  Future<Map<String, dynamic>> fromExistingFeeds() {
+    if (!_mayaAuthorized(uid)) return Future.value({});
+    if (!markRead) _mayaServerPushConfigured = false;
+    return markRead ? cache.markRead(id) : cache.list(user);
+  }
+
+  final retryAfter = cache.retryServerAfter;
+  if (retryAfter != null && DateTime.now().isBefore(retryAfter)) {
+    return fromExistingFeeds();
+  }
   final endpoint = Uri.parse(
     '$kBackendBaseUrl/api/app-notifications' + (markRead ? '/read' : ''),
   );
-  final response = await _mayaCatalogRequest(user!, (token) {
+  final response = await _mayaCatalogRequest(user, (token) {
     final headers = {
       'Authorization': 'Bearer $token',
       'Accept': 'application/json',
@@ -32,14 +177,21 @@ Future<Map<String, dynamic>> _mayaAnnouncements(
             : http.get(endpoint, headers: headers))
         .timeout(const Duration(seconds: 10));
   });
+  if (response.statusCode == 404) {
+    if (!markRead)
+      cache.retryServerAfter = DateTime.now().add(const Duration(minutes: 2));
+    return fromExistingFeeds();
+  }
   if (response.statusCode != 200) {
     throw const HttpException('Announcements are unavailable');
   }
+  cache.retryServerAfter = null;
   final result = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
   if (!markRead && _mayaAuthorized(uid)) {
     _mayaServerPushConfigured = result['pushConfigured'] as bool?;
   }
-  return result;
+  if (markRead) return result;
+  return cache.applyReadMarks(result);
 }
 
 Future<bool> _mayaSyncPhonePush(
@@ -188,6 +340,7 @@ class _MayaNotificationInbox extends StatelessWidget {
                         );
                       }
                       return _MayaNotificationTile(
+                        key: ValueKey(items[index - 1]['id']),
                         uid: uid,
                         notice: items[index - 1],
                       );
@@ -199,13 +352,36 @@ class _MayaNotificationInbox extends StatelessWidget {
   }
 }
 
-class _MayaNotificationTile extends StatelessWidget {
+class _MayaNotificationTile extends StatefulWidget {
   final String uid;
   final Map<String, dynamic> notice;
-  const _MayaNotificationTile({required this.uid, required this.notice});
+  const _MayaNotificationTile({
+    super.key,
+    required this.uid,
+    required this.notice,
+  });
+
+  @override
+  State<_MayaNotificationTile> createState() => _MayaNotificationTileState();
+}
+
+class _MayaNotificationTileState extends State<_MayaNotificationTile> {
+  bool _opening = false;
+
+  Future<void> _open() async {
+    if (_opening || !_mayaAuthorized(widget.uid)) return;
+    setState(() => _opening = true);
+    try {
+      await _openMayaNotice(widget.notice);
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final notice = widget.notice;
+    final uid = widget.uid;
     final hindi = languageNotifier.value == 'Hindi';
     final title =
         ((hindi ? notice['titleHi'] : null) ??
@@ -262,7 +438,7 @@ class _MayaNotificationTile extends StatelessWidget {
       borderRadius: radius,
       child: InkWell(
         borderRadius: radius,
-        onTap: () => unawaited(_openMayaNotice(notice)),
+        onTap: _opening ? null : _open,
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(
@@ -319,7 +495,13 @@ class _MayaNotificationTile extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               if (!read) const Icon(Icons.circle, size: 7, color: _mayaMint),
-              const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+              if (_opening)
+                const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                const Icon(Icons.chevron_right_rounded, color: Colors.white54),
             ],
           ),
         ),

@@ -290,7 +290,9 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
   Future<MayaCatalogDetail> _providerDetail(Uri uri, {bool renderPlayback = false}) async {
     final provider = MayaCatalogProviders.forUri(uri)!;
     final renderer=MayaCatalogRepository.renderDocument;
-    final page=provider.host=='nightflix.st'?MayaCatalogProviders.playbackPage(uri):uri;
+    final page=MayaCatalogSource.canonicalUri(
+      provider.host=='nightflix.st'?MayaCatalogProviders.playbackPage(uri):uri,
+    );
     String source;
     // These SPAs need their public rendered DOM; a failed preliminary HTTP
     // request must not prevent the normal WebView session from loading them.

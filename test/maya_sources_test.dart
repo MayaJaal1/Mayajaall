@@ -66,7 +66,7 @@ void main() {
     expect(detail.downloads.single.uri.path, '/85.mkv');
   });
   test('one failing provider does not suppress a usable catalog and metadata language filter', () async {
-    final client = MockClient((request) async => request.url.host == 'cinemalux.motorcycles'
+    final client = MockClient((request) async => request.url.host == 'cinemalux.courses'
       ? page(request.url.path.startsWith('/movies/')
         ? '<div class="data"><h1>Arrival</h1></div><div class="custom-links"><p>Languages: Hindi</p></div>'
         : movieCard)

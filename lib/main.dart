@@ -20,6 +20,7 @@ import 'maya_playback_sources.dart';
 import 'maya_watch_progress.dart';
 import 'maya_app_resume.dart';
 import 'maya_app_update.dart';
+import 'maya_announcement_feed.dart';
 export 'maya_media_choices.dart' show MayaPlaybackVariant;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
@@ -2808,11 +2809,16 @@ class FirebaseService {
       try {
         await Future.wait([
           MayaChannelsApi.request('/account/notifications')
-              .then<void>((result) => channelRows = rows(result), onError: (Object _) {}),
+              .then<void>((result) {
+                channelRows = rows(result);
+                emit();
+              }, onError: (Object _) {}),
           _mayaAnnouncements(uid)
-              .then<void>((result) => appRows = rows(result), onError: (Object _) {}),
+              .then<void>((result) {
+                appRows = rows(result);
+                emit();
+              }, onError: (Object _) {}),
         ]);
-        emit();
       } finally {
         polling = false;
         if (refreshWaiting) {

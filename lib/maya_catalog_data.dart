@@ -41,8 +41,12 @@ class MayaCatalogSource {
   };
 
   /// Keep saved links usable without depending on the retired host.
-  static Uri canonicalUri(Uri uri) => uri.host == 'm1.multimovies.courses'
-      ? uri.replace(host: 'm1.multimovies.bar') : uri;
+  static Uri canonicalUri(Uri uri) {
+    final host = siteHost(uri.host);
+    if (host == uri.host || uri.scheme != 'https' || uri.port != 443 ||
+        uri.userInfo.isNotEmpty) return uri;
+    return uri.replace(host: host);
+  }
 
   static bool isCatalogUri(Uri? uri) {
     if (uri == null || !sameOrigin(uri) || uri.hasFragment) return false;
