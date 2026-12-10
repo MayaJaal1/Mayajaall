@@ -980,7 +980,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   bool _acceptedTelegramTerms = false;
   bool _autoJoinAtLogin=false;
   bool? _pendingAutoJoinChoice;
-  String _premiereAutoJoinKey(int account)=>'maya.telegram.premiere.autojoin.v1.'+widget.uid+'.'+account.toString();
+  String _premiereAutoJoinKey(int account)=>'maya.telegram.premiere.autojoin.v2.'+widget.uid+'.'+account.toString();
 
   Future<String?> _currentPremiereAutoJoinKey() async {
     final session=_td;
@@ -2952,9 +2952,49 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     try{info=await resolve();}catch(_){}
     if(!active())throw StateError('Screen closed');
     if(info?['message'] is Map)return info!;
-    // Only verified public Premiere posts and a prior, revocable opt-in
-    // may trigger automatic membership. Never join private or banned chats.
+    // Only an authenticated Premiere playback item and an explicit,
+    // revocable opt-in may trigger membership. Telegram enforces invite policy.
     final link=Uri.tryParse(widget.messageUrl);
+    if(widget.premiereAds&&widget.premiereInitialId.isNotEmpty&&link!=null&&
+       link.scheme=='https'&&link.host=='t.me'&&!link.hasPort&&link.userInfo.isEmpty&&!link.hasQuery&&!link.hasFragment&&
+       RegExp(r'^/c/[1-9][0-9]{4,15}/[1-9][0-9]{0,15}$').hasMatch(link.path)){
+      if(!await _premiereAutoJoinEnabled())throw StateError('Telegram auto join disabled');
+      if(!active()||ModalRoute.of(context)?.isCurrent!=true)throw StateError('Screen closed');
+      final user=FirebaseAuth.instance.currentUser;
+      if(user==null||user.uid!=widget.uid)throw StateError('Session closed');
+      final token=await user.getIdToken();
+      if(token==null||!active()||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
+      final response=await http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',
+        {'playback':widget.premiereInitialId,'join':'1'}),headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:18));
+      if(!active()||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
+      if(response.statusCode!=200||response.bodyBytes.length>16384)throw StateError('Telegram invite unavailable');
+      final data=jsonDecode(response.body);
+      if(data is! Map||data['success']!=true||data['playbackMode']!='telegram'||data['messageUrl']!=widget.messageUrl)
+        throw StateError('Telegram invite unavailable');
+      final invite=data['inviteLink'];
+      if(invite is! String||!RegExp(r'^https://t\.me/(?:\+|joinchat/)[A-Za-z0-9_-]{8,128}$').hasMatch(invite))
+        throw StateError('Telegram invite unavailable');
+      final expectedChat=int.tryParse('-100'+link.pathSegments[1]);
+      if(expectedChat==null)throw StateError('Telegram invite unavailable');
+      try{
+        final check=await _td.request('checkChatInviteLink',{'invite_link':invite},const Duration(seconds:12));
+        if(!active()||check['@type']!='chatInviteLinkInfo'||check['is_channel']!=true||
+          (check['chat_id']!=0&&check['chat_id']!=expectedChat))throw StateError('Telegram invite unavailable');
+        if(!await _premiereAutoJoinEnabled()||!active()||ModalRoute.of(context)?.isCurrent!=true||
+          FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Telegram auto join disabled');
+        setState(()=>_status='Joining authorized channel…');
+        final chat=await _td.request('joinChatByInviteLink',{'invite_link':invite},const Duration(seconds:20));
+        if(!active()||chat['id']!=expectedChat)throw StateError('Telegram join unavailable');
+      }catch(e){
+        if(e is StateError&&(e.message=='Telegram auto join disabled'||e.message=='Telegram invite unavailable'))rethrow;
+        throw StateError('Telegram join unavailable');
+      }
+      if(!active()||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
+      final result=await resolve();
+      if(!active()||result['message'] is! Map||result['message']['chat_id']!=expectedChat)
+        throw StateError('Telegram video access unavailable');
+      return result;
+    }
     if(!widget.premiereAds||widget.premiereInitialId.isEmpty||link==null||
        link.scheme!='https'||link.host!='t.me'||link.hasPort||link.userInfo.isNotEmpty||link.hasQuery||link.hasFragment||
        !RegExp(r'^/[A-Za-z][A-Za-z0-9_]{4,31}/[1-9][0-9]{0,15}$').hasMatch(link.path)||
@@ -3127,6 +3167,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final String status;
         if(reason=='Telegram auto join disabled'){
           status='This video requires channel access. You can enable automatic Premiere channel joining in MayaGram Settings.';
+        }else if(reason=='Telegram invite unavailable'){
+          status='The publisher has not provided a usable channel invitation. (TG-08)';
         }else if(reason=='Telegram join unavailable'){
           status='Telegram did not confirm channel membership. Approval may be required. (TG-07)';
         }else if(reason.startsWith('Telegram video access')||reason=='Message unavailable'){
@@ -3297,7 +3339,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               value:_autoJoinAtLogin,
               onChanged:_busy?null:(value)=>setState(()=>_autoJoinAtLogin=value==true),
               title:const Text('Automatically join Premiere channels'),
-              subtitle:const Text('Optional. When you tap a Premiere poster, MayaGram may join its public Telegram channel if needed for playback. This adds a channel to your Telegram account. Turn off anytime in MayaGram Settings.'),
+              subtitle:const Text('Optional. When you tap a Premiere poster, MayaGram may join its public or invited private Telegram channel if needed for playback. This adds a channel to your Telegram account, including access to its other posts. Turn off anytime in MayaGram Settings.'),
             ),
             if (registration) ...[
               const SizedBox(height: 12),
