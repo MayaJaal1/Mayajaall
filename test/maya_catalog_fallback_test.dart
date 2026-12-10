@@ -1,11 +1,16 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_playback_sources.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'maya_catalog_test.dart' show cinemaListing,cinemaCard,cinemaResponse;
 
 void main(){
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   final source=Uri.parse('https://nightflix.st/movie/123');
   MayaCatalogDetail original({String year='2026',String id='123'})=>MayaCatalogDetail(
     title:MayaCatalogTitle(uri:source,title:'Sample',year:year),externalId:id);
@@ -100,4 +105,39 @@ void main(){
     }
   });
 
+
+  test('a verified cached match is checked before searching its catalog', () async {
+    final cached = Uri.https('m1.multimovies.courses', '/movie/sample');
+    SharedPreferences.setMockInitialValues({
+      'maya_catalog_index_v3': jsonEncode([
+        MayaCatalogTitle(uri: cached, title: 'Sample', year: '2026').toJson(),
+      ]),
+    });
+    final requests = <Uri>[];
+    final repo = MayaCatalogRepository(client: MockClient((request) async {
+      requests.add(request.url);
+      if (request.url != cached) return cinemaResponse('Unavailable', 503);
+      return cinemaResponse(
+        '<h1>Sample</h1><span class="cinejoy-meta-pill">2026</span>'
+        '<span class="cinejoy-badge-audio">Hindi</span>'
+        '<div id="playerServerGrid"><button class="server-chip" '
+        'data-url="https://rozgarlelo.modiplay.xyz/player?id=123" data-server-index="0">'
+        '<span class="server-name">Server</span></button></div>', 200,
+      );
+    }));
+    final result = await repo.matchingDetails(original(), source: source,
+        audioLanguage: 'hi', onlyHost: MayaCatalogSource.siteHost(cached.host)).first;
+    expect(result.title.uri, cached);
+    expect(requests, [cached]);
+  });
+
+  test('a malformed episode or season cannot fall back to another video', () async {
+    for (final query in [
+      {'season': '2', 'episode': 'bad'},
+      {'season': 'bad', 'episode': '2'},
+    ]) {
+      final selected = source.replace(queryParameters: query);
+      expect(await repository().matchingDetail(original(), source: selected), isNull);
+    }
+  });
 }
