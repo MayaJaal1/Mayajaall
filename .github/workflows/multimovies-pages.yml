@@ -1,0 +1,15 @@
+name: Inspect requested MultiMovies pages
+'on':
+  push:
+    branches: [fix/multimovies-playback]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v4
+    - name: Inspect public catalog, episode and server markup
+      run: python3 tool/audit_multimovies.py
