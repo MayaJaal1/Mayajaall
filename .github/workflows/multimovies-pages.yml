@@ -13,3 +13,18 @@ jobs:
     - uses: actions/checkout@v4
     - name: Inspect public catalog, episode and server markup
       run: python3 tool/audit_multimovies.py
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Install browser test dependencies
+      run: |
+        python -m pip install playwright==1.58.0
+        python -m playwright install --with-deps chromium
+    - name: Observe normal advertised player playback
+      run: python tool/audit_multimovies_browser.py
