@@ -1499,7 +1499,11 @@ Future<List<Map<String,dynamic>>> _premiereMovieEditions(User user,Map<String,dy
 }
 
 Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic> row, String uid) async {
-  if(FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,row))return;
+  if(!_mayaAuthorized(uid)){
+    if(context.mounted)Navigator.of(context).popUntil((route)=>route.isFirst);
+    return;
+  }
+  if(_premiereRowDeleted(uid,row))return;
   final episodic=const {'series','anime'}.contains(row['category']);
   if(episodic&&(row['premiereGroup'] is String||row['_localEditions'] is List)&&row['_editionSelected']!=true&&row['draft']!=true){
     await _mayaOpenPremiereGroup(context,row,uid);return;
@@ -2170,7 +2174,11 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
   }
   void _open([Map<String,dynamic>? row]){
     final uid=FirebaseAuth.instance.currentUser?.uid;
-    if(row!=null&&uid!=null&&uid==_uid){
+    if(uid==null||!_mayaAuthorized(uid)){
+      Navigator.of(context).popUntil((route)=>route.isFirst);
+      return;
+    }
+    if(row!=null&&uid==_uid){
       unawaited(_mayaOpenVerifiedPremiere(context,row,uid));
       return;
     }
