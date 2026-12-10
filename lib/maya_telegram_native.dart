@@ -2827,7 +2827,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                     if (!widget.videosOnly && _selectedPosts.isEmpty) IconButton(tooltip:'Post actions',icon:const Icon(Icons.more_horiz_rounded,size:20),onPressed:()=>unawaited(_messageOptions(message))),
                   ])),
                   if (image != null || video)
-                    Center(child: InkWell(
+                    Center(child: Material(type:MaterialType.transparency,child: InkWell(
+                      borderRadius:BorderRadius.circular(8),
                       onTap:_selectedPosts.isNotEmpty?null:playable&&!_opening&&!_downloading
                         ?()=>unawaited(_openVideo(message))
                         :!video&&image!=null?()=>unawaited(_viewImage(image)):null,
@@ -2836,17 +2837,15 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                         child: Center(child: Icon(Icons.image_outlined, size: 32)))),
                         width: mediaWidth,
                         height: _postMediaHeight(message, mediaWidth, video ? 190 : 230)),
-                      if (video) IconButton.filled(
-                        tooltip: 'Play in MayaJaal',
-                        onPressed: playable && !_opening && !_downloading ? () {
-                          if (_selectedPosts.isEmpty) {
-                            unawaited(_openVideo(message));
-                          } else {
-                            _toggleSelectedPost(message['id'] as int);
-                          }
-                        } : null,
-                        icon: const Icon(Icons.play_arrow_rounded, size: 30)),
-                    ]))),
+                      // The poster and play symbol share one tap target.
+                      if (video) IgnorePointer(child: ExcludeSemantics(child: Container(
+                        width:48,height:48,
+                        decoration:BoxDecoration(color:playable&&!_opening&&!_downloading
+                          ?AppThemes.kGreen:Colors.black54,shape:BoxShape.circle),
+                        child:Icon(Icons.play_arrow_rounded,size:30,
+                          color:playable&&!_opening&&!_downloading?Colors.black:Colors.white54),
+                      ))),
+                    ])))),
                   Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                     if (document is Map) ListTile(
                       dense: true, contentPadding: EdgeInsets.zero,
