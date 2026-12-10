@@ -2978,7 +2978,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(expectedChat==null)throw StateError('Telegram invite unavailable');
       try{
         final check=await _td.request('checkChatInviteLink',{'invite_link':invite},const Duration(seconds:12));
-        if(!active()||check['@type']!='chatInviteLinkInfo'||check['is_channel']!=true||
+        final kind=check['type'];
+        final channel=kind is Map?kind['@type']=='inviteLinkChatTypeChannel':check['is_channel']==true;
+        if(!active()||check['@type']!='chatInviteLinkInfo'||!channel||check['subscription_info']!=null||check['subscription_pricing']!=null||
           (check['chat_id']!=0&&check['chat_id']!=expectedChat))throw StateError('Telegram invite unavailable');
         if(!await _premiereAutoJoinEnabled()||!active()||ModalRoute.of(context)?.isCurrent!=true||
           FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Telegram auto join disabled');
