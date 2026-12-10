@@ -15,7 +15,8 @@ UA = "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chr
 
 def dart_script(name):
     text = (ROOT / "lib" / name).read_text()
-    return text.split("r'''", 1)[1].rsplit("'''", 1)[0]
+    name = '_playerScript' if name == 'maya_catalog_player_script.dart' else 'mayaCinemaObserverScript'
+    return text.split("const " + name + " = r'''", 1)[1].split("'''", 1)[0]
 
 OBSERVER = dart_script("maya_cinema_observer.dart")
 PLAYER = dart_script("maya_catalog_player_script.dart")

@@ -8,6 +8,27 @@ String mayaCinemaPlayerScript(Uri source, int? serverIndex) => _playerScript
     .replaceAll('__MAYA_EPISODE__', (int.tryParse(source.queryParameters['episode']??source.queryParameters['e']??'')??1).toString())
     .replaceAll('__MAYA_SERVER__', serverIndex?.toString() ?? 'null');
 
+/// Begin normal source controls when its DOM is ready. Slow third-party frames
+/// must not delay preparation until Android's full-page load callback fires.
+String mayaCinemaBootstrapScript(Uri source, int? serverIndex) => _bootstrapScript
+    .replaceAll('__MAYA_ORIGIN__', jsonEncode(source.origin))
+    .replaceFirst('__MAYA_PREPARE__', mayaCinemaPlayerScript(source, serverIndex));
+
+const _bootstrapScript = r'''
+(() => {
+  if (window.top !== window || location.origin !== __MAYA_ORIGIN__ || window.__mayaCinemaPreparing) return;
+  window.__mayaCinemaPreparing = true;
+  let remaining = 45;
+  const tick = () => {
+    if (remaining-- <= 0) { clearInterval(timer); return; }
+    __MAYA_PREPARE__
+  };
+  const timer = setInterval(tick, 400);
+  document.addEventListener('DOMContentLoaded', tick, {once:true});
+  tick();
+})();
+''';
+
 const _playerScript = r'''
 (() => {
   if (location.origin !== __MAYA_ORIGIN__) return JSON.stringify({ready:false});

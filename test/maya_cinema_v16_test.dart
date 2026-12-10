@@ -19,7 +19,7 @@ void main() {
   test('a responsive source is visible before a slower source has replied',() async {
     final slow=Completer<http.Response>();
     final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,client:MockClient((r) async {
-      if(r.url.host=='m1.multimovies.courses')return cinemaResponse(cinemaListing([cinemaCard('first','First Movie')]),200);
+      if(r.url.host==MayaCatalogSource.base.host)return cinemaResponse(cinemaListing([cinemaCard('first','First Movie')]),200);
       return slow.future;
     }));
     final updates=repo.watchPage().asBroadcastStream();
@@ -31,14 +31,14 @@ void main() {
   });
   test('the same title from different websites remains in the full catalog',() async {
     final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,client:MockClient((r) async {
-      if(r.url.host=='m1.multimovies.courses')return cinemaResponse(cinemaListing([cinemaCard('example','Shared Title')]),200);
+      if(r.url.host==MayaCatalogSource.base.host)return cinemaResponse(cinemaListing([cinemaCard('example','Shared Title')]),200);
       if(r.url.host=='cinemalux.motorcycles')return cinemaResponse('<article class="item"><img src="https://image.tmdb.org/a.jpg">'
         '<div class="data"><h3><a href="/movies/shared/">Shared Title</a></h3></div></article>',200);
       return cinemaResponse('Unavailable',403);
     }));
     final result=await repo.watchPage().last;
     expect(result.items.where((t)=>t.title=='Shared Title').length,2);
-    expect(result.items.map((t)=>t.uri.host).toSet(),{'m1.multimovies.courses','cinemalux.motorcycles'});
+    expect(result.items.map((t)=>t.uri.host).toSet(),{MayaCatalogSource.base.host,'cinemalux.motorcycles'});
   });
   test('a saved matching title appears before any new search request finishes',() async {
     SharedPreferences.setMockInitialValues({'maya_catalog_index_v3':jsonEncode([

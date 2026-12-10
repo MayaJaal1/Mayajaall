@@ -5,6 +5,7 @@ name: Build MayaJaal APK
     - main
     - fix/playback-v17
     - fix/playback-v18
+    - fix/multimovies-playback
     - telegram-native-playback
   workflow_dispatch:
     inputs:
@@ -755,7 +756,7 @@ jobs:
         script: |
           bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/cinema_pipeline_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
           bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/audio_tracks_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
-          bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/source_audit_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
+          bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/source_audit_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }} --dart-define=MAYA_MULTIMOVIES_AUDIT=${{ github.ref == 'refs/heads/fix/multimovies-playback' }}
           bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/update_native_test.dart -d emulator-5554
     - name: Build release APK
       env:

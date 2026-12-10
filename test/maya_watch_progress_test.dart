@@ -1,12 +1,27 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mayajaal/maya_watch_progress.dart';
+import 'dart:convert';
 
 void main(){
   TestWidgetsFlutterBinding.ensureInitialized();
   final root=Uri.parse('https://m1.multimovies.courses/series/demo');
   Uri episode(int season,int number)=>root.replace(path:'${root.path}/season/$season/episode/$number');
   setUp(()=>SharedPreferences.setMockInitialValues({}));
+  test('retired-domain progress and audio survive reopening through the current domain',() async {
+    final old=episode(2,3),current=old.replace(host:'m1.multimovies.bar');
+    final currentRoot=root.replace(host:'m1.multimovies.bar');
+    final point=MayaWatchPoint(source:old,position:const Duration(minutes:12),audio:'hi',updated:7);
+    SharedPreferences.setMockInitialValues({'maya_watch_progress_v1_ajay':jsonEncode({
+      'episode:$old':point.toJson(),'series:$root':point.toJson(),'audio:$root':'hi',
+    })});
+    expect((await MayaWatchProgress.episode('ajay',current))?.position,const Duration(minutes:12));
+    expect((await MayaWatchProgress.last('ajay',currentRoot))?.source,old);
+    expect(await MayaWatchProgress.audio('ajay',currentRoot),'hi');
+    await MayaWatchProgress.save('ajay',MayaWatchPoint(source:current,position:const Duration(minutes:15),updated:8));
+    expect((await MayaWatchProgress.last('ajay',root))?.position,const Duration(minutes:15));
+    expect(await MayaWatchProgress.last('another',currentRoot),isNull);
+  });
   test('returns to the exact unfinished episode and timestamp with its chosen audio',() async {
     final source=episode(2,3);
     await MayaWatchProgress.setAudio('ajay',root,'hi');
