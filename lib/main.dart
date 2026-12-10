@@ -75,7 +75,6 @@ const int kAppCurrentVersionCode = int.fromEnvironment('MAYA_APP_BUILD_NUMBER',d
 
 const List<String> kAllowedEmailDomains = ['@gmail.com', '@googlemail.com'];
 
-const int kMinAccountAgeSeconds = 60;
 const int kMaxLoginAttempts = 5;
 const int kLoginWindowMinutes = 10;
 const String _kHmacSecret =
@@ -1965,15 +1964,6 @@ class SecurityGuard {
     return user.emailVerified == true;
   }
 
-  static bool isAccountOldEnough(
-    User user, {
-    int seconds = kMinAccountAgeSeconds,
-  }) {
-    final created = user.metadata.creationTime;
-    if (created == null) return false;
-    return DateTime.now().difference(created).inSeconds >= seconds;
-  }
-
   static Future<String?> validateUser(User user) async {
     if (!isGoogleProvider(user)) {
       return 'Only Google sign-in is allowed.';
@@ -1983,9 +1973,6 @@ class SecurityGuard {
     }
     if (!isEmailVerified(user)) {
       return 'Your Gmail is not verified by Google. Please verify and retry.';
-    }
-    if (!isAccountOldEnough(user)) {
-      return 'This account is too new. Please wait a minute and try again.';
     }
     try {
       final token = await user.getIdToken(false).timeout(const Duration(seconds: 15));
