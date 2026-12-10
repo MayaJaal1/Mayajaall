@@ -2398,7 +2398,7 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   final query = mayaPremiereArtworkQuery(row);
   final normalized = mayaPremiereArtworkKey(query.title);
   if (normalized.length < 3) return null;
-  final key = 'v2|${row['category']}|$normalized|${query.year}|${row['premiereGroup']??row['id']}';
+  final key = 'v3|${row['category']}|$normalized|${query.year}|${row['premiereGroup']??row['id']}';
   final now = DateTime.now();
   final cached = _premierePosterLookups[key];
   if (cached != null && now.difference(cached.$1) < const Duration(minutes: 20)) return cached.$2;
@@ -2414,7 +2414,9 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
         if(saved!=null){diskHit=true;return saved;}
       }
       final results=await Future.wait([mayaPremiereTvmazePoster(row),_premiereOfficialArtwork(row)]);
-      for(final url in results){if(url!=null)return url;}
+      for(final url in results){
+        if(url!=null&&(row['draft']==true||await _PremierePublicArtworkCache.image(url)!=null))return url;
+      }
       final candidates = <Map<String,dynamic>>[];
       void collect(MayaCatalogPage page) {
         candidates.addAll(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
