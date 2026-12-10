@@ -1892,12 +1892,18 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     String? previousGroup;
     int? previousSeason;
     final available = MediaQuery.sizeOf(context).width - 24;
-    final width = (available * .36).clamp(108.0, 170.0).toDouble();
+    final grid=_category!='all';
+    final width = grid ? ((available-16)/3).clamp(1.0, double.infinity).toDouble() : (available * .36).clamp(108.0, 170.0).toDouble();
     double heightFor(String? category)=>category=='video'?width*9/16:width*1.5;
     String? previousCategory;
     void flush() {
       if (cards.isEmpty) return;
       final shelf = List<Widget>.of(cards);
+      if(grid){
+        widgets.add(Wrap(spacing:8,runSpacing:16,children:shelf));
+        cards.clear();
+        return;
+      }
       widgets.add(SizedBox(
         height: heightFor(previousCategory) + MediaQuery.textScalerOf(context).scale(125),
         child: NotificationListener<ScrollNotification>(
@@ -2006,6 +2012,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
             Padding(padding: const EdgeInsets.only(right: 8),
               child: ChoiceChip(label: Text(item.$2), selected: _category == item.$1,
                 onSelected: (_) {
+                  if(_category==item.$1)return;
+                  if(_catalogScroll.hasClients)_catalogScroll.jumpTo(0);
                   setState(() => _category = item.$1);
                   unawaited(_load());
                 })),
@@ -2355,7 +2363,7 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   final query = mayaPremiereArtworkQuery(row);
   final normalized = mayaPremiereArtworkKey(query.title);
   if (normalized.length < 3) return null;
-  final key = '${row['category']}|$normalized|${query.year}';
+  final key = 'v2|${row['category']}|$normalized|${query.year}|${row['premiereGroup']??row['id']}';
   final now = DateTime.now();
   final cached = _premierePosterLookups[key];
   if (cached != null && now.difference(cached.$1) < const Duration(minutes: 20)) return cached.$2;
@@ -2370,10 +2378,8 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
         final saved=await _PremierePublicArtworkCache.lookup(key);
         if(saved!=null){diskHit=true;return saved;}
       }
-      final verifiedArtwork=await mayaPremiereTvmazePoster(row);
-      if(verifiedArtwork!=null)return verifiedArtwork;
-      final officialArtwork=await _premiereOfficialArtwork(row);
-      if(officialArtwork!=null)return officialArtwork;
+      final results=await Future.wait([mayaPremiereTvmazePoster(row),_premiereOfficialArtwork(row)]);
+      for(final url in results){if(url!=null)return url;}
       final candidates = <Map<String,dynamic>>[];
       void collect(MayaCatalogPage page) {
         candidates.addAll(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
