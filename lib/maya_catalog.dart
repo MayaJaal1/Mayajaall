@@ -2452,11 +2452,14 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
     _image=_fetch();
     _poster=_premiereMatchingPoster(widget.row);
     _artwork=widget.ownerPreview?Future<Uint8List?>.value(null):_poster.then<Uint8List?>((url)=>url==null?Future<Uint8List?>.value(null):_PremierePublicArtworkCache.image(url));
-    final image=_image,poster=_poster;
+    final image=_image,poster=_poster,artwork=_artwork;
     unawaited(() async {
       final data=await image;
-      final url=await poster;
-      if(!mounted||generation!=_requestGeneration||data!=null||url!=null||_attempt>=2)return;
+      if(!mounted||generation!=_requestGeneration||data!=null)return;
+      // A resolved poster URL does not prove that the image was downloaded.
+      // Retry transient image failures even when metadata lookup succeeded.
+      final available=widget.ownerPreview?(await poster)!=null:(await artwork)!=null;
+      if(!mounted||generation!=_requestGeneration||available||_attempt>=2)return;
       _retry=Timer(Duration(seconds: _attempt==0?8:30),(){
         if(!mounted||generation!=_requestGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)return;
         setState((){_attempt++;_reload();});
