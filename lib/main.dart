@@ -6911,7 +6911,8 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
     SoundService.playClick();
     Haptic.light();
     final myUid = MayaJaalAccount.cachedUid ?? '';
-    final refLink = 'https://www.mayajaal.online?ref=$myUid';
+    if (myUid.isEmpty) return;
+    final refLink = 'https://www.mayajaal.online/r/${Uri.encodeComponent(myUid)}';
     Share.share(
       '🚀 Experience Matrix-speed streaming on MayaJaal App!\nDownload: $refLink',
     );
