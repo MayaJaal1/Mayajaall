@@ -7775,6 +7775,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool _previewHandedOff = false;
   bool _previewForeground = true;
   final MayaPreviewClock _previewClock = MayaPreviewClock();
+  String? _previewOwnerUid;
+  bool get _previewAuthorized=>_previewOwnerUid!=null&&_mayaAuthorized(_previewOwnerUid!);
 
   String _videoSize = '';
   String _previewQuality='',_previewDuration='',_previewLanguage='';
@@ -7818,23 +7820,16 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     _thumbnailUrl = widget.initialThumbnail;
 
 
-    if (!MayaJaalAccount.isLoggedIn) {
+    final previewUid=FirebaseAuth.instance.currentUser?.uid;
+    if (previewUid==null||!_mayaAuthorized(previewUid)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            backgroundColor: AppThemes.kCardBg,
-            content: Text(
-              'Please login to watch videos',
-              style: TextStyle(color: AppThemes.kGreen),
-            ),
-          ),
-        );
-        // AuthGate owns the login screen; do not create an independent route.
+        // AuthGate owns the login screen. Never paint the preview before login.
         Navigator.of(context).popUntil((route) => route.isFirst);
       });
       return;
     }
+    _previewOwnerUid=previewUid;
 
     if (widget.resolvingReferral || widget.referralError.isNotEmpty) {
       _isResolving = widget.resolvingReferral;
@@ -8254,7 +8249,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool _loadingPlayback = false;
 
   Future<void> _launchNativePlayer() async {
-    if (_loadingPlayback || !_isReadyToPlay) return;
+    if (_loadingPlayback || !_isReadyToPlay || !_previewAuthorized) return;
     final local=widget.localTelegramPlayer;
     if(local!=null){
       setState(()=>_loadingPlayback=true);
@@ -8363,10 +8358,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   void _goToHome() {
     SoundService.playClick();
     Haptic.heavy();
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const MainNavigationHolder()),
-      (route) => false,
-    );
+    // Keep the central AuthGate as the root of the navigation stack.
+    Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
   Widget _buildProfessionalCountdown()=>Center(child:Container(
@@ -8385,6 +8378,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   @override
   Widget build(BuildContext context) {
+    if(!_previewAuthorized)return const ColoredBox(color:AppThemes.kBg);
     final referralPlaceholder=widget.resolvingReferral||widget.referralError.isNotEmpty;
     final canPlay=!referralPlaceholder&&_isReadyToPlay&&(_localTelegram ? widget.localTelegramPlayer!=null&&_resolveError.isEmpty : (_isCinema||(!_isResolving&&_resolveError.isEmpty&&_streamUrl.isNotEmpty)));
     if(_playAfterExplicitJoin&&canPlay&&widget.localTelegramPlayer!=null&&!_loadingPlayback){
@@ -8629,6 +8623,10 @@ bool _isMayaCatalogAlias(Uri uri) =>
     RegExp(r'^(?:9999999999\.[a-f0-9]{32}|8[0-9]{9}\.[a-f0-9]{6})$').hasMatch(uri.queryParameters['t'] ?? '');
 
 Widget _mayaLinkScreen(String target) {
+  final uid=FirebaseAuth.instance.currentUser?.uid;
+  if(uid==null||!_mayaAuthorized(uid)){
+    return const _MayaProtectedRouteRedirect();
+  }
   final uri = Uri.tryParse(target);
   final referralId = _mayaCatalogShareId(uri);
   if (referralId != null) return _MayaCatalogReferralEntry(id: referralId);
@@ -8648,6 +8646,16 @@ Widget _mayaLinkScreen(String target) {
   return id == null
       ? StreamPreviewScreen(targetUrl: target)
       : MayaChannelPage(channel: ChannelScreen.channels.child(id));
+}
+
+class _MayaProtectedRouteRedirect extends StatelessWidget {
+  const _MayaProtectedRouteRedirect();
+  @override Widget build(BuildContext context){
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(context.mounted)Navigator.of(context).popUntil((route)=>route.isFirst);
+    });
+    return const ColoredBox(color:AppThemes.kBg);
+  }
 }
 
 class MayaChannelsApi {
