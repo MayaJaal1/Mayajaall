@@ -11,7 +11,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
     final needsEpisodes=original.title.kind==MayaCatalogKind.series && original.episodes.isEmpty;
     // This supplied CinemaLux title is the Hindi S20 season folder. Its
     // supplied 9xflix counterpart publishes individual episode records.
-    if(source.host=='cinemalux.motorcycles' && needsEpisodes &&
+    if(MayaCatalogSource.siteHost(source.host)=='cinemalux.courses' && needsEpisodes &&
         RegExp(r'^Bigg Boss\s*\[\s*Season\s+20\b',caseSensitive:false).hasMatch(original.title.title) &&
         (source.queryParameters['season']==null||source.queryParameters['season']=='20')){
       try{
@@ -22,50 +22,126 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
             episodes.episodes.isNotEmpty && episodes.episodes.every((e)=>e.season==20))return episodes;
       }catch(_){}
     }
-    if(primary || (!needsEpisodes && source.host!='cinegram.tv'))return original;
+    if(primary || !needsEpisodes)return original;
     return await matchingDetail(original,source:source,requireEpisodes:needsEpisodes)??original;
   }
 
-  /// A failed provider can use another published record only when the title,
-  /// content type and year/identifier establish the same movie or episode.
-  Future<MayaCatalogDetail?> matchingDetail(MayaCatalogDetail original,{
-    required Uri source,bool requireEpisodes=false,String audioLanguage='',
+  List<String> get playbackHosts => [
+    MayaCatalogSource.siteHost(origin.host),
+    if (additionalSources)
+      ...MayaCatalogProviders.all.map((provider) => MayaCatalogSource.siteHost(provider.host)),
+  ];
+
+  Future<MayaCatalogDetail?> rememberedDetail(Uri source) async {
+    if ((source.queryParameters.containsKey('e') || source.queryParameters.containsKey('episode')) &&
+        !source.queryParameters.containsKey('s') && !source.queryParameters.containsKey('season')) return null;
+    await _hydrateLocalFeed();
+    final segments = source.pathSegments;
+    final root = segments.length == 6 && segments[2] == 'season' && segments[4] == 'episode'
+        ? source.resolve('/' + segments.take(2).join('/'))
+        : Uri.parse(source.toString().split('?').first);
+    final title = _localTitles[source.toString()] ?? _localTitles[root.toString()];
+    if (title == null || title.year.isEmpty) return null;
+    return MayaCatalogDetail(title: title);
+  }
+
+  Future<MayaCatalogDetail?> matchingDetail(
+    MayaCatalogDetail original, {
+    required Uri source,
+    bool requireEpisodes = false,
+    String audioLanguage = '',
   }) async {
-    if(MayaCatalogSource.sameOrigin(original.title.uri,origin))return null;
-    final episode=int.tryParse(source.queryParameters['episode']??source.queryParameters['e']??'');
-    final season=int.tryParse(source.queryParameters['season']??source.queryParameters['s']??'')??(episode!=null?original.selectedSeason:null);
-    // An episode-only slug is not sufficient to identify its exact season/part.
-    if(source.path.startsWith('/episodes/') && (season==null||episode==null))return null;
-    try{
-      final query=original.title.title.replaceAll(RegExp(r'\b(?:19|20)\d{2}\b'),'').trim();
-      final address=MayaCatalogSource.catalogUri(kind:original.title.kind,query:query,origin:origin);
-      final page=MayaCatalogParser.page(await _get(address),address);
-      for(final candidate in page.items.where((t)=>name(t.title)==name(original.title.title)).take(3)){
-        try{
-        var alternative=await detail(candidate.uri);
-        if(alternative.title.kind!=original.title.kind)continue;
-        if(original.title.year.isNotEmpty && alternative.title.year.isNotEmpty && original.title.year!=alternative.title.year)continue;
-        if(original.externalId.isNotEmpty && original.externalId!=alternative.externalId)continue;
-        final sameYear=original.title.year.isNotEmpty && original.title.year==alternative.title.year;
-        final sameId=original.externalId.isNotEmpty && original.externalId==alternative.externalId;
-        if(!sameYear && !sameId)continue;
-        final verifiedId=alternative.externalId;
-        if(season!=null)alternative=await detail(MayaCatalogSource.seasonUri(candidate.uri,season));
-        if(episode!=null){
-          final row=_first(alternative.episodes.where((e)=>e.number==episode && (season==null||e.season==season) &&
-            e.uri.origin==candidate.uri.origin && e.uri.pathSegments.take(2).join('/')==candidate.uri.pathSegments.take(2).join('/')));
-          if(row==null)continue;
-          alternative=await detail(row.uri);
-          if(alternative.title.kind!=original.title.kind)continue;
-        }
-        if(verifiedId.isNotEmpty && alternative.externalId.isNotEmpty && verifiedId!=alternative.externalId)continue;
-        final languages={...alternative.title.languages,...MayaContentLanguage.detect(alternative.language)};
-        if(audioLanguage.isNotEmpty && languages.isNotEmpty && !languages.contains(audioLanguage))continue;
-        if(requireEpisodes && alternative.episodes.isEmpty)continue;
-        if(alternative.servers.isNotEmpty || alternative.downloads.isNotEmpty)return alternative;
-        }catch(_){continue;}
-      }
-    }catch(_){}
+    await for (final detail in matchingDetails(
+      original,
+      source: source,
+      requireEpisodes: requireEpisodes,
+      audioLanguage: audioLanguage,
+    )) {
+      return detail;
+    }
     return null;
+  }
+
+  /// Search the connected catalogs for the same kind, year or public ID.
+  /// A matching URL must also identify the requested season and episode.
+  Stream<MayaCatalogDetail> matchingDetails(
+    MayaCatalogDetail original, {
+    required Uri source,
+    bool requireEpisodes = false,
+    String audioLanguage = '',
+    Set<String> excludeHosts = const {},
+    String? onlyHost,
+  }) async* {
+    final title = original.title;
+    if (title.year.isEmpty && original.externalId.isEmpty) return;
+    final titleKey = name(title.title);
+    if (titleKey.isEmpty) return;
+    final path = source.pathSegments;
+    final episodePath = path.length == 6 && path[2] == 'season' && path[4] == 'episode';
+    final episode = int.tryParse(episodePath ? path[5]
+        : source.queryParameters['episode'] ?? source.queryParameters['e'] ?? '');
+    final season = int.tryParse(episodePath ? path[3]
+        : source.queryParameters['season'] ?? source.queryParameters['s'] ?? '') ??
+        (episode != null ? original.selectedSeason : null);
+    if (source.path.startsWith('/episodes/') && (season == null || episode == null)) return;
+    final query = title.title.replaceAll(RegExp(r'\b(?:19|20)\d{2}\b'), '').trim();
+    final hosts = MayaPlaybackSources.preferred(playbackHosts).where((host) =>
+        host != MayaCatalogSource.siteHost(title.uri.host) && !excludeHosts.contains(host) &&
+        (onlyHost == null || host == onlyHost));
+    for (final host in hosts) {
+      final candidates = <Uri, MayaCatalogTitle>{};
+      bool sameTitle(MayaCatalogTitle candidate) =>
+          candidate.kind == title.kind && name(candidate.title) == titleKey;
+      for (final candidate in _localTitles.values.where((t) => MayaCatalogSource.siteHost(t.uri.host) == host && sameTitle(t)).take(3)) {
+        candidates[candidate.uri] = candidate;
+      }
+      if (candidates.length < 3) {
+        try {
+          final address = MayaCatalogSource.catalogUri(kind: title.kind, query: query, origin: origin);
+          final provider = MayaCatalogProviders.forUri(Uri.https(host));
+          final lookup = host == MayaCatalogSource.siteHost(origin.host)
+              ? _get(address).then((html) => MayaCatalogParser.page(html, _redirectedUri(address)))
+              : _providerPage(provider!, title.kind, query, 1);
+          final listing = await lookup.timeout(const Duration(seconds: 6));
+          for (final candidate in listing.items.where(sameTitle).take(3)) {
+            candidates[candidate.uri] = candidate;
+          }
+        } catch (_) {}
+      }
+      for (final candidate in candidates.values.take(3)) {
+        try {
+          var alternative = await detail(candidate.uri).timeout(const Duration(seconds: 8));
+          if (alternative.title.kind != title.kind) continue;
+          final year = alternative.title.year;
+          final id = alternative.externalId;
+          if (title.year.isNotEmpty && year.isNotEmpty && title.year != year) continue;
+          if (original.externalId.isNotEmpty && id.isNotEmpty && original.externalId != id) continue;
+          final sameYear = title.year.isNotEmpty && title.year == year;
+          final sameId = original.externalId.isNotEmpty && original.externalId == id;
+          if (!sameYear && !sameId) continue;
+          if (season != null && season != alternative.selectedSeason) {
+            alternative = await detail(MayaCatalogSource.seasonUri(candidate.uri, season))
+                .timeout(const Duration(seconds: 8));
+          }
+          if (episode != null) {
+            final row = _first(alternative.episodes.where((e) =>
+                e.number == episode && (season == null || e.season == season) &&
+                MayaCatalogSource.sameOrigin(e.uri, candidate.uri) &&
+                e.uri.pathSegments.take(2).join('/') == candidate.uri.pathSegments.take(2).join('/')));
+            if (row == null) continue;
+            alternative = await detail(row.uri).timeout(const Duration(seconds: 8));
+            if (alternative.title.kind != title.kind) continue;
+          }
+          if (id.isNotEmpty && alternative.externalId.isNotEmpty && id != alternative.externalId) continue;
+          final languages = {...alternative.title.languages, ...MayaContentLanguage.detect(alternative.language)};
+          if (audioLanguage.isNotEmpty && languages.isNotEmpty && !languages.contains(audioLanguage)) continue;
+          if (requireEpisodes && alternative.episodes.isEmpty) continue;
+          if (alternative.servers.isNotEmpty || alternative.downloads.isNotEmpty) {
+            yield alternative;
+            break;
+          }
+        } catch (_) {}
+      }
+    }
   }
 }

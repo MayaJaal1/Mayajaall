@@ -350,7 +350,7 @@ public final class MayaCinemaResolver {
         void start(){
             if(disposed || closed)return;
             if(!supported && !documentMode){channel.invokeMethod("error","webview");return;}
-            Set<String> sources=new HashSet<>(java.util.Arrays.asList("m1.multimovies.courses","cinegram.tv","cinemalux.motorcycles","9xflix.review","nightflix.st","net11.cc","ghostflix.st","7reels.cc"));
+            Set<String> sources=new HashSet<>(java.util.Arrays.asList("m1.multimovies.courses","m1.multimovies.bar","cinegram.tv","cinemalux.motorcycles","cinemalux.courses","9xflix.review","nightflix.st","net11.cc","ghostflix.st","7reels.cc"));
             if(!publicHttps(source) || !sources.contains(source.getHost()) ||
                 !documentMode && !source.getPath().matches("/(movie|movies|series|tv|tvshows|episodes|watch|show|shows|m)/.+") ||
                 source.getPath().contains("..")){

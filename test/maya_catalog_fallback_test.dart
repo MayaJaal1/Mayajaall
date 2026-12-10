@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
+import 'package:mayajaal/maya_playback_sources.dart';
 import 'maya_catalog_test.dart' show cinemaListing,cinemaCard,cinemaResponse;
 
 void main(){
@@ -65,6 +67,37 @@ void main(){
     }));
     final result=await repo.matchingDetail(MayaCatalogDetail(title:MayaCatalogTitle(uri:selected,title:'Sample',year:'2026',kind:MayaCatalogKind.series),externalId:'123',selectedSeason:2),source:selected);
     expect(result,isNull);expect(unrelatedRequested,isFalse);
+  });
+
+  test('the new domain and old share links resolve to the same approved catalog', () async {
+    final old = Uri.https('m1.multimovies.courses', '/movie/sample');
+    final current = Uri.https('m1.multimovies.bar', '/movie/sample');
+    final requests = <Uri>[];
+    final repo = MayaCatalogRepository(persist: false, client: MockClient((request) async {
+      requests.add(request.url);
+      if (request.url == old) {
+        return http.Response('', 301, headers: {'location': current.toString()});
+      }
+      return cinemaResponse('<h1 class="cinejoy-detail-title">Sample</h1>', 200);
+    }));
+    final detail = await repo.detail(old);
+    expect(requests, [old, current]);
+    expect(detail.title.uri, current);
+    expect(MayaCatalogSource.isWatchUri(current), isTrue);
+    expect(MayaCatalogSource.isWatchUri(current.replace(host: 'm1.multimovies.bar.example.invalid')), isFalse);
+  });
+
+  test('provider preference uses measured starts and preserves the order of ties', () {
+    final hosts = ['m1.multimovies.bar', 'cinemalux.courses', '9xflix.review'];
+    try {
+      MayaPlaybackSources.replaceTotals({'9xflix.review': 11, 'cinemalux.courses': 4});
+      expect(MayaPlaybackSources.preferred(hosts), ['9xflix.review', 'cinemalux.courses', 'm1.multimovies.bar']);
+      expect(MayaPlaybackSources.primary(hosts.take(2)), 'cinemalux.courses');
+      MayaPlaybackSources.replaceTotals({'9xflix.review': 5, 'cinemalux.courses': 5});
+      expect(MayaPlaybackSources.primary(hosts), 'cinemalux.courses');
+    } finally {
+      MayaPlaybackSources.replaceTotals({});
+    }
   });
 
 }

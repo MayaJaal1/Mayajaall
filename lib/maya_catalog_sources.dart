@@ -70,14 +70,16 @@ class MayaCatalogProviders {
   ];
   static MayaCatalogProvider? forUri(Uri uri) {
     if (uri.scheme != 'https' || uri.port != 443 || uri.userInfo.isNotEmpty || uri.hasFragment) return null;
-    for (final source in all) { if (source.host == uri.host) return source; }
+    for (final source in all) {
+      if (MayaCatalogSource.siteHost(source.host) == MayaCatalogSource.siteHost(uri.host)) return source;
+    }
     return null;
   }
   static bool isTitle(Uri? uri) {
     if (uri == null || forUri(uri) == null) return false;
     final p = uri.pathSegments.where((s) => s.isNotEmpty).toList();
     if (p.any((s) => s == '.' || s == '..') || p.length < 2) return false;
-    switch (uri.host) {
+    switch (MayaCatalogSource.siteHost(uri.host)) {
       case '7reels.cc':
         return (p.length==2 || p.length==3 && p[2]=='watch') && const {'movie','tv'}.contains(p[0]) && (int.tryParse(p[1])??0)>0;
       case '9xflix.review':
@@ -88,7 +90,7 @@ class MayaCatalogProviders {
       case 'nightflix.st':
         return (p.length == 2 && const {'movie', 'tv'}.contains(p[0]) && int.tryParse(p[1]) != null) ||
           (p.length == 3 && p[0] == 'watch' && const {'movie', 'tv'}.contains(p[1]) && int.tryParse(p[2]) != null);
-      case 'cinemalux.motorcycles':
+      case 'cinemalux.courses':
         return p.length == 2 && const {'movies', 'series', 'tvshows', 'episodes'}.contains(p[0]);
       default:
         return const {'movie', 'movies', 'series', 'tv', 'watch', 'show', 'shows'}.contains(p[0]) && p.length <= 5;
@@ -114,13 +116,13 @@ class MayaCatalogProviders {
   static MayaCatalogPage parsePage(String source, Uri uri, {MayaCatalogKind kind = MayaCatalogKind.all, int page = 1}) {
     final doc = html.parse(source);
     final found = <String, MayaCatalogTitle>{};
-    final cards = doc.querySelectorAll(uri.host == 'cinemalux.motorcycles' ? 'article.item, .result-item' :
+    final cards = doc.querySelectorAll(MayaCatalogSource.siteHost(uri.host) == 'cinemalux.courses' ? 'article.item, .result-item' :
       uri.host == '9xflix.review' ? '.imag' : uri.host == 'cinegram.tv' ? 'a.hthis[href]' : 'a[href]');
     for (final card in cards) {
       final link = card.localName == 'a' ? card : card.querySelector('.entry-title a[href], h3 a[href], a[href]');
       if (link == null) continue;
       final target = uri.resolve(link.attributes['href'] ?? '');
-      if (!isTitle(target) || target.host != uri.host) continue;
+      if (!isTitle(target) || !MayaCatalogSource.sameOrigin(target, uri)) continue;
       final itemKind = uri.host == '9xflix.review' && card.querySelector('.category-web-series') != null
         ? MayaCatalogKind.series : MayaCatalogProviders.kind(target);
       if (kind != MayaCatalogKind.all && kind != itemKind) continue;
@@ -278,11 +280,11 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
   Future<MayaCatalogPage> _providerPage(MayaCatalogProvider provider, MayaCatalogKind kind, String query, int page) async {
     final uri = provider.pageUri(kind, query, page);
     var document = await _get(uri, expectedOrigin: provider.origin);
-    try { return MayaCatalogProviders.parsePage(document, uri, kind: kind, page: page); }
+    try { return MayaCatalogProviders.parsePage(document, _redirectedUri(uri), kind: kind, page: page); }
     catch (_) {
       if (!provider.rendered || MayaCatalogRepository.renderDocument == null) rethrow;
       document = await MayaCatalogRepository.renderDocument!(uri);
-      return MayaCatalogProviders.parsePage(document, uri, kind: kind, page: page);
+      return MayaCatalogProviders.parsePage(document, _redirectedUri(uri), kind: kind, page: page);
     }
   }
   Future<MayaCatalogDetail> _providerDetail(Uri uri, {bool renderPlayback = false}) async {
@@ -305,14 +307,14 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
         source=await renderer(page);
       }
     }
-    return MayaCatalogProviders.parseDetail(source, uri);
+    return MayaCatalogProviders.parseDetail(source, _redirectedUri(uri));
   }
   Future<MayaCatalogPage> _federated(Uri uri) async {
     final kind = uri.queryParameters['type'] == 'tv' ? MayaCatalogKind.series : uri.queryParameters['type'] == 'movie' ? MayaCatalogKind.movies : MayaCatalogKind.all;
     final query = uri.queryParameters['q'] ?? '';
     final page = int.tryParse(uri.queryParameters['page'] ?? '') ?? 1;
     final tasks = <Future<MayaCatalogPage?>>[
-      _get(uri).then((source) => MayaCatalogParser.page(source, uri)).then<MayaCatalogPage?>((p) => p).catchError((_) => null),
+      _get(uri).then((source) => MayaCatalogParser.page(source, _redirectedUri(uri))).then<MayaCatalogPage?>((p) => p).catchError((_) => null),
       ...MayaCatalogProviders.all.where((s) => page == 1 || !const {'net11.cc','ghostflix.st','nightflix.st'}.contains(s.host))
         .map((provider) => _providerPage(provider, kind, query, page).then<MayaCatalogPage?>((p) => p).catchError((_) => null)),
     ];

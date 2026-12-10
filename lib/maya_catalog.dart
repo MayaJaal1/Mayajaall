@@ -41,11 +41,13 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
         PopupMenuButton<String>(icon: const Icon(Icons.more_vert),
           itemBuilder: (_) => [
             const PopupMenuItem(value: 'downloads', child: Text('Downloads')),
+            const PopupMenuItem(value: 'sources', child: Text('Playback sources')),
             if (MayaAds.startEnabled) const PopupMenuItem(value: 'offers', child: Text('Sponsored offers')),
             if (MayaAds.startEnabled || MayaAds.inmobiEnabled) const PopupMenuItem(value: 'reward', child: Text('Watch a video · 2 minute ad break')),
           ],
           onSelected: (option) async {
             if (option == 'downloads') { await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen())); return; }
+            if (option == 'sources') { await _showMayaPlaybackSources(context); return; }
             final messenger = ScaffoldMessenger.of(context);
             messenger.showSnackBar(const SnackBar(content: Text('Checking available ads…')));
             if (option == 'offers') {
@@ -2200,8 +2202,8 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
     return Padding(padding:const EdgeInsets.fromLTRB(14,8,14,12),child:Material(
       color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(16),
       clipBehavior:Clip.antiAlias,
-      child:SizedBox(height:_items.isEmpty?82:178,child:Column(children:[
-        SizedBox(height:35,child:InkWell(onTap:()=>_open(),child:Padding(
+      child:SizedBox(height:_items.isEmpty?96:191,child:Column(children:[
+        SizedBox(height:48,child:InkWell(onTap:()=>_open(),child:Padding(
           padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[
             const Icon(Icons.auto_awesome_rounded,color:AppThemes.kGreen,size:15),
             const SizedBox(width:7),

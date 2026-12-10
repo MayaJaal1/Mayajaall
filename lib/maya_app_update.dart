@@ -74,11 +74,11 @@ class MayaAppUpdate {
   bool _checking = false, _disposed = false;
   void dispose() => _disposed = true;
 
-  Future<void> check(GlobalKey<NavigatorState> navigator) async {
+  Future<void> check(GlobalKey<NavigatorState> navigator, {bool fromNotification = false}) async {
     if ((_loadRelease == null && !Platform.isAndroid) || _disposed || _checking) return;
     _checking = true;
     try {
-      await Future<void>.delayed(_checkDelay);
+      if (!fromNotification) await Future<void>.delayed(_checkDelay);
       if (_disposed || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       // Check for a compatible code patch without waiting on the full APK catalog.
       // Capture errors immediately so an optional release lookup cannot block OTA.

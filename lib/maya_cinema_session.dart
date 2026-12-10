@@ -9,6 +9,7 @@ import 'maya_catalog_player_script.dart';
 import 'maya_cinema_links.dart';
 import 'maya_cinema_media.dart';
 import 'maya_cinema_observer.dart';
+import 'maya_playback_sources.dart';
 
 /// One preparation job survives the countdown-to-player route change.
 /// Android retains the source session and the player is buffered before handoff.
@@ -71,9 +72,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
     return indexed.map((e)=>e.value).toList();
   }
   static MayaCinemaSession prepare(Uri source, {bool force = false, MayaCatalogRepository? repository,
-      Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage='', bool exclusive=false}) {
-    if (exclusive) {
-      final session=MayaCinemaSession._(source,repository ?? MayaCatalogRepository.shared,debugDocuments,debugMinimumDuration,audioLanguage:audioLanguage);
+      Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage='', bool exclusive=false, Set<String> skipHosts=const {}}) {
+    if (exclusive || skipHosts.isNotEmpty) {
+      final session=MayaCinemaSession._(source,repository ?? MayaCatalogRepository.shared,debugDocuments,debugMinimumDuration,audioLanguage:audioLanguage,skipHosts:skipHosts);
       WidgetsBinding.instance.addObserver(session);
       unawaited(session._start());
       return session;
@@ -89,8 +90,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
     unawaited(session._start());
     return session;
   }
-  MayaCinemaSession._(this.source, this.repository, this._debugDocuments, this._debugMinimum,{this.audioLanguage=''});
+  MayaCinemaSession._(this.source, this.repository, this._debugDocuments, this._debugMinimum,{this.audioLanguage='', this.skipHosts=const {}});
   final String audioLanguage;
+  final Set<String> skipHosts;
   String get cacheKey=>source.toString()+'|audio='+audioLanguage;
   final Uri source;
   final MayaCatalogRepository repository;
@@ -125,23 +127,58 @@ class MayaCinemaSession with WidgetsBindingObserver {
   Future<void> _start() async {
     unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     try {
-      status.value='Loading title details…';
-      detail = await repository.libraryDetail(source);
-      if (_disposed) return;
-      status.value='Finding a video source…';
+      status.value = 'Loading title details…';
+      MayaCatalogDetail original;
+      var hasOriginal = true;
       try {
-        await _attempt(detail!);
-      }catch(error){
-        if(_disposed)return;
-        status.value='Checking another source for this title…';
-        final alternate=await repository.matchingDetail(detail!,source:source,audioLanguage:audioLanguage);
-        if(_disposed)return;
-        if(alternate==null)rethrow;
-        detail=alternate;
-        await _attempt(alternate);
+        original = await repository.libraryDetail(source);
+      } catch (_) {
+        final remembered = await repository.rememberedDetail(source);
+        if (remembered == null) rethrow;
+        original = remembered;
+        hasOriginal = false;
       }
-    } catch (error, stack) { if (!_disposed) _fail(error, stack); }
-    finally { await _closeNative(); }
+      if (_disposed) return;
+      final tried = {...skipHosts};
+      Object? failure;
+      Future<bool> trySource(MayaCatalogDetail candidate) async {
+        if (_disposed) return false;
+        final host = MayaCatalogSource.siteHost(candidate.title.uri.host);
+        if (!tried.add(host)) return false;
+        detail = candidate;
+        status.value = 'Connecting to $host…';
+        try {
+          await _attempt(candidate);
+          return !_disposed;
+        } catch (error) {
+          failure = error;
+          return false;
+        }
+      }
+
+      final primary = MayaPlaybackSources.primary(repository.playbackHosts);
+      if (primary != null && primary != MayaCatalogSource.siteHost(original.title.uri.host) && !tried.contains(primary)) {
+        MayaCatalogDetail? preferred;
+        try {
+          preferred = await repository.matchingDetails(original, source: source,
+              audioLanguage: audioLanguage, onlyHost: primary).first.timeout(const Duration(seconds: 5));
+        } catch (_) {}
+        if (preferred != null && await trySource(preferred)) return;
+      }
+      if (hasOriginal && await trySource(original)) return;
+      if (_disposed) return;
+
+      status.value = 'Checking another source for this title…';
+      await for (final alternate in repository.matchingDetails(original, source: source,
+          audioLanguage: audioLanguage, excludeHosts: tried).take(3)) {
+        if (_disposed || await trySource(alternate)) return;
+      }
+      throw failure ?? const MayaCinemaSourceException('No playable source is available for this title.');
+    } catch (error, stack) {
+      if (!_disposed) _fail(error, stack);
+    } finally {
+      await _closeNative();
+    }
   }
   Future<void> _attempt(MayaCatalogDetail data) async {
       final choices = orderedServers(data.title.uri,data.servers,lastWorking:_workingServers[data.title.uri.host]);
@@ -150,7 +187,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
           ...choices.where((s) => s.direct).map((s) => s.uri), ...data.downloads.take(4).map((d) => d.uri),
         ], source: data.title.uri);
         if (_disposed) return;
-        if (file != null) { await _resolved(file); return; }
+        if (file != null) {
+          try { await _resolved(file); return; }
+          catch (_) { if (!data.browserPlayback) rethrow; }
+        }
         if (!data.browserPlayback) throw const MayaCinemaSourceException('A playable file is not available for this title right now.');
       }
       Object? failure;
@@ -248,7 +288,18 @@ class MayaCinemaSession with WidgetsBindingObserver {
     if(_disposed)return;
     _buffered = _prebuffer(value);
     try { await _buffered; }
-    catch (_) { _controller?.dispose(forceDispose:true);_controller=null;resolved=null;_buffered=null;rethrow; }
+    catch (_) {
+      _controller?.dispose(forceDispose:true);
+      _controller=null;
+      resolved=null;
+      _buffered=null;
+      final context = _context;
+      _context = '';
+      if (context.isNotEmpty) {
+        unawaited(bridge.invokeMethod<void>('forget', {'context': context}).catchError((Object _) {}));
+      }
+      rethrow;
+    }
     if (!_disposed && !_media.isCompleted) _media.complete(value);
   }
   Future<void> _prebuffer(MayaCinemaMedia value) async {

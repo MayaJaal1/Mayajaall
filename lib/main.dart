@@ -16,6 +16,7 @@ import 'maya_cinema_observer.dart';
 import 'maya_cinema_session.dart';
 import 'maya_cinema_episodes.dart';
 import 'maya_media_choices.dart';
+import 'maya_playback_sources.dart';
 import 'maya_watch_progress.dart';
 import 'maya_app_resume.dart';
 import 'maya_app_update.dart';
@@ -59,6 +60,8 @@ part 'maya_cinema_preview.dart';
 part 'maya_app_place.dart';
 part 'maya_cinema_episode_ui.dart';
 part 'maya_channel_post.dart';
+part 'maya_notifications.dart';
+part 'maya_playback_reports.dart';
 
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -120,6 +123,11 @@ Future<void> _openMayaNotice(Map<String, dynamic> n) async {
   if (id.isNotEmpty && n['read'] != true) {
     unawaited(FirebaseService.markNotificationRead(uid, id));
   }
+  final destination = n['data'];
+  if (_mayaIsAnnouncementId(id) && destination is Map) {
+    await _openMayaBroadcast(Map<String, dynamic>.from(destination), uid);
+    return;
+  }
   final cid = n['channel_id']?.toString() ?? '';
   final type = n['type']?.toString() ?? '';
   final request = n['request_id']?.toString() ?? '';
@@ -164,7 +172,7 @@ Future<void> _openMayaBroadcast(Map<String,dynamic> data,String uid) async {
   if(type=='update'){
     final build=int.tryParse(data['release_build']?.toString()??'');
     if(build==null||build<=0)return;
-    await _MyAppState.instance?._appUpdate.check(navigatorKey);
+    await _MyAppState.instance?._appUpdate.check(navigatorKey, fromNotification: true);
     return;
   }
   if(type!='premiere')return;
@@ -191,11 +199,15 @@ Future<void> _openMayaBroadcast(Map<String,dynamic> data,String uid) async {
       .where((r)=>r['premiereGroup']==group&&r['playbackAvailable']==true&&!_premiereRowDeleted(uid,r)).toList();
     if(rows.isEmpty)throw StateError('Title unavailable');
     final first=rows.first;
-    await _mayaOpenPremiereGroup(context,{...first,'title':first['displayTitle']??first['seriesTitle']??first['title']},uid);
+    unawaited(_mayaOpenVerifiedPremiere(context, {
+      ...first, 'title': first['displayTitle'] ?? first['seriesTitle'] ?? first['title'],
+    }, uid));
   }catch(_){
     if(!_mayaAuthorized(uid)||!context.mounted)return;
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content:Text('This Premiere title is unavailable. Browse the latest releases.')));
-    await nav.push(MaterialPageRoute(builder:(_)=>_MayaTelegramCinemaCatalog(initialCategory:category)));
+    unawaited(nav.push<void>(MaterialPageRoute(
+      builder: (_) => _MayaTelegramCinemaCatalog(initialCategory: category),
+    )));
   }
 }
 
@@ -203,12 +215,22 @@ Future<void> _openPendingMayaPushInbox() async {
   final data = _pendingMayaPushData;
   final uid = FirebaseAuth.instance.currentUser?.uid;
   if (data == null || uid == null || !_mayaAuthorized(uid) ||
-      navigatorKey.currentState == null || _mayaPushOpening) return;
+      navigatorKey.currentState == null || _mayaPushOpening ||
+      WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
   _pendingMayaPushData = null;
   _mayaPushOpening = true;
   if(data['maya_broadcast']!=null){
-    try { await _openMayaBroadcast(data,uid); }
-    finally { _mayaPushOpening=false; }
+    try {
+      final id = data['announcement_id'];
+      if (id is String && _mayaIsAnnouncementId(id)) {
+        unawaited(FirebaseService.markNotificationRead(uid, id));
+      }
+      FirebaseService._noticeRefresh.value++;
+      await _openMayaBroadcast(data,uid);
+    } finally {
+      _mayaPushOpening=false;
+      if (_pendingMayaPushData != null) unawaited(_openPendingMayaPushInbox());
+    }
     return;
   }
   Map<String, dynamic>? row;
@@ -218,7 +240,7 @@ Future<void> _openPendingMayaPushInbox() async {
   if (row != null) { await _openMayaNotice(row); }
   else {
     final context = navigatorKey.currentContext;
-    if (context != null) showTopNotificationDropdown(context);
+    if (context != null) showMayaNotificationInbox(context);
   }
 }
 
@@ -2749,11 +2771,12 @@ class FirebaseService {
     StreamSubscription<DatabaseEvent>? subscription;
     Timer? timer;
     var firebaseRows = <Map<String, dynamic>>[],
-        channelRows = <Map<String, dynamic>>[];
-    var polling = false;
+        channelRows = <Map<String, dynamic>>[],
+        appRows = <Map<String, dynamic>>[];
+    var polling = false, refreshWaiting = false, cancelled = false;
     void emit() {
-      if (output.isClosed) return;
-      final rows = [...firebaseRows, ...channelRows];
+      if (cancelled || output.isClosed || !_mayaAuthorized(uid)) return;
+      final rows = [...firebaseRows, ...channelRows, ...appRows];
       rows.sort(
         (a, b) =>
             ((b['time'] as num?) ?? 0).compareTo((a['time'] as num?) ?? 0),
@@ -2761,21 +2784,31 @@ class FirebaseService {
       output.add(rows);
     }
 
+    List<Map<String, dynamic>> rows(Map<String, dynamic> result) =>
+        (result['notifications'] as List? ?? []).whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row)).toList();
+
     Future<void> poll() async {
-      if (polling || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      if (cancelled || !_mayaAuthorized(uid)) return;
+      if (polling) {
+        refreshWaiting = true;
+        return;
+      }
       polling = true;
       try {
-        final result = await MayaChannelsApi.request('/account/notifications');
-        channelRows =
-            (result['notifications'] as List? ?? [])
-                .whereType<Map>()
-                .map((r) => Map<String, dynamic>.from(r))
-                .toList();
+        await Future.wait([
+          MayaChannelsApi.request('/account/notifications')
+              .then<void>((result) => channelRows = rows(result), onError: (Object _) {}),
+          _mayaAnnouncements(uid)
+              .then<void>((result) => appRows = rows(result), onError: (Object _) {}),
+        ]);
         emit();
-      } catch (_) {
-        // Keep the existing Firebase inbox available during a network outage.
       } finally {
         polling = false;
+        if (refreshWaiting) {
+          refreshWaiting = false;
+          unawaited(poll());
+        }
       }
     }
 
@@ -2804,6 +2837,7 @@ class FirebaseService {
         );
       },
       onCancel: () async {
+        cancelled = true;
         timer?.cancel();
         _noticeRefresh.removeListener(refresh);
         await subscription?.cancel();
@@ -2813,7 +2847,13 @@ class FirebaseService {
   }
 
   static Future<void> markNotificationRead(String uid, String notifId) async {
+    if (!_mayaAuthorized(uid)) return;
     try {
+      if (_mayaIsAnnouncementId(notifId)) {
+        await _mayaAnnouncements(uid, markRead: true, id: notifId);
+        _noticeRefresh.value++;
+        return;
+      }
       if (notifId.startsWith('channel_')) {
         await MayaChannelsApi.request(
           '/account/notifications/read',
@@ -2828,6 +2868,10 @@ class FirebaseService {
   }
 
   static Future<void> markAllRead(String uid) async {
+    if (!_mayaAuthorized(uid)) return;
+    final announcements = _mayaAnnouncements(uid, markRead: true).then<void>(
+      (_) => _noticeRefresh.value++, onError: (Object _) {},
+    );
     try {
       await MayaChannelsApi.request(
         '/account/notifications/read',
@@ -2847,12 +2891,10 @@ class FirebaseService {
       if (updates.isNotEmpty) {
         await _rtdb.child('users/$uid/notifications').update(updates);
       }
-    } catch (_) {}
+    } catch (_) {} finally {
+      await announcements;
+    }
   }
-
-  static Stream<int> getUnreadCount(String uid) => getNotifications(
-    uid,
-  ).map((rows) => rows.where((r) => r['read'] != true).length);
 
   static Future<Map<String, dynamic>?> getProfile(String uid) async {
     try {
@@ -3422,16 +3464,6 @@ class _NotificationDetailsScreenState extends State<NotificationDetailsScreen> {
   }
 }
 
-Future<void> _mayaSetPushChoice(String uid, bool enabled) async {
-  if (!_mayaAuthorized(uid)) return;
-  final prefs = await SharedPreferences.getInstance();
-  await prefs.setBool('maya_push_choice_v2_$uid',enabled);
-  if(!_mayaAuthorized(uid))return;
-  try {
-    await MayaChannelsApi.request('/account/notification-preferences',method:'PATCH',body:{'push':enabled});
-  } catch (_) { /* In-app notifications remain available offline. */ }
-}
-
 Future<void> showMayaPushDiagnostics(BuildContext context) async {
   await showModalBottomSheet<void>(
     context:context,showDragHandle:true,isScrollControlled:true,
@@ -3465,6 +3497,11 @@ class _MayaPushDiagnosticsState extends State<_MayaPushDiagnostics> {
       rows['Subscription ID']=(sub.id?.isNotEmpty??false)?'Present':'Missing';
       rows['FCM device token']=(sub.token?.isNotEmpty??false)?'Present':'Missing';
       rows['Push subscription']=sub.optedIn==true?'Opted in':'Not opted in';
+      rows['Announcement service'] = switch (_mayaServerPushConfigured) {
+        true => 'Configured',
+        false => 'In-app alerts only',
+        null => 'Unavailable',
+      };
       final external=await OneSignal.User.getExternalId();
       rows['Account association']=uid!=null&&external==uid?'Matched':'Not matched / pending';
     } catch(e) { rows['Diagnostic error']=e.runtimeType.toString(); }
@@ -3475,13 +3512,9 @@ class _MayaPushDiagnosticsState extends State<_MayaPushDiagnostics> {
     if(uid==null||!_mayaAuthorized(uid)||_busy)return;
     setState((){_busy=true;_message='Connecting…';});
     try {
-      final allowed=await _PermissionQueue.run(() async => (await Permission.notification.request()).isGranted);
+      final allowed = await _mayaSyncPhonePush(uid, choice: true);
       if(!_mayaAuthorized(uid))return;
-      if(!allowed){if(mounted)setState(()=>_message='Permission denied. You can allow it in Android settings.');return;}
-      await OneSignal.login(uid);
-      _mayaPushLogin='Requested';
-      await OneSignal.User.pushSubscription.optIn();
-      await _mayaSetPushChoice(uid,true);
+      if(!allowed){if(mounted)setState(()=>_message='Allow MayaJaal notifications in Android settings.');return;}
       if(mounted)setState(()=>_message='Registration requested. Refresh below to check the result.');
     } catch(e) {
       if(mounted)setState(()=>_message='Retry failed: ${e.runtimeType}');
@@ -3512,8 +3545,6 @@ class _MayaPushDiagnosticsState extends State<_MayaPushDiagnostics> {
 Future<void> showMayaNotificationSettings(BuildContext context) async {
   final uid=FirebaseAuth.instance.currentUser?.uid;
   if(uid==null||!_mayaAuthorized(uid))return;
-  final prefs=await SharedPreferences.getInstance();
-  var enabled=prefs.getBool('maya_push_choice_v2_$uid')??(OneSignal.User.pushSubscription.optedIn==true);
   var saving=false;
   if(!context.mounted)return;
   await showModalBottomSheet<void>(
@@ -3525,26 +3556,27 @@ Future<void> showMayaNotificationSettings(BuildContext context) async {
           title:Text('Notifications',style:TextStyle(fontSize:22,fontWeight:FontWeight.w700)),
           subtitle:Text('Your inbox always stays available.')),
         const Divider(color:Colors.white12),
-        SwitchListTile(
-          secondary:const Icon(Icons.phone_android_outlined),
-          title:const Text('Phone notifications'),
-          subtitle:const Text('Expiry reminders, channel posts and invitations'),
-          value:enabled,onChanged:saving?null:(value) async {
-            if(!_mayaAuthorized(uid))return;
-            update(()=>saving=true);
-            try{
-              if(value){
-                final allowed=await _PermissionQueue.run(() async => (await Permission.notification.request()).isGranted);
-                if(!allowed){if(c.mounted)_channelNotice(c,'Allow notifications in Android settings.');return;}
-                if(!_mayaAuthorized(uid))return;
-                await OneSignal.login(uid);
-                await OneSignal.User.pushSubscription.optIn();
-              }else{await OneSignal.User.pushSubscription.optOut();}
-              await _mayaSetPushChoice(uid,value);
-              if(c.mounted)update(()=>enabled=value);
-            }catch(e){if(c.mounted)_channelNotice(c,'Notification setting could not be changed. Try connection diagnostics.');}
-            finally{if(c.mounted)update(()=>saving=false);}
-          }),
+        ValueListenableBuilder<bool>(
+          valueListenable: _mayaPhoneAlerts,
+          builder: (context, enabled, _) => SwitchListTile(
+            secondary: const Icon(Icons.phone_android_outlined),
+            title: const Text('Phone notifications'),
+            subtitle: const Text('Premiere, app updates, channels and expiry reminders'),
+            value: enabled, onChanged: saving ? null : (value) async {
+              update(() => saving = true);
+              try {
+                final allowed = await _mayaSyncPhonePush(uid, choice: value);
+                if (value && !allowed && c.mounted) {
+                  _channelNotice(c, 'Allow MayaJaal notifications in Android settings.');
+                }
+              } catch (_) {
+                if (c.mounted) _channelNotice(c, 'Try connecting again in Notification connection.');
+              } finally {
+                if (c.mounted) update(() => saving = false);
+              }
+            },
+          ),
+        ),
         ListTile(leading:const Icon(Icons.monitor_heart_outlined,color:_mayaMint),
           title:const Text('Notification connection'),subtitle:const Text('Device status and retry'),
           trailing:const Icon(Icons.chevron_right),
@@ -3553,234 +3585,6 @@ Future<void> showMayaNotificationSettings(BuildContext context) async {
           trailing:const Icon(Icons.open_in_new,size:18),onTap:()=>openAppSettings()),
       ]),
     ))),
-  );
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// TOP SLIDE-DOWN NOTIFICATION DROPDOWN OVERLAY
-// ═══════════════════════════════════════════════════════════════════════════════
-void showTopNotificationDropdown(BuildContext context) {
-  final uid = MayaJaalAccount.cachedUid;
-  if (uid == null) return;
-  SoundService.playClick();
-
-  showGeneralDialog(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'Notifications',
-    transitionDuration: const Duration(milliseconds: 280),
-    pageBuilder: (ctx, anim1, anim2) {
-      return Align(
-        alignment: Alignment.topCenter,
-        child: Material(
-          color: Colors.transparent,
-          child: Container(
-            width: double.infinity,
-            margin: EdgeInsets.only(
-              top: MediaQuery.of(context).padding.top + 10,
-              left: 12,
-              right: 12,
-            ),
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(context).size.height * 0.65,
-            ),
-            decoration: BoxDecoration(
-              color: AppThemes.kCardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppThemes.kBorder),
-              boxShadow: const [
-                BoxShadow(
-                  color: Colors.black87,
-                  blurRadius: 20,
-                  spreadRadius: 2,
-                ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(5),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Colors.black,
-                          border: Border.all(color: AppThemes.kBorder),
-                        ),
-                        child: const Icon(
-                          Icons.notifications_active,
-                          color: AppThemes.kGreen,
-                          size: 16,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Notifications',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontFamily: 'Roboto',
-                            fontWeight: FontWeight.w700,
-                            fontSize: 16,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Mark all read',
-                        icon: const Icon(Icons.done_all, size: 20),
-                        onPressed: () {
-                          SoundService.playClick();
-                          FirebaseService.markAllRead(uid);
-                        },
-                      ),
-                      IconButton(
-                        tooltip: 'Notification preferences',
-                        icon: const Icon(Icons.tune, size: 20),
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          showMayaNotificationSettings(context);
-                        },
-                      ),
-                      IconButton(
-                        icon: const Icon(
-                          Icons.close,
-                          color: Colors.white60,
-                          size: 18,
-                        ),
-                        onPressed: () {
-                          SoundService.playClick();
-                          Navigator.pop(ctx);
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(color: Colors.white10, height: 1),
-                Flexible(
-                  child: StreamBuilder<List<Map<String, dynamic>>>(
-                    stream: FirebaseService.getNotifications(uid),
-                    builder: (context, snapshot) {
-                      final list = snapshot.data ?? [];
-                      if (list.isEmpty) {
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 30),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.notifications_off_outlined,
-                                color: Colors.white24,
-                                size: 40,
-                              ),
-                              const SizedBox(height: 8),
-                              const Text(
-                                'No new notifications',
-                                style: TextStyle(
-                                  color: Colors.white54,
-                                  fontSize: 11.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      }
-                      return ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: list.length,
-                        separatorBuilder:
-                            (_, __) =>
-                                const Divider(color: Colors.white10, height: 1),
-                        itemBuilder: (c, i) {
-                          final item = list[i];
-                          final isRead = item['read'] == true;
-                          final time = (item['time'] as num?)?.toInt() ?? 0;
-                          final dt = DateTime.fromMillisecondsSinceEpoch(time);
-
-                          return ListTile(
-                            contentPadding: const EdgeInsets.symmetric(horizontal:14,vertical:5),
-                            leading: CircleAvatar(backgroundColor:_mayaMint.withOpacity(.12),
-                              child: Icon(item['type']=='link_expiry'?Icons.schedule_rounded:Icons.campaign_outlined,color:_mayaMint,size:20)),
-                            onTap: () {
-                              SoundService.playClick();
-                              Navigator.pop(ctx);
-                              unawaited(_openMayaNotice(item));
-                            },
-                            title: Text(
-                              item['title'] ?? '',
-                              style: TextStyle(
-                                color: isRead ? Colors.white60 : Colors.white,
-                                fontWeight:
-                                    isRead
-                                        ? FontWeight.normal
-                                        : FontWeight.bold,
-                                fontSize: 15,
-                                fontFamily: 'Roboto',
-                              ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            subtitle: Text(
-                              item['message'] ?? '',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white38,
-                                fontSize: 13,
-                                height: 1.4,
-                                fontFamily: 'Roboto',
-                              ),
-                            ),
-                            trailing: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                if (!isRead)
-                                  Container(
-                                    width: 6,
-                                    height: 6,
-                                    margin: const EdgeInsets.only(bottom: 4),
-                                    decoration: const BoxDecoration(
-                                      color: AppThemes.kRed,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                Text(
-                                  '${dt.hour}:${dt.minute.toString().padLeft(2, '0')}',
-                                  style: TextStyle(
-                                    color: Colors.white.withOpacity(0.3),
-                                    fontSize: 9.0,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    },
-    transitionBuilder: (ctx, anim1, anim2, child) {
-      return SlideTransition(
-        position: Tween<Offset>(
-          begin: const Offset(0, -1),
-          end: Offset.zero,
-        ).animate(CurvedAnimation(parent: anim1, curve: Curves.easeOutCubic)),
-        child: child,
-      );
-    },
   );
 }
 
@@ -4539,6 +4343,15 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) _updateWasPaused = true;
+    if (state == AppLifecycleState.resumed) {
+      final uid = _authorizedUid;
+      if (uid != null) {
+        FirebaseService._noticeRefresh.value++;
+        _mayaResumePhonePush(uid);
+        unawaited(_mayaRefreshPlaybackSources(uid));
+        unawaited(_openPendingMayaPushInbox());
+      }
+    }
     if (state == AppLifecycleState.resumed && _updateWasPaused) {
       _updateWasPaused = false;
       _updateCheckedThisForeground = false;
@@ -4556,11 +4369,18 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   DateTime? _lastOpenedAt;
 
   StreamSubscription<List<Map<String,dynamic>>>? _noticeSub;
+  final _noticeInbox = ValueNotifier<List<Map<String, dynamic>>?>(null);
   final Set<String> _seenNotices = {};
   int _noticeStartedAt = 0;
   void setAuthorizedUid(String? uid) {
     if (_authorizedUid == uid) return;
+    final previousUid = _authorizedUid;
     _authorizedUid = uid;
+    if (previousUid != null) _pendingMayaPushData = null;
+    _noticeInbox.value = null;
+    _mayaPushSyncedUid = null;
+    _mayaServerPushConfigured = null;
+    _mayaPhoneAlerts.value = false;
     _noticeSub?.cancel();
     _noticeSub = null;
     _seenNotices.clear();
@@ -4568,12 +4388,16 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     mayaClearGramNotice();
     if (uid == null) { _mayaPushLogin = 'Not linked yet'; return; }
     _noticeStartedAt = DateTime.now().millisecondsSinceEpoch;
+    unawaited(_mayaRefreshPlaybackSources(uid));
     _noticeSub = FirebaseService.getNotifications(uid).listen((rows) {
-      if (!_mayaAuthorized(uid)) return;
+      if (!_mayaAuthorized(uid) || !mounted) return;
+      _noticeInbox.value = rows;
       final fresh = <Map<String,dynamic>>[];
       for (final row in rows) {
         final id = row['id']?.toString() ?? '';
         if (id.isEmpty || !_seenNotices.add(id)) continue;
+        if (_mayaIsAnnouncementId(id) && _mayaServerPushConfigured == true &&
+            _mayaPhoneAlerts.value && OneSignal.User.pushSubscription.optedIn == true) continue;
         if (row['read'] != true && ((row['time'] as num?)?.toInt() ?? 0) > _noticeStartedAt) fresh.add(row);
       }
       if (fresh.isNotEmpty && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
@@ -4680,6 +4504,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _appUpdate.dispose();
     _linkSub?.cancel();
     _noticeSub?.cancel();
+    _noticeInbox.dispose();
     _MayaNoticeBanner.clear();
     mayaClearGramNotice();
     if (instance == this) instance = null;
@@ -4730,6 +4555,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         surface: AppThemes.kCardBg,
       ),
       useMaterial3: true,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: AppThemes.kCardBg,
@@ -4814,33 +4640,10 @@ class _AuthGateState extends State<AuthGate> {
     if (_notificationRequestStarted || !mounted || !_mayaAuthorized(uid)) return;
     _notificationRequestStarted = true;
     try {
-      await OneSignal.login(uid);
-      _mayaPushLogin = 'Requested';
-    } catch (e) { _mayaPushLogin = 'Login failed: ${e.runtimeType}'; }
-    try {
-      await _PermissionQueue.run(() async {
-        if (!mounted || !_mayaAuthorized(uid)) return;
-        final prefs = await SharedPreferences.getInstance();
-        const askedKey = 'maya_native_push_requested_v3';
-        final key = 'maya_push_choice_v2_$uid';
-        final previous = prefs.getBool(key);
-        var status = await Permission.notification.status;
-        if (previous != false && !status.isGranted && !status.isPermanentlyDenied &&
-            !(prefs.getBool(askedKey) ?? false) && mounted && _mayaAuthorized(uid)) {
-          // Only the Android system permission prompt. No separate MayaJaal dialog.
-          await prefs.setBool(askedKey, true);
-          status = await Permission.notification.request();
-        }
-        if (!mounted || !_mayaAuthorized(uid)) return;
-        final enabled = status.isGranted && previous != false;
-        if (enabled) {
-          await OneSignal.User.pushSubscription.optIn();
-        } else {
-          await OneSignal.User.pushSubscription.optOut();
-        }
-        if (_mayaAuthorized(uid)) await _mayaSetPushChoice(uid, enabled);
-      });
-    } catch(e) { _mayaPushLogin = 'Permission or connection error: ${e.runtimeType}'; }
+      await _mayaSyncPhonePush(uid, askOnce: true);
+    } catch (e) {
+      _mayaPushLogin = 'Permission or connection error: '+e.runtimeType.toString();
+    }
   }
 
   @override
@@ -6367,6 +6170,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   Widget _catCard(IconData icon, String title, String subtitle, {MayaCatalogKind? kind}) {
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () {
         SoundService.playClick();
         Haptic.light();
@@ -6508,67 +6312,26 @@ class _HomeScreenState extends State<HomeScreen>
                         );
                       },
                     ),
-                    StreamBuilder<int>(
-                      stream:
-                          MayaJaalAccount.cachedUid != null
-                              ? FirebaseService.getUnreadCount(
-                                MayaJaalAccount.cachedUid!,
-                              )
-                              : Stream.value(0),
-                      builder: (context, snapshot) {
-                        final unread = snapshot.data ?? 0;
-                        return Stack(
-                          children: [
-                            IconButton(
-                              icon: Icon(
-                                Icons.notifications_none,
-                                color:
-                                    unread > 0
-                                        ? AppThemes.kRed
-                                        : AppThemes.kGreen,
-                                size: 22,
-                              ),
-                              onPressed: () {
-                                SoundService.playClick();
-                                Haptic.light();
-                                showTopNotificationDropdown(context);
-                              },
+                    if (_MyAppState.instance case final state?)
+                      ValueListenableBuilder<List<Map<String, dynamic>>?>(
+                        valueListenable: state._noticeInbox,
+                        builder: (context, rows, _) {
+                          final unread = (rows ?? []).where((row) => row['read'] != true).length;
+                          return IconButton(
+                            tooltip: unread == 0 ? 'Notifications' : 'Notifications, $unread unread',
+                            icon: Badge(
+                              isLabelVisible: unread > 0,
+                              label: Text(unread > 99 ? '99+' : '$unread'),
+                              child: const Icon(Icons.notifications_none_rounded, color: _mayaMint),
                             ),
-                            if (unread > 0)
-                              Positioned(
-                                right: 6,
-                                top: 6,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                    vertical: 1.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: AppThemes.kRed,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: Colors.black,
-                                      width: 1.2,
-                                    ),
-                                  ),
-                                  constraints: const BoxConstraints(
-                                    minWidth: 16,
-                                  ),
-                                  child: Text(
-                                    unread > 99 ? '99+' : '$unread',
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 8,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        );
-                      },
-                    ),
+                            onPressed: () {
+                              SoundService.playClick();
+                              Haptic.light();
+                              showMayaNotificationInbox(context);
+                            },
+                          );
+                        },
+                      ),
                   ],
                 ),
               ),
@@ -6682,48 +6445,15 @@ class _HomeScreenState extends State<HomeScreen>
                                   ],
                                 ),
                               ),
-                              GestureDetector(
-                                onTap: _pasteFromClipboard,
-                                child: Container(
-                                  width: 36,
-                                  height: 36,
-                                  margin: const EdgeInsets.only(right: 4),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: AppThemes.kBorder,
-                                      width: 1.0,
-                                    ),
-                                  ),
-                                  child: const Icon(
-                                    Icons.content_paste_rounded,
-                                    color: AppThemes.kGreen,
-                                    size: 18,
-                                  ),
-                                ),
+                              IconButton(
+                                tooltip: 'Paste link',
+                                onPressed: _pasteFromClipboard,
+                                icon: const Icon(Icons.content_paste_rounded, color: _mayaMint),
                               ),
-                              GestureDetector(
-                                onTap: _searchAndPlay,
-                                child: Container(
-                                  width: 40,
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: _mayaMint,
-                                    shape: BoxShape.circle,
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: _mayaMint.withOpacity(0.4),
-                                        blurRadius: 10,
-                                      ),
-                                    ],
-                                  ),
-                                  child: const Icon(
-                                    Icons.play_arrow_rounded,
-                                    color: Colors.black,
-                                    size: 26,
-                                  ),
-                                ),
+                              IconButton.filled(
+                                tooltip: 'Search or play',
+                                onPressed: _searchAndPlay,
+                                icon: const Icon(Icons.play_arrow_rounded, size: 26),
                               ),
                             ],
                           ),
@@ -13189,6 +12919,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Timer? _watchTimer;
   int _watchedSeconds = 0;
   final _catalogWatchClock = MayaRewardWatchClock();
+  final _sourceWatchClock = MayaRewardWatchClock();
+  final _reportedSourceHosts = <String>{};
+  bool _catalogRecoveryUsed = false;
   int _pendingSeeks = 0;
 
   List<Map<String, dynamic>> _relatedVideos = [];
@@ -13677,12 +13410,32 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
   }
 
+  void _measureSourcePlayback() {
+    final rawHost = _cinema
+        ? _cinemaSession?.detail?.title.uri.host
+        : _openFile
+            ? 'openfile.one'
+            : TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl)
+                ? 'terabox.com'
+                : null;
+    if (rawHost == null) return;
+    final host = MayaCatalogSource.siteHost(rawHost);
+    if (_reportedSourceHosts.contains(host)) return;
+    _sourceWatchClock.sample(_adClock.elapsedMilliseconds, _position.inMilliseconds,
+        active: _canMeasureCatalogWatch, speed: _playbackSpeed);
+    if (_sourceWatchClock.seconds < 3) return;
+    _reportedSourceHosts.add(host);
+    unawaited(_mayaReportPlaybackStart(_watchOwner, host));
+  }
+
   void _startWatchTracking() {
     final referral = widget.catalogReferral;
     if (widget.privateTelegram && referral == null) return;
     _watchTimer?.cancel();
     _watchTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted || (referral == null && (_social || _channelVideo || _cinema || _openFile))) return;
+      if (!mounted) return;
+      _measureSourcePlayback();
+      if (referral == null && (_social || _channelVideo || _cinema || _openFile)) return;
       if (referral != null) {
         if (_viewReported) return;
         final active = _canMeasureCatalogWatch;
@@ -14047,12 +13800,34 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     setState(() => _streamError = message);
   }
 
+  bool _recoverCatalogPlayback(int attempt, Duration position, bool autoplay) {
+    final failedHost = _cinemaSession?.detail?.title.uri.host;
+    if (_catalogRecoveryUsed || !_cinema || failedHost == null || !mounted ||
+        attempt != _playbackAttempt || ModalRoute.of(context)?.isCurrent != true ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return false;
+    _catalogRecoveryUsed = true;
+    final source = Uri.parse(widget.sourcePageUrl);
+    _cinemaSession?.dispose();
+    _cinemaSession = MayaCinemaSession.prepare(source, audioLanguage: _chosenAudio ?? '',
+        skipHosts: {MayaCatalogSource.siteHost(failedHost)}, exclusive: true);
+    _qualityUrl = null;
+    _playbackHeaders = const {};
+    _playbackFormat = '';
+    scheduleMicrotask(() {
+      if (mounted && attempt == _playbackAttempt) {
+        unawaited(_initVideo(startPosition: position, playWhenReady: autoplay));
+      }
+    });
+    return true;
+  }
+
   Future<void> _initVideo({
     bool refreshLink = false,
     Duration startPosition = Duration.zero,
     bool playWhenReady = true,
   }) async {
     _catalogWatchClock.interrupt();
+    _sourceWatchClock.reset();
     _pendingStartPosition = startPosition;
     _pendingPlay = playWhenReady;
     unawaited(_mayaKeepAwake(false));
@@ -14334,6 +14109,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         });
         return;
       }
+      if (_recoverCatalogPlayback(attempt, _position, playWhenReady)) return;
       unawaited(_mayaKeepAwake(false));
       setState(() => _hasError = true);
       unawaited(_checkStreamFailure(attempt, stream, headers));
@@ -14422,6 +14198,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     bool playWhenReady,
   ) async {
     if (headers.containsKey(MayaCinemaSession.mediaHeader)) {
+      if (_recoverCatalogPlayback(attempt, startPosition, playWhenReady)) return;
       if(mounted && attempt==_playbackAttempt)setState(() {
         _hasError=true;
         _streamError='This source could not play on this device. Retry another source or use Download.';
@@ -14441,6 +14218,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     void showError() {
       if (!isActive() || _hasError) return;
       unawaited(_mayaKeepAwake(false));
+      if (_recoverCatalogPlayback(attempt, startPosition, playWhenReady)) return;
       setState(() {
         _hasError = true;
         _directPlayerReady = false;
@@ -14488,7 +14266,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   Widget _control(IconData icon, String tooltip, VoidCallback action) =>
       IconButton(
-        visualDensity: VisualDensity.compact,
         tooltip: tooltip,
         onPressed: action,
         icon: Icon(icon, color: Colors.white),

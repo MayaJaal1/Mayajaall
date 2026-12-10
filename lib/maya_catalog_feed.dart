@@ -83,7 +83,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   Future<void> _runFeed(String key,Uri uri,MayaCatalogKind kind,String query,int page,String language) async {
     final received=<int,MayaCatalogPage>{};
     final sources=<Future<MayaCatalogPage> Function()>[
-      ()=>_get(uri).then((html)=>MayaCatalogParser.page(html,uri)),
+      ()=>_get(uri).then((html)=>MayaCatalogParser.page(html,_redirectedUri(uri))),
       if(additionalSources) ...MayaCatalogProviders.all.where((p)=>page==1 || !p.rendered)
         .map((provider)=>()=>_providerPage(provider,kind,query,page)),
     ];

@@ -198,6 +198,7 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
           ..rotateY(-math.sin(angle) * .34)..scale(scale);
         cards.add((depth, Center(child: Transform(transform: transform, alignment: Alignment.center,
           child: Opacity(opacity: .30 + (depth + 1) * .22, child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onHorizontalDragUpdate: (details) => setState(() => _drag += details.delta.dx / (box.maxWidth * 2)),
             onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => MayaCatalogDetailScreen(source: item.uri, initialTitle: item))),
             child: Semantics(button: true, label: item.title, child: Container(width: 58, height: 87,
@@ -216,9 +217,9 @@ class MayaCinemaHero extends StatelessWidget {
   const MayaCinemaHero({super.key,this.active=true,this.repository});
   @override Widget build(BuildContext context)=>SizedBox(height:210,width:double.infinity,child:Stack(alignment:Alignment.center,children:[
     Positioned.fill(child:MayaCinemaOrbit(active:active,repository:repository)),
-    Center(child:Container(key:const ValueKey('home_orbit_logo'),width:110,height:110,
+    IgnorePointer(child:Center(child:Container(key:const ValueKey('home_orbit_logo'),width:110,height:110,
       decoration:BoxDecoration(shape:BoxShape.circle,color:Colors.black.withOpacity(.55),border:Border.all(color:AppThemes.kGreen.withOpacity(.35))),
       child:Center(child:ClipRRect(borderRadius:BorderRadius.circular(18),child:Image.asset('assets/icon/logo.png',width:80,height:80,fit:BoxFit.cover,
-        errorBuilder:(_,__,___)=>const Icon(Icons.movie_filter_rounded,size:55,color:AppThemes.kGreen)))))),
+        errorBuilder:(_,__,___)=>const Icon(Icons.movie_filter_rounded,size:55,color:AppThemes.kGreen))))))),
   ]));
 }

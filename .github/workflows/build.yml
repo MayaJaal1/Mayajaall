@@ -50,6 +50,18 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Check whether Android needs a new OTA base
+      if: github.event_name == 'push' && env.MAYA_UPDATE_MODE == 'dual'
+      shell: bash
+      env:
+        PREVIOUS_COMMIT: ${{ github.event.before }}
+      run: |
+        if ! git diff --quiet "$PREVIOUS_COMMIT" "$GITHUB_SHA" -- android/ assets/; then
+          echo "MAYA_NATIVE_RELEASE=true" >> "$GITHUB_ENV"
+          echo "Android code or packaged assets changed. Building a new signed base." >> "$GITHUB_STEP_SUMMARY"
+        fi
     - name: Confirm production ad eligibility
       shell: bash
       env:
@@ -784,20 +796,22 @@ jobs:
           mkdir -p release-builds
           notes="$RUNNER_TEMP/maya-ota-equivalence.txt"
           : > "$notes"
-          for base in $MAYA_OTA_BASES; do
-            number="${base##*+}"
-            patch_log=$(mktemp "$RUNNER_TEMP/maya-dual-patch.XXXXXX")
-            shorebird patch android --release-version="$base" --track=stable --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$number" 2>&1 | tee "$patch_log"
-            patch=$(sed -nE 's/.*Published patch ([0-9]+) \(Android\).*/\1/p' "$patch_log" | tail -n 1)
-            [[ "$patch" =~ ^[1-9][0-9]*$ ]] || { echo "::error::No confirmed patch number for $base"; exit 1; }
-            printf 'OTA-Equivalent: %s:%s\n' "$number" "$patch" >> "$notes"
-            printf 'OTA-Base: %s\n' "$base" >> "$notes"
-            {
-              echo "### Stable patch for $base"
-              grep -E 'Platform: Android \[|Published patch [0-9]+ \(Android\)' "$patch_log" || true
-            } >> "$GITHUB_STEP_SUMMARY"
-            rm -f "$patch_log"
-          done
+          if [[ "${MAYA_NATIVE_RELEASE:-false}" != true ]]; then
+            for base in $MAYA_OTA_BASES; do
+              number="${base##*+}"
+              patch_log=$(mktemp "$RUNNER_TEMP/maya-dual-patch.XXXXXX")
+              shorebird patch android --release-version="$base" --track=stable --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$number" 2>&1 | tee "$patch_log"
+              patch=$(sed -nE 's/.*Published patch ([0-9]+) \(Android\).*/\1/p' "$patch_log" | tail -n 1)
+              [[ "$patch" =~ ^[1-9][0-9]*$ ]] || { echo "::error::No confirmed patch number for $base"; exit 1; }
+              printf 'OTA-Equivalent: %s:%s\n' "$number" "$patch" >> "$notes"
+              printf 'OTA-Base: %s\n' "$base" >> "$notes"
+              {
+                echo "### Stable patch for $base"
+                grep -E 'Platform: Android \[|Published patch [0-9]+ \(Android\)' "$patch_log" || true
+              } >> "$GITHUB_STEP_SUMMARY"
+              rm -f "$patch_log"
+            done
+          fi
           shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER" --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
           {
             echo 'MAYA_OTA_EQUIVALENCE<<MAYA_OTA_END'

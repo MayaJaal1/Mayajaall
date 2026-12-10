@@ -2790,7 +2790,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                     child: Icon(Icons.check_circle, color: AppThemes.kGreen)),
                   if(_isChannelChat)Padding(padding:const EdgeInsets.fromLTRB(12,4,4,2),child:Row(children:[
                     Expanded(child:Text(_chatTitle,maxLines:1,overflow:TextOverflow.ellipsis,style:Theme.of(context).textTheme.labelLarge)),
-                    if (!widget.videosOnly && _selectedPosts.isEmpty) IconButton(tooltip:'Post actions',visualDensity:VisualDensity.compact,icon:const Icon(Icons.more_horiz_rounded,size:20),onPressed:()=>unawaited(_messageOptions(message))),
+                    if (!widget.videosOnly && _selectedPosts.isEmpty) IconButton(tooltip:'Post actions',icon:const Icon(Icons.more_horiz_rounded,size:20),onPressed:()=>unawaited(_messageOptions(message))),
                   ])),
                   if (image != null || video)
                     Center(child: InkWell(

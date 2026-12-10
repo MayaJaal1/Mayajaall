@@ -6,6 +6,7 @@ import 'package:html/dom.dart' as dom;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
+import 'maya_playback_sources.dart';
 
 part 'maya_catalog_sources.dart';
 part 'maya_catalog_feed.dart';
@@ -33,10 +34,16 @@ class MayaCatalogSource {
     defaultValue: 'https://m1.multimovies.courses',
   ));
 
+  static String siteHost(String host) => switch (host) {
+    'm1.multimovies.courses' => 'm1.multimovies.bar',
+    'cinemalux.motorcycles' => 'cinemalux.courses',
+    _ => host,
+  };
+
   static bool sameOrigin(Uri uri, [Uri? origin]) {
     final expected = origin ?? base;
     return uri.scheme == 'https' && uri.userInfo.isEmpty &&
-        uri.host == expected.host && uri.port == 443;
+        siteHost(uri.host) == siteHost(expected.host) && uri.port == 443;
   }
 
   static bool isWatchUri(Uri? uri, [Uri? origin]) {
@@ -348,6 +355,7 @@ class MayaCatalogRepository {
   final _feedEvents = StreamController<_MayaFeedEvent>.broadcast();
   final _liveFeeds = <String,Future<void>>{};
   final _localTitles = <String,MayaCatalogTitle>{};
+  final _redirectedHosts = <String, String>{};
   Future<void>? _hydrateFeed;
   Timer? _saveFeed;
   MayaCatalogRepository({
@@ -362,8 +370,11 @@ class MayaCatalogRepository {
     String query = '', int page = 1, bool force = false, String language = ''}) =>
       this._watchFeed(kind,query.trim(),page,force,language);
 
+  Uri _redirectedUri(Uri uri) => uri.replace(host: _redirectedHosts[uri.host] ?? uri.host);
+
   Future<String> _get(Uri uri, {Uri? expectedOrigin}) async {
     final allowedOrigin = expectedOrigin ?? origin;
+    final requested = uri;
     for (var redirect = 0; redirect < 4; redirect++) {
       if (!MayaCatalogSource.sameOrigin(uri, allowedOrigin)) {
         throw const MayaCatalogException('The library address is unavailable.');
@@ -394,6 +405,7 @@ class MayaCatalogRepository {
           throw const MayaCatalogException('This library page is too large to load.');
         }
       }
+      if (requested.host != uri.host) _redirectedHosts[requested.host] = uri.host;
       return utf8.decode(buffer, allowMalformed: true);
     }
     throw const MayaCatalogException('The library moved. Please retry later.');
@@ -441,7 +453,7 @@ class MayaCatalogRepository {
     try {
       var result = additionalSources
           ? await this._federated(uri)
-          : MayaCatalogParser.page(await _get(uri), uri);
+          : MayaCatalogParser.page(await _get(uri), _redirectedUri(uri));
       // Index every page, not just the progressive first-page feed. Keep
       // the unfiltered metadata available to subsequent title searches.
       await this._hydrateLocalFeed();
@@ -484,10 +496,10 @@ class MayaCatalogRepository {
       final provider=MayaCatalogProviders.forUri(uri);
       if(provider!=null&&MayaCatalogProviders.isTitle(uri)){
         final source=await _get(uri,expectedOrigin:provider.origin);
-        return MayaCatalogProviders.parseDetail(source,uri).title.poster;
+        return MayaCatalogProviders.parseDetail(source,_redirectedUri(uri)).title.poster;
       }
       if(MayaCatalogSource.isWatchUri(uri,origin)){
-        return MayaCatalogParser.detail(await _get(uri.removeFragment()),uri).title.poster;
+        return MayaCatalogParser.detail(await _get(uri.removeFragment()),_redirectedUri(uri)).title.poster;
       }
     }catch(_){}
     return '';
@@ -506,7 +518,7 @@ class MayaCatalogRepository {
     final request=() async {
       final detail=MayaCatalogProviders.isTitle(uri)
         ?await this._providerDetail(uri,renderPlayback:renderPlayback)
-        :MayaCatalogParser.detail(await _get(uri.removeFragment()),uri);
+        :MayaCatalogParser.detail(await _get(uri.removeFragment()),_redirectedUri(uri));
       if(_details.length>=20)_details.remove(_details.keys.first);
       _details[key]=(now(),detail);return detail;
     }();
