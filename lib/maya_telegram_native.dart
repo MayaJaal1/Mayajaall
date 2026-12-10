@@ -3384,10 +3384,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     super.dispose();
   }
   @override Widget build(BuildContext context){
-    // The same preview route starts its clock immediately. Only real Telegram
-    // sign-in challenges replace it; membership and media preparation do not.
-    final requiresLogin=const {'authorizationStateWaitPhoneNumber','authorizationStateWaitCode','authorizationStateWaitEmailCode','authorizationStateWaitEmailAddress','authorizationStateWaitPassword','authorizationStateWaitRegistration','authorizationStateWaitOtherDeviceConfirmation'}.contains(_state);
-    if(_inlinePremiere&&!requiresLogin){
+    // Wait for TDLib's actual authorization state. An unknown/restoring
+    // session must never briefly render the ten-second preview before login.
+    if(_inlinePremiere&&_state=='authorizationStateReady'&&_td.auth=='authorizationStateReady'){
       final row=widget.premierePreviewRow;
       final size=row['size'],duration=row['duration'];
       final initialSize=size is num&&size>0?'${(size/(1024*1024)).toStringAsFixed(1)} MiB':'';
