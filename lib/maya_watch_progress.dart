@@ -39,7 +39,7 @@ class MayaWatchProgress {
     for (final prefix in ['episode:', 'series:', 'audio:', 'alias:']) {
       if (!key.startsWith(prefix)) continue;
       final source=Uri.tryParse(key.substring(prefix.length));
-      if(source!=null)return '$prefix${MayaCatalogSource.canonicalUri(source)}';
+      if(source!=null)return '$prefix${identity(source)}';
     }
     return key;
   }
@@ -50,7 +50,7 @@ class MayaWatchProgress {
       final saved=Map<String,dynamic>.from(raw);
       dynamic value(String key,dynamic raw) {
         final target=key.startsWith('alias:')&&raw is String?Uri.tryParse(raw):null;
-        return target==null?raw:MayaCatalogSource.canonicalUri(target).toString();
+        return target==null?raw:identity(target);
       }
       final data=<String,dynamic>{for(final entry in saved.entries)
         if(_canonicalKey(entry.key)==entry.key)entry.key:value(entry.key,entry.value)};
