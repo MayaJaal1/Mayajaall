@@ -432,7 +432,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   List<Map<String,dynamic>> _chats=[],_messages=[];
   int? _chatId;
   bool _isChannelChat=false,_isGroupChat=false;
-  bool _canJoinChat=false;
+  bool _canJoinChat=false,_canLeaveChat=false;
   bool _chatAdsEligible=false;
   bool get _communityAds=>_isGroupChat&&_botUserId==null&&_chatAdsEligible&&!widget.videosOnly;
   bool _manageBusy=false;
@@ -926,6 +926,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         });
       }else if(state=='authorizationStateReady'){
         await _storePremiereLoginChoice();
+        await _offerExistingPremierePreference();
         if(!_valid||_td.auth!='authorizationStateReady')return;
         if(_browse) {
           await _restoreSearchPreferences();
@@ -1007,6 +1008,30 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(key==null)return;
       final prefs=await SharedPreferences.getInstance();
       if(_valid&&_td.auth=='authorizationStateReady')await prefs.setBool(key,choice);
+    }catch(_){}
+  }
+
+  // Ask existing accounts once, without overriding a stored opt-out.
+  Future<void> _offerExistingPremierePreference() async {
+    try {
+      final session=_td;
+      final key=await _currentPremiereAutoJoinKey();
+      if(key==null||!_valid||!identical(session,_td))return;
+      final prefs=await SharedPreferences.getInstance();
+      await prefs.reload();
+      if(prefs.containsKey(key)||!_valid||!identical(session,_td)||!context.mounted||
+          ModalRoute.of(context)?.isCurrent!=true)return;
+      final choice=await showDialog<bool>(context:context,barrierDismissible:false,builder:(ctx)=>AlertDialog(
+        title:const Text('MayaGram account setup'),
+        content:const Text('Allow MayaGram to automatically join a Premiere video’s public or invited private Telegram channel when you tap its poster and membership is required? This adds channels to your Telegram account and may give access to their other posts. You can turn it off in Settings.'),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Not now')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Allow')),
+        ],
+      ));
+      if(choice==null||!_valid||!identical(session,_td)||session.auth!='authorizationStateReady')return;
+      final current=await _currentPremiereAutoJoinKey();
+      if(current==key&&_valid&&identical(session,_td))await prefs.setBool(key,choice);
     }catch(_){}
   }
 
@@ -1498,21 +1523,21 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if(!_sending&&!_picking&&!_manageBusy&&!_browseBusy)unawaited(()async{await _restoreSearchPreferences();if(_valid)await _loadChats();}());
     }
   }
-  Future<void> _loadChats() async {
+  Future<void> _loadChats({bool force=false}) async {
     if(!_valid||_browseBusy||_sending)return;
     final ownedOnly=widget.groupsOnly;
     _chatPatches.clear();
     final previous=_chatId;
     _rememberVisiblePost();
     widget.onChatVisibilityChanged?.call(_searchPage);
-    _canJoinChat=false;_chatAdsEligible=false;
+    _canJoinChat=false;_canLeaveChat=false;_chatAdsEligible=false;
     _clearPostEditor();
     _selectedPosts.clear();
     setState((){_replyTo=null;_browseBusy=true;_status='';_chatId=null;_messages=[];_isChannelChat=false;_isGroupChat=false;_canWriteChat=true;});
     try{
       if (previous != null) {
         try { await _td.request('closeChat', {'chat_id': previous}, const Duration(seconds: 3)); } catch (_) {}
-        if (_chats.isNotEmpty && _loadedOwnedOnly == ownedOnly) return;
+        if (!force && _chats.isNotEmpty && _loadedOwnedOnly == ownedOnly) return;
       }
 
       final chatIds=<int>{};
@@ -1677,7 +1702,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       _resumedHistory = false;
       _unreadOnResume = 0;
     }
-    if(switching){_activeChat=chat;_chatMemberCount=0;_clearPostEditor();_selectedPosts.clear();_replyTo=null;_botUserId=null;_botCommands=const [];_botMenuUrl=null;_botMenuTitle='Menu';_canJoinChat=false;_chatAdsEligible=false;}
+    if(switching){_activeChat=chat;_chatMemberCount=0;_clearPostEditor();_selectedPosts.clear();_replyTo=null;_botUserId=null;_botCommands=const [];_botMenuUrl=null;_botMenuTitle='Menu';_canJoinChat=false;_canLeaveChat=false;_chatAdsEligible=false;}
     if(older&&(_chatId!=id||!_hasOlderMessages))return;
     final cursor=older?(_olderCursor ?? (_messages.isEmpty ? 0 : _messages.last['id'])):0;
     if(cursor is! int)return;
@@ -1739,6 +1764,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               final permissions=actual['permissions'];
               setState((){
                 _canJoinChat=role=='chatMemberStatusLeft';
+                 _canLeaveChat=member&&role!='chatMemberStatusCreator';
                 _canWriteChat=member&&(channel
                   ?role=='chatMemberStatusCreator'||(role=='chatMemberStatusAdministrator'&&rights is Map&&rights['can_post_messages']==true)
                   :role=='chatMemberStatusCreator'||role=='chatMemberStatusAdministrator'||(role=='chatMemberStatusRestricted'
@@ -2501,18 +2527,67 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
     }
   }
+  Future<Map<String,dynamic>> _readCommunityMembership(Map chat) async {
+    final type=chat['type'];
+    if(type is! Map)throw StateError('Community unavailable');
+    if(type['@type']=='chatTypeSupergroup'&&type['supergroup_id'] is int)
+      return _td.request('getSupergroup',{'supergroup_id':type['supergroup_id']},const Duration(seconds:8));
+    if(type['@type']=='chatTypeBasicGroup'&&type['basic_group_id'] is int)
+      return _td.request('getBasicGroup',{'basic_group_id':type['basic_group_id']},const Duration(seconds:8));
+    throw StateError('Community unavailable');
+  }
+  bool _communityIsMember(Map status){
+    final role=status['@type'];
+    return role=='chatMemberStatusMember'||role=='chatMemberStatusAdministrator'||
+      (role=='chatMemberStatusCreator'&&status['is_member']!=false)||
+      (role=='chatMemberStatusRestricted'&&status['is_member']==true);
+  }
   Future<void> _joinSelectedChat() async {
     final id=_chatId;
-    if(!_valid||id==null||!_canJoinChat||_manageBusy)return;
+    if(!_valid||id==null||_manageBusy||_browseBusy)return;
+    final session=_td;
+    bool active()=>_valid&&_chatId==id&&identical(session,_td)&&session.auth=='authorizationStateReady';
     setState(()=>_manageBusy=true);
     try{
-      await _td.request('joinChat',{'chat_id':id});
-      if(!_valid||_chatId!=id)return;
-      final chat=await _td.request('getChat',{'chat_id':id});
-      if(!_valid||_chatId!=id)return;
-      setState((){_chatId=null;_canJoinChat=false;});
-      await _loadMessages(chat);
-    }catch(_){if(_valid)setState(()=>_status='Telegram could not join this chat, or approval is required.');}
+      final chat=await session.request('getChat',{'chat_id':id},const Duration(seconds:8));
+      if(!active())return;
+      final before=await _readCommunityMembership(chat);
+      if(!active())return;
+      final previous=before['status'];
+      if(previous is! Map)throw StateError('Membership unavailable');
+      if(!_communityIsMember(previous)){
+        if(previous['@type']!='chatMemberStatusLeft')throw StateError('Join not allowed');
+        await session.request('joinChat',{'chat_id':id},const Duration(seconds:15));
+      }
+      if(!active())return;
+      Map<String,dynamic> info=before;
+      for(var attempt=0;attempt<3;attempt++){
+        info=await _readCommunityMembership(chat);
+        if(!active())return;
+        if(info['status'] is Map&&_communityIsMember(info['status']))break;
+        await Future<void>.delayed(const Duration(milliseconds:400));
+        if(!active())return;
+      }
+      final status=info['status'];
+      if(status is! Map||!_communityIsMember(status)){
+        _communityNotice('Telegram has not confirmed membership. A join request may require approval.');
+        return;
+      }
+      final fresh=await session.request('getChat',{'chat_id':id},const Duration(seconds:8));
+      if(!active()||fresh['id']!=id)return;
+      setState((){
+        _canJoinChat=false;_canLeaveChat=status['@type']!='chatMemberStatusCreator';
+        _activeChat=fresh;
+        if(info['member_count'] is int)_chatMemberCount=info['member_count'] as int;
+        if(!widget.groupsOnly){
+          final index=_chats.indexWhere((row)=>row['id']==id);
+          if(index<0)_chats.add(fresh);else _chats[index]=fresh;
+        }
+        _status='';
+      });
+      _communityNotice(_isChannelChat?'Channel followed':'Group joined');
+      if(_messages.isEmpty&&active())await _loadMessages(fresh);
+    }catch(_){if(active())_communityNotice('Telegram could not join this chat. Check access or try again.');}
     finally{if(_valid)setState(()=>_manageBusy=false);}
   }
   String _lastPostTime(BuildContext context, Map<String, dynamic> chat) {
@@ -3253,8 +3328,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                 const PopupMenuItem(value: 'stories', child: Text('Channel stories')),
                 if (_canWriteChat) const PopupMenuItem(value: 'post-story', child: Text('Post photo story')),
               ],
-              if (_canJoinChat) PopupMenuItem(value: 'follow', child: Text(_isChannelChat ? 'Follow channel' : 'Join group'))
-              else PopupMenuItem(value: 'leave', child: Text(_isChannelChat ? 'Unfollow channel' : 'Leave group')),
+              if (_canJoinChat) PopupMenuItem(value: 'follow', child: Text(_isChannelChat ? 'Follow channel' : 'Join group')),
+              if (_canLeaveChat) PopupMenuItem(value: 'leave', child: Text(_isChannelChat ? 'Unfollow channel' : 'Leave group')),
             ],
             if (_botUserId != null) ...[
               const PopupMenuItem(value: 'report', child: Text('Report bot')),
