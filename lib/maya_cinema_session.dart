@@ -131,7 +131,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       MayaCatalogDetail original;
       var hasOriginal = true;
       try {
-        original = await repository.libraryDetail(source);
+        original = await repository.libraryDetail(source, audioLanguage: audioLanguage);
       } catch (_) {
         final remembered = await repository.rememberedDetail(source);
         if (remembered == null) rethrow;
@@ -161,7 +161,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
         MayaCatalogDetail? preferred;
         try {
           preferred = await repository.matchingDetails(original, source: source,
-              audioLanguage: audioLanguage, onlyHost: primary).first.timeout(const Duration(seconds: 5));
+              audioLanguage: audioLanguage, onlyHost: primary)
+              .timeout(const Duration(seconds: 5)).first;
         } catch (_) {}
         if (preferred != null && await trySource(preferred)) return;
       }
