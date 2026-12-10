@@ -80,7 +80,14 @@ extension _MayaGramSettings on _MayaTelegramNativeScreenState {
             case 'logout':
               if(await _communityConfirm('Log out of Telegram?','This ends the MayaGram Telegram session on this device. Your MayaJaal Google account remains signed in.')&&_settingsValid(session)){
                 await _clearSearchHistory();
-                await session.request('logOut',const {},const Duration(seconds:30));
+                if(!_settingsValid(session))return;
+                setState(()=>_logoutRequested=true);
+                try{
+                  await session.request('logOut',const {},const Duration(seconds:30));
+                }catch(_){
+                  if(_settingsValid(session))setState(()=>_logoutRequested=false);
+                  rethrow;
+                }
                 return;
               }break;
           }
