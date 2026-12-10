@@ -45,7 +45,7 @@ extension _MayaGramSettings on _MayaTelegramNativeScreenState {
             if(autoJoinKey!=null)SwitchListTile(
               secondary:const Icon(Icons.play_circle_outline,color:AppThemes.kGreen),
               title:const Text('Automatic Premiere channel joining'),
-              subtitle:const Text('When needed, join a public Telegram channel on poster tap. This changes your Telegram memberships.'),
+              subtitle:const Text('When needed, join a public or invited private Telegram channel on poster tap. This changes your Telegram memberships.'),
               value:autoJoin,
               onChanged:(value)=>Navigator.pop(page,value?'premiereJoinOn':'premiereJoinOff'),
             ),
@@ -71,7 +71,7 @@ extension _MayaGramSettings on _MayaTelegramNativeScreenState {
             case 'premiereJoinOff':
               if(autoJoinKey==null||!_settingsValid(session))break;
               final enabled=action=='premiereJoinOn';
-              if(enabled&&!await _communityConfirm('Enable automatic channel joining?','When you tap a Premiere poster, MayaGram may join its public Telegram channel if needed. This adds the channel to your Telegram account. You can turn this off at any time.'))break;
+              if(enabled&&!await _communityConfirm('Enable automatic channel joining?','When you tap a Premiere poster, MayaGram may join its public or invited private Telegram channel if needed. This adds the channel to your Telegram account and may give access to its other posts. You can turn this off at any time.'))break;
               final currentKey=await _currentPremiereAutoJoinKey();
               if(!_settingsValid(session)||currentKey!=autoJoinKey)break;
               if(!await preferences.setBool(autoJoinKey,enabled))throw StateError('Preference not saved');
