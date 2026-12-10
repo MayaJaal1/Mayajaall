@@ -350,6 +350,11 @@ class MayaCatalogRepository {
   final _localTitles = <String,MayaCatalogTitle>{};
   Future<void>? _hydrateFeed;
   Timer? _saveFeed;
+  static const _playedSourcesKey = 'maya_catalog_played_sources_v1';
+  static const _playedSourcesLimit = 100;
+  final _playedSources = <String>[];
+  Future<void>? _loadPlayedSources;
+
   MayaCatalogRepository({
     http.Client? client, Uri? origin, this.persist = true, DateTime Function()? clock,
     bool? includeAdditionalSources,
@@ -357,6 +362,38 @@ class MayaCatalogRepository {
        origin = origin ?? MayaCatalogSource.base,
        additionalSources = includeAdditionalSources ?? (client == null && origin == null),
        now = clock ?? DateTime.now;
+
+  Future<void> _hydratePlayedSources() => _loadPlayedSources ??= () async {
+    if (!persist) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final hosts = prefs.getStringList(_playedSourcesKey) ?? const <String>[];
+      _playedSources.addAll(hosts.reversed.take(_playedSourcesLimit).toList().reversed);
+    } catch (_) {}
+  }();
+
+  Future<Map<String, int>> _playedSourceCounts() async {
+    await _hydratePlayedSources();
+    final counts = <String, int>{};
+    for (final host in _playedSources) {
+      counts.update(host, (previous) => previous + 1, ifAbsent: () => 1);
+    }
+    return counts;
+  }
+
+  /// Called by the native player after the video position actually advances.
+  Future<void> recordSourcePlayback(Uri source) async {
+    if (!MayaCatalogSource.isWatchUri(source, origin) &&
+        !MayaCatalogProviders.isTitle(source)) return;
+    await _hydratePlayedSources();
+    _playedSources.add(source.host);
+    if (_playedSources.length > _playedSourcesLimit) _playedSources.removeAt(0);
+    if (!persist) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_playedSourcesKey, List.of(_playedSources));
+    } catch (_) {}
+  }
 
   Stream<MayaCatalogPage> watchPage({MayaCatalogKind kind = MayaCatalogKind.all,
     String query = '', int page = 1, bool force = false, String language = ''}) =>

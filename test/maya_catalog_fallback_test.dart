@@ -1,9 +1,14 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/testing.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'maya_catalog_test.dart' show cinemaListing,cinemaCard,cinemaResponse;
 
 void main(){
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   final source=Uri.parse('https://nightflix.st/movie/123');
   MayaCatalogDetail original({String year='2026',String id='123'})=>MayaCatalogDetail(
     title:MayaCatalogTitle(uri:source,title:'Sample',year:year),externalId:id);
@@ -67,4 +72,69 @@ void main(){
     expect(result,isNull);expect(unrelatedRequested,isFalse);
   });
 
+
+  final primary = Uri.https('catalog.example.org', '/movie/sample');
+  final alternate = Uri.https('cinegram.tv', '/movie/123-sample');
+
+  void cacheAlternates() {
+    SharedPreferences.setMockInitialValues({
+      'maya_catalog_index_v3': jsonEncode([
+        MayaCatalogTitle(uri: primary, title: 'Sample', year: '2026').toJson(),
+        MayaCatalogTitle(uri: alternate, title: 'Sample', year: '2026').toJson(),
+      ]),
+    });
+  }
+
+  MayaCatalogRepository indexedRepository({
+    int originalStatus = 200,
+    String alternateYear = '2026',
+    String alternateAudio = 'Hindi',
+  }) => MayaCatalogRepository(
+    origin: Uri.https(primary.host),
+    client: MockClient((request) async {
+      if (request.url == primary) {
+        return cinemaResponse('<h1>Sample</h1><span class="cinejoy-meta-pill">2026</span>', originalStatus);
+      }
+      if (request.url == alternate) {
+        return cinemaResponse('<h1>Sample</h1><main>$alternateYear'
+          '<span class="audio">$alternateAudio</span>'
+          '<video src="https://media.example.org/sample.mp4"></video></main>', 200);
+      }
+      throw StateError('Unexpected metadata request: ${request.url}');
+    }),
+  );
+
+  test('recent confirmed plays survive restart and prioritize the matching source', () async {
+    cacheAlternates();
+    final repo = indexedRepository();
+    await repo.recordSourcePlayback(primary);
+    await repo.recordSourcePlayback(alternate);
+    await repo.recordSourcePlayback(alternate);
+
+    final order = await indexedRepository().playbackDetails(primary, audioLanguage: 'hi').toList();
+    expect(order.map((detail) => detail.title.uri), [alternate, primary]);
+  });
+
+  test('keeps the selected source first when the app has no play history', () async {
+    cacheAlternates();
+    final order = await indexedRepository().playbackDetails(primary).toList();
+    expect(order.map((detail) => detail.title.uri), [primary, alternate]);
+  });
+
+  test('a preferred source with a mismatched year or audio does not replace playback', () async {
+    cacheAlternates();
+    await indexedRepository().recordSourcePlayback(alternate);
+
+    final mismatched = await indexedRepository(alternateYear: '2016').playbackDetails(primary).toList();
+    expect(mismatched.map((detail) => detail.title.uri), [primary]);
+    final incompatibleAudio = await indexedRepository(alternateAudio: 'English')
+        .playbackDetails(primary, audioLanguage: 'hi').toList();
+    expect(incompatibleAudio.map((detail) => detail.title.uri), [primary]);
+  });
+
+  test('an indexed title can use its matching alternate if its page fails', () async {
+    cacheAlternates();
+    final replacement = await indexedRepository(originalStatus: 503).playbackDetails(primary).first;
+    expect(replacement.title.uri, alternate);
+  });
 }

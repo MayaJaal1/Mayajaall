@@ -13107,6 +13107,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   late String _playbackFormat = widget.playbackFormat;
   Completer<MayaCinemaMedia?>? _cinemaPreparation;
   MayaCinemaSession? _cinemaSession;
+  final _countedCatalogHosts = <String>{};
+  int _catalogSourcePlayMs = 0;
   MayaCatalogEpisode? _nextEpisode;
   MayaCinemaSession? _nextCinema;
   bool _loadingNext = false, _switchingEpisode = false, _nextLookup = false;
@@ -13333,6 +13335,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             advance > 0 &&
             advance <= elapsed * 3 + 350) {
           _adPlayMs += elapsed;
+          final playedSource = _cinemaSession?.detail?.title.uri;
+          if (_cinema && playedSource != null && !_countedCatalogHosts.contains(playedSource.host)) {
+            _catalogSourcePlayMs += elapsed;
+            if (_catalogSourcePlayMs >= 2000) {
+              _countedCatalogHosts.add(playedSource.host);
+              unawaited(MayaCatalogRepository.shared.recordSourcePlayback(playedSource));
+            }
+          }
           if (_adPlayMs >= 2000 &&
               _adPlayMs < 10000 &&
               _firstVideoPreload == null &&
@@ -14053,6 +14063,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     bool playWhenReady = true,
   }) async {
     _catalogWatchClock.interrupt();
+    _catalogSourcePlayMs = 0;
     _pendingStartPosition = startPosition;
     _pendingPlay = playWhenReady;
     unawaited(_mayaKeepAwake(false));

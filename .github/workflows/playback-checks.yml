@@ -4,11 +4,18 @@ name: Check playback changes without packaging
     branches:
     - fix/playback-v17
     - fix/playback-v18
+  pull_request:
+    paths:
+    - 'lib/main.dart'
+    - 'lib/maya_catalog*.dart'
+    - 'lib/maya_cinema*.dart'
+    - 'test/maya_catalog*_test.dart'
+    - '.github/workflows/playback-checks.yml'
   workflow_dispatch: {}
 permissions:
   contents: read
 concurrency:
-  group: playback-checks-v17
+  group: playback-checks-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   checks:
