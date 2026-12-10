@@ -8,7 +8,7 @@ class MayaSnakePlayButton extends StatefulWidget {
   @override State<MayaSnakePlayButton> createState()=>_MayaSnakePlayButtonState();
 }
 class _MayaSnakePlayButtonState extends State<MayaSnakePlayButton> with SingleTickerProviderStateMixin {
-  late final AnimationController _light=AnimationController(vsync:this,duration:const Duration(seconds:2.8))..repeat();
+  late final AnimationController _light=AnimationController(vsync:this,duration:const Duration(milliseconds:2800))..repeat();
   bool _pressed=false;
   @override void dispose(){_light.dispose();super.dispose();}
   @override Widget build(BuildContext context) {
