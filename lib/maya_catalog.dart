@@ -115,6 +115,7 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
       const MayaAdSlot(key: ValueKey('cinema_search_banner')),
       Expanded(child: MayaCatalogGrid(
         kind: _kind, query: _query, language: _contentLanguage, repository: _repository,
+        detailsUseRepository: widget.repository != null,
       )),
     ]),
   );
@@ -177,8 +178,10 @@ class MayaCatalogGrid extends StatefulWidget {
   final String language;
   final MayaCatalogRepository? repository;
   final bool includePremiere;
+  final bool detailsUseRepository;
   const MayaCatalogGrid({
     super.key, this.kind = MayaCatalogKind.all, this.query = '', this.language = '', this.repository,this.includePremiere=false,
+    this.detailsUseRepository = true,
   });
   @override
   State<MayaCatalogGrid> createState() => _MayaCatalogGridState();
@@ -368,7 +371,8 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
                     childAspectRatio: .56,
                   ),
                   delegate: SliverChildBuilderDelegate(
-                    (context, i) => _CinemaPoster(item: _items[base+i], repository: widget.repository),
+                    (context, i) => _CinemaPoster(item: _items[base+i],
+                        repository: widget.detailsUseRepository ? widget.repository : null),
                     childCount: math.min(12,_items.length-base),
                   ),
                 );
