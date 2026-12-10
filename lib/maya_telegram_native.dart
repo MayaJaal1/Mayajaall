@@ -3157,7 +3157,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       }
       final file = media[isDocument ? 'document' : 'video'];
       if (file is! Map || file['id'] is! int || file['size'] is! int ||
-          (file['size'] as int) <= 0 || (file['size'] as int) > 2 * 1024 * 1024 * 1024) {
+          (file['size'] as int) <= 0 || (file['size'] as int) > 3 * 1024 * 1024 * 1024) {
         throw StateError('Invalid test file');
       }
       stage = 'Device-local stream';
