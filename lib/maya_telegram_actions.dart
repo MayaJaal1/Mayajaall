@@ -466,23 +466,48 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     }
     if (action == 'follow') return _joinSelectedChat();
     if (action == 'leave') {
-      if (!await _communityConfirm(
-            _isChannelChat ? 'Unfollow channel' : 'Leave group',
-            'Leave $_chatTitle on Telegram?',
-          ) ||
-          !_valid ||
-          _chatId != id)
-        return;
+      if (_manageBusy || _browseBusy || !_canLeaveChat) return;
+      final session = _td;
+      bool active()=>_valid&&_chatId==id&&identical(session,_td)&&session.auth=='authorizationStateReady';
+      setState(()=>_manageBusy=true);
       try {
-        await _td.request('leaveChat', {'chat_id': id});
-        if (_valid && _chatId == id) {
-          _ownedChannels.remove(id);
-          _chats.removeWhere((row) => row['id'] == id);
-          await _loadChats();
+        if (!await _communityConfirm(
+          _isChannelChat ? 'Unfollow channel' : 'Leave group',
+          'Leave $_chatTitle on Telegram?',
+        ) || !active()) return;
+        final chat=await session.request('getChat',{'chat_id':id},const Duration(seconds:8));
+        if(!active())return;
+        final before=await _readCommunityMembership(chat);
+        if(!active())return;
+        final previous=before['status'];
+        if(previous is! Map||previous['@type']=='chatMemberStatusCreator')throw StateError('Cannot leave');
+        if(_communityIsMember(previous))await session.request('leaveChat',{'chat_id':id},const Duration(seconds:15));
+        if(!active())return;
+        bool left=false;
+        for(var attempt=0;attempt<3;attempt++){
+          final info=await _readCommunityMembership(chat);
+          if(!active())return;
+          final status=info['status'];
+          if(status is Map&&(status['@type']=='chatMemberStatusLeft'||status['@type']=='chatMemberStatusBanned'||(status['@type']=='chatMemberStatusRestricted'&&status['is_member']==false))){
+            left=true;break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds:400));
+          if(!active())return;
+        }
+        if(!left)throw StateError('Membership not confirmed');
+        final channel=_isChannelChat;
+        setState((){
+          _canLeaveChat=false;_canJoinChat=false;_ownedChannels.remove(id);
+          _chats.removeWhere((row)=>row['id']==id);
+        });
+        await _loadChats(force:true);
+        if(_valid){
+          setState(()=>_chats.removeWhere((row)=>row['id']==id));
+          _communityNotice(channel?'Channel unfollowed':'Group left');
         }
       } catch (_) {
-        _communityNotice('Telegram could not leave this chat.');
-      }
+        if(active())_communityNotice('Telegram could not confirm that you left this chat. Refresh and try again.');
+      } finally {if(_valid)setState(()=>_manageBusy=false);}
       return;
     }
     if (action == 'profile') return _chatProfile();
