@@ -158,6 +158,12 @@ int? mayaPremiereTvmazeId(Map<String,dynamic> row) {
   final query=mayaPremiereArtworkQuery(row);
   final name=mayaPremiereArtworkKey(query.title);
   final category=row['category']?.toString()??'';
+  // Exact public show IDs prevent the 2010 live-action comedy with a
+  // similar title from being used as the animated Avengers poster.
+  if(const {'anime','series'}.contains(category)&&(query.year.isEmpty||query.year=='2013')&&
+      const {'avengersassemble','marvelsavengersassemble','avengerssecretwars','avengersultronrevolution','avengersblackpanthersquest'}.contains(name))return 2540;
+  if(const {'anime','series'}.contains(category)&&(query.year.isEmpty||query.year=='2009')&&
+      const {'dragonballkai','dragonballzkai','dargonballzkai','anitoonnetworkindiadragonballzkai','9animeflixindiadargonballzkai','9animeflixindiadragonballzkai'}.contains(name))return 1676;
   if(category=='anime'&&name=='onepiece')return 1505;
   if(category=='series'&&name=='vikings'&&(query.year.isEmpty||query.year=='2013'))return 29;
   if(category=='series'&&name=='spartacus'&&(query.year.isEmpty||query.year=='2010'))return 716;
@@ -193,6 +199,8 @@ Future<String?> mayaPremiereTvmazePoster(Map<String,dynamic> row,{http.Client? c
       final matches=data.whereType<Map>().map((entry)=>entry['show']).whereType<Map>().where((item){
         if(mayaPremiereArtworkKey(item['name']?.toString()??'')!=name)return false;
         final premiered=item['premiered']?.toString()??'';
+        // Anime must not use a similarly named live-action show.
+        if(row['category']=='anime'&&item['type']!='Animation')return false;
         return query.year.isEmpty||premiered.startsWith('${query.year}-');
       }).toList();
       if(matches.length!=1)return null;
