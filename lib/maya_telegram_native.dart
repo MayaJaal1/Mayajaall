@@ -3133,21 +3133,36 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final results = result['results'];
       if (results is! List) throw StateError('No test result');
       final match = results.whereType<Map>().where((r) =>
-        r['@type'] == 'inlineQueryResultVideo' &&
+        const {'inlineQueryResultVideo', 'inlineQueryResultDocument'}
+          .contains(r['@type']) &&
         r['id'] == 'maya_video_test_001').toList();
       if (match.length != 1) throw StateError('Authorized test clip unavailable');
-      final video = match.single['video'];
-      if (video is! Map || video['duration'] is! int ||
-          (video['duration'] as int) <= 0 || (video['duration'] as int) > 4 * 60 * 60 ||
-          video['mime_type'] != 'video/mp4') throw StateError('Expected an authorized MP4 test clip under four hours');
-      final file = video['video'];
+      stage = 'Validate test media';
+      final item = match.single;
+      final isDocument = item['@type'] == 'inlineQueryResultDocument';
+      final media = item[isDocument ? 'document' : 'video'];
+      if (media is! Map) throw StateError('Missing media');
+      final name = (media['file_name'] ?? '').toString().toLowerCase();
+      final declared = (media['mime_type'] ?? '').toString().toLowerCase();
+      final isMkv = name.endsWith('.mkv') &&
+        const {'video/x-matroska', 'application/x-matroska',
+          'video/mkv', 'application/octet-stream', ''}.contains(declared);
+      final isMp4 = !isDocument && declared == 'video/mp4';
+      if (!isMkv && !isMp4) throw StateError('Expected MP4 or MKV test media');
+      // Cached document results do not provide a duration; enforce the file cap.
+      if (!isDocument && (media['duration'] is! int ||
+          (media['duration'] as int) <= 0 ||
+          (media['duration'] as int) > 4 * 60 * 60)) {
+        throw StateError('Video duration outside test limits');
+      }
+      final file = media[isDocument ? 'document' : 'video'];
       if (file is! Map || file['id'] is! int || file['size'] is! int ||
           (file['size'] as int) <= 0 || (file['size'] as int) > 2 * 1024 * 1024 * 1024) {
         throw StateError('Invalid test file');
       }
       stage = 'Device-local stream';
       range = _TelegramRangeStream(session, file['id'] as int,
-          file['size'] as int, 'video/mp4');
+          file['size'] as int, isMkv ? 'video/x-matroska' : 'video/mp4');
       final url = await range.start();
       if (!active() || !mounted) return;
       await Navigator.of(context).push<void>(MaterialPageRoute(
