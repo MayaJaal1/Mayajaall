@@ -2410,6 +2410,29 @@ class MayaJaalAccount {
 
   static bool get isLoggedIn => FirebaseAuth.instance.currentUser != null;
 
+  // Premiere requires an existing users/<uid> record in addition to a
+  // verified Firebase token. Confirm that record before opening protected UI.
+  static Future<void> ensureUserProfile(User user) async {
+    if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
+      throw StateError('Account changed');
+    }
+    final ref = _rtdb.child('users/${user.uid}');
+    final snapshot = await ref.get();
+    if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
+      throw StateError('Account changed');
+    }
+    if (snapshot.exists) return;
+    // Match the website's profile-only registration fields. Never initialize
+    // or overwrite balances, earnings, privileges or moderation status here.
+    await ref.update({
+      'uid': user.uid,
+      'name': user.displayName ?? 'User',
+      'email': user.email ?? '',
+      'photoURL': user.photoURL ?? '',
+      'lastLogin': DateTime.now().toUtc().toIso8601String(),
+    });
+  }
+
   static Future<void> syncUserToRTDB(User user) async {
     try {
       if (!SecurityGuard.isGmailOnly(user.email)) return;
@@ -4736,6 +4759,16 @@ class _AuthGateState extends State<AuthGate> {
     String? error;
     try {
       error = await SecurityGuard.fullGate(user).timeout(const Duration(seconds: 30));
+      if (error == null && mounted && generation == _generation &&
+          FirebaseAuth.instance.currentUser?.uid == user.uid) {
+        try {
+          await MayaJaalAccount.ensureUserProfile(user)
+              .timeout(const Duration(seconds: 15));
+        } catch (e) {
+          debugPrint('MayaAuth: user profile registration failed: $e');
+          error = 'Your account profile could not be registered. Check internet and retry.';
+        }
+      }
     } catch (e) {
       debugPrint('Auth gate check: $e');
       error = 'Session verification unavailable. Check internet and retry.';
