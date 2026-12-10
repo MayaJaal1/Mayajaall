@@ -915,6 +915,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(state==_state){if(_valid)setState((){});return;}
     _input.clear();
     if(state!='authorizationStateReady'){
+      _explicitPremiereJoinSession=null;
+      _premiereNeedsJoin=false;
       _searchDebounce?.cancel();_searchGeneration++;
       _telegramAccountId=null;_recentSearchRevision++;_recentSearches.clear();_search.clear();_searchResults=[];_searchPage=false;_searching=false;_searchFocus.unfocus();
       widget.onChatVisibilityChanged?.call(false);
@@ -989,7 +991,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         });
       }else if(state=='authorizationStateReady'){
         await _storePremiereLoginChoice();
-        await _offerExistingPremierePreference();
+        if(!_inlinePremiere)await _offerExistingPremierePreference();
         if(!_valid||_td.auth!='authorizationStateReady')return;
         if(_browse) {
           await _restoreSearchPreferences();
@@ -1053,7 +1055,18 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(!_valid||!identical(session,_td)||session.auth!='authorizationStateReady'||me['id'] is! int)return null;
     return _premiereAutoJoinKey(me['id'] as int);
   }
+  bool _premiereNeedsJoin=false;
+  _TdSession? _explicitPremiereJoinSession;
+
+  void _joinCurrentPremiere() {
+    if(!_valid||_opening||!_premiereNeedsJoin||!widget.premiereAds||widget.premiereInitialId.isEmpty||_td.auth!='authorizationStateReady'||ModalRoute.of(context)?.isCurrent!=true)return;
+    _explicitPremiereJoinSession=_td;
+    unawaited(_openVideo());
+  }
+
   Future<bool> _premiereAutoJoinEnabled() async {
+    // Explicit consent applies only to this Premiere route, never future videos.
+    if(_valid&&widget.premiereAds&&widget.premiereInitialId.isNotEmpty&&identical(_explicitPremiereJoinSession,_td)&&_td.auth=='authorizationStateReady')return true;
     try{
       final key=await _currentPremiereAutoJoinKey();
       if(key==null)return false;
@@ -3181,7 +3194,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final generation = ++_videoOpenGeneration;
     _opening=true;
     try{
-      setState((){_status='Checking your channel access…';_premierePreparationError='';});
+      setState((){_status='Checking your channel access…';_premierePreparationError='';_premiereNeedsJoin=false;});
       if(widget.preparePremiere!=null){
         final prepared=await widget.preparePremiere!();
         if(!_valid||generation!=_videoOpenGeneration||_td.auth!='authorizationStateReady')return;
@@ -3335,7 +3348,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final reason=e is StateError?e.message.toString():'';
         final String status;
         if(reason=='Telegram auto join disabled'){
-          status='This video requires channel access. You can enable automatic Premiere channel joining in MayaGram Settings.';
+          status='This video requires Telegram channel membership.';
         }else if(reason=='Telegram invite unavailable'){
           status='The publisher has not provided a usable channel invitation. (TG-08)';
         }else if(reason=='Telegram join unavailable'){
@@ -3353,7 +3366,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         }else{
           status='Video could not be prepared on this device. Retry video. (TG-06)';
         }
-        setState((){_status=status;_premierePreparationError=status;});
+        setState((){_status=status;_premierePreparationError=status;_premiereNeedsJoin=reason=='Telegram auto join disabled';_explicitPremiereJoinSession=null;});
       }
     }
   }
@@ -3386,6 +3399,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         player:_valid&&_state=='authorizationStateReady'?_premierePreparedPlayer:null,
         initialTitle:widget.title,localTelegramPending:true,localTelegramError:error,
         retryLocalTelegram:!_valid?null:()=>unawaited(_state=='authorizationStateReady'?_openVideo():_start()),
+        requestLocalTelegramJoin:_valid&&_premiereNeedsJoin&&!_opening&&_state=='authorizationStateReady'?_joinCurrentPremiere:null,
         localTelegramDetails:_premierePreparedSize.isNotEmpty?_premierePreparedSize:initialSize,
         localTelegramQuality:_premierePreparedQuality.isNotEmpty?_premierePreparedQuality:widget.premiereQuality,
         localTelegramDuration:_premierePreparedDuration.isNotEmpty?_premierePreparedDuration:initialDuration,
