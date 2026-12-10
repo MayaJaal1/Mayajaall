@@ -96,7 +96,7 @@ void main(){
         return cinemaResponse('<h1>Sample</h1><span class="cinejoy-meta-pill">2026</span>', originalStatus);
       }
       if (request.url == alternate) {
-        return cinemaResponse('<h1>Sample</h1><main>$alternateYear'
+        return cinemaResponse('<h1>Sample</h1><main>$alternateYear '
           '<span class="audio">$alternateAudio</span>'
           '<video src="https://media.example.org/sample.mp4"></video></main>', 200);
       }

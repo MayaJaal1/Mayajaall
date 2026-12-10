@@ -13337,7 +13337,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           _adPlayMs += elapsed;
           final playedSource = _cinemaSession?.detail?.title.uri;
           if (_cinema && playedSource != null && !_countedCatalogHosts.contains(playedSource.host)) {
-            _catalogSourcePlayMs += elapsed;
+            _catalogSourcePlayMs += advance.clamp(0, elapsed).toInt();
             if (_catalogSourcePlayMs >= 2000) {
               _countedCatalogHosts.add(playedSource.host);
               unawaited(MayaCatalogRepository.shared.recordSourcePlayback(playedSource));

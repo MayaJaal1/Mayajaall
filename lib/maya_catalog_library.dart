@@ -5,7 +5,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
     .replaceAll(RegExp(r'[^a-z0-9\u0080-\uffff]+'),' ').trim();
   /// Resolve the same published title to a player catalog when an imported
   /// series only links season archives, or a source's embed is unavailable.
-  Future<MayaCatalogDetail> libraryDetail(Uri source,{bool force=false}) async {
+  Future<MayaCatalogDetail> libraryDetail(Uri source,{bool force=false,String audioLanguage=''}) async {
     final original=await detail(source,force:force);
     final primary=MayaCatalogSource.sameOrigin(source,origin);
     final needsEpisodes=original.title.kind==MayaCatalogKind.series && original.episodes.isEmpty;
@@ -23,7 +23,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
       }catch(_){}
     }
     if(primary || (!needsEpisodes && source.host!='cinegram.tv'))return original;
-    return await matchingDetail(original,source:source,requireEpisodes:needsEpisodes)??original;
+    return await matchingDetail(original,source:source,requireEpisodes:needsEpisodes,audioLanguage:audioLanguage)??original;
   }
 
   Future<MayaCatalogDetail?> matchingDetail(
@@ -51,7 +51,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
     await _hydrateLocalFeed();
     final counts = await _playedSourceCounts();
     Object? metadataError;
-    final original = await libraryDetail(source).catchError((Object error) {
+    final original = await libraryDetail(source, audioLanguage: audioLanguage).catchError((Object error) {
       final cached = _details[source.removeFragment().toString()]?.$2;
       final baseAddress = source.toString().split(RegExp(r'[?#]')).first;
       final title = _localTitles[source.toString()] ?? _localTitles[baseAddress];
