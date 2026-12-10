@@ -3467,10 +3467,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           const SizedBox(height: 8),
           Text(_opening ? 'Preparing your video' : _state == 'authorizationStateReady' ? 'Account connected' : registration ? 'Create your MayaGram account' : phone ? 'Welcome to MayaGram' : password ? 'Two-step verification' : email ? 'Verify your email' : input ? 'Enter verification code' : 'Connect your account',
             textAlign: TextAlign.center, style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700, color: Colors.white, letterSpacing: -.3)),
-          if (phone) const Padding(padding: EdgeInsets.only(top: 10), child: Text('Sign in or create an account with Telegram.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5))),
+          if (phone) const Padding(padding: EdgeInsets.only(top: 10), child: Text('Sign in with Telegram', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5))),
           if (registration) ...[
             const SizedBox(height: 10),
-            const Text('Your number has been verified. Add your name to create a new Telegram account right here in MayaGram.', textAlign: TextAlign.center, style: TextStyle(fontSize: 14, height: 1.5, color: Colors.white70)),
+            const Text('Add your name to create a Telegram account.', textAlign: TextAlign.center, style: TextStyle(fontSize: 14, height: 1.5, color: Colors.white70)),
             const SizedBox(height: 14),
             const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               Icon(Icons.check_circle_outline_rounded, size: 18, color: AppThemes.kGreen),
@@ -3507,7 +3507,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             if (phone) TextButton.icon(
               onPressed: _busy ? null : _chooseTelegramPhone,
               icon: const Icon(Icons.sim_card_outlined),
-              label: const Text('Use device phone number'),
+              label: const Text('Use phone number'),
             ),
             if(phone)CheckboxListTile(
               contentPadding:EdgeInsets.zero,
@@ -3516,8 +3516,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               onChanged:_busy?null:(value)=>setState(()=>_autoJoinAtLogin=value==true),
               dense:true,
               visualDensity:VisualDensity.compact,
-              title:const Text('Auto-join Premiere channels (optional)',style:TextStyle(fontSize:14,fontWeight:FontWeight.w600)),
-              subtitle:const Text('Allow poster taps to join public or invited Telegram channels on your account. Turn off in Settings.',style:TextStyle(fontSize:12,height:1.3)),
+              title:const Text('Auto-join channels (optional)',style:TextStyle(fontSize:14,fontWeight:FontWeight.w600)),
+              subtitle:const Text('Poster taps may join Telegram channels. Disable in Settings.',style:TextStyle(fontSize:12,height:1.3)),
             ),
             if (registration) ...[
               const SizedBox(height: 12),
@@ -3569,7 +3569,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           const SizedBox(height:12),
           const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.verified_user_outlined, size: 16, color: AppThemes.kGreen), SizedBox(width: 7), Flexible(child: Text('Authentication via Telegram', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white70)))]),
           const SizedBox(height: 6),
-          const Text('Your Telegram session stays on this device. Telegram verifies account and channel access.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.white60, height: 1.5)),
+          const Text('Telegram session stays on this device.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.white60, height: 1.5)),
         ],
       ))))),
     ));
