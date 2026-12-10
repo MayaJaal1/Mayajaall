@@ -14320,27 +14320,31 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       return const ProfessionalLoader(message: 'Preparing playback…');
     return LayoutBuilder(
       builder:
-          (context, box) => GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _onScreenTapped,
-            onDoubleTapDown: (d) => _onDoubleTap(d, box.maxWidth),
-            onDoubleTap: () {},
-            onLongPressStart: _screenLocked ? null : (_) => _onLongPressStart(),
-            onLongPressEnd: _screenLocked ? null : (_) => _onLongPressEnd(),
-            onVerticalDragStart:
-                _screenLocked
-                    ? null
-                    : (d) => _onVerticalDragStart(d, box.maxWidth),
-            onVerticalDragUpdate:
-                _screenLocked
-                    ? null
-                    : (d) => _onVerticalDragUpdate(d, box.maxHeight),
-            onVerticalDragEnd: _screenLocked ? null : _onVerticalDragEnd,
-            child: Stack(
+          (context, box) {
+            TapDownDetails? doubleTapDetails;
+            return Stack(
               fit: StackFit.expand,
               alignment: Alignment.center,
               children: [
                 _buildScaledVideo(),
+                // The gesture surface is behind the controls, not their parent.
+                // A control tap must never also seek or toggle the video surface.
+                Positioned.fill(child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _onScreenTapped,
+                  onDoubleTapDown: (d) => doubleTapDetails = d,
+                  onDoubleTap: () {
+                    final details = doubleTapDetails;
+                    doubleTapDetails = null;
+                    if (details != null) _onDoubleTap(details, box.maxWidth);
+                  },
+                  onDoubleTapCancel: () => doubleTapDetails = null,
+                  onLongPressStart: _screenLocked ? null : (_) => _onLongPressStart(),
+                  onLongPressEnd: _screenLocked ? null : (_) => _onLongPressEnd(),
+                  onVerticalDragStart: _screenLocked ? null : (d) => _onVerticalDragStart(d, box.maxWidth),
+                  onVerticalDragUpdate: _screenLocked ? null : (d) => _onVerticalDragUpdate(d, box.maxHeight),
+                  onVerticalDragEnd: _screenLocked ? null : _onVerticalDragEnd,
+                )),
                 if (_brightness < 1)
                   IgnorePointer(
                     child: ColoredBox(
@@ -14530,8 +14534,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ),
               ],
-            ),
-          ),
+            );
+          },
     );
   }
 
