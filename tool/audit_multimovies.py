@@ -58,10 +58,10 @@ def inspect(path):
         page.feed(body)
         return {"path": path, "status": status, "effective": effective,
                 "title": re.findall(r"<title[^>]*>(.*?)</title>", body, re.S)[:1],
-                "bytes": len(body), "nodes": page.nodes[:110],
+                "bytes": len(body), "nodes": [n for n in page.nodes if n.get("tag") != "option" or n.get("selected") is not None][:160],
                 "script_controls": re.findall(
                     r".{0,100}(?:playerServerGrid|server-chip|data-server-index|cinejoyPlayerArea|mainPlayerIframe|nativePlayerVideo|function loadServer|function selectServer).{0,260}",
-                    body)[:18]}
+                    body)[-35:]}
     except urllib.error.HTTPError as error:
         return {"path": path, "status": error.code}
     except Exception as error:
