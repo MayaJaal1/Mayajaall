@@ -821,7 +821,7 @@ Future<({Uri url, bool eligible})> mayaCreateCatalogReferral(Uri source) async {
   return (url: link, eligible: signed && data['earningsEnabled'] == true);
 }
 
-Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title, {Uri? telegramPost}) async {
+Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title) async {
   final action = await showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
@@ -831,20 +831,11 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
         onTap: () => Navigator.pop(sheet, 'copy')),
       ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Share MayaJaal link'),
         onTap: () => Navigator.pop(sheet, 'share')),
-      if (telegramPost != null)
-        ListTile(leading: const Icon(Icons.link_rounded), title: const Text('Copy Telegram post link'),
-          subtitle: telegramPost.path.startsWith('/c/') ? const Text('Members only') : null,
-          onTap: () => Navigator.pop(sheet, 'telegram')),
     ])),
   );
   if (action == null || !context.mounted) return;
   final messenger = ScaffoldMessenger.of(context);
   try {
-    if (action == 'telegram' && telegramPost != null) {
-      await Clipboard.setData(ClipboardData(text: telegramPost.toString()));
-      if (context.mounted) messenger.showSnackBar(const SnackBar(content: Text('Telegram post link copied.')));
-      return;
-    }
     final referral = await mayaCreateCatalogReferral(source);
     if (!context.mounted) return;
     if (action == 'copy') {
@@ -860,9 +851,6 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
     messenger.showSnackBar(SnackBar(
       content: Text(error is FormatException && error.source == null ? error.message :
         'MayaJaal could not create a share link right now.'),
-      action: telegramPost == null ? null : SnackBarAction(label: 'Copy Telegram link', onPressed: () {
-        unawaited(Clipboard.setData(ClipboardData(text: telegramPost.toString())));
-      }),
     ));
   }
 }
@@ -1541,7 +1529,6 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
     if(row['playbackMode']=='telegram'){
       final selected=Map<String,dynamic>.from(row);
       final id=selected['id'] as String;
-      Uri? telegramPost;
       // Open the preview before any source request; prepare only its selected
       // approved record while the visible ten-second clock runs.
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(
@@ -1564,11 +1551,10 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
           final editions=movieEditions!=null?await movieEditions:
             (selected['editions'] as List? ?? const []).whereType<Map>().map((x)=>Map<String,dynamic>.from(x)).toList();
           if(FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,selected))throw StateError('Source unavailable');
-          telegramPost=message;
           return (message.toString(),editions);
         },
         shareVideo:(page)=>_mayaCatalogShareSheet(page,Uri.https('www.mayajaal.online','/premiere/$id'),
-          selected['title']?.toString()??'MayaJaal Premiere',telegramPost:telegramPost),
+          selected['title']?.toString()??'MayaJaal Premiere'),
       )));
       return;
     }
@@ -1597,8 +1583,7 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
         premiereInitialId:row['id'] as String,
         premiereEditions:(row['editions'] as List? ?? const []).whereType<Map>().map((x)=>Map<String,dynamic>.from(x)).toList(),
         shareVideo:(context) => _mayaCatalogShareSheet(context,
-          Uri.https('www.mayajaal.online', '/premiere/${row['id']}'), row['title']?.toString() ?? 'MayaJaal Premiere',
-          telegramPost: message))));
+          Uri.https('www.mayajaal.online', '/premiere/${row['id']}'), row['title']?.toString() ?? 'MayaJaal Premiere'))));
       return;
     }
     final url=data is Map&&data['success']==true&&data['playbackUrl'] is String?Uri.tryParse(data['playbackUrl'] as String):null;
