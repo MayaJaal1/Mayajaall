@@ -3135,14 +3135,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final match = results.whereType<Map>().where((r) =>
         r['@type'] == 'inlineQueryResultVideo' &&
         r['id'] == 'maya_video_test_001').toList();
-      if (match.length != 1) throw StateError('Owner test clip unavailable');
+      if (match.length != 1) throw StateError('Authorized test clip unavailable');
       final video = match.single['video'];
       if (video is! Map || video['duration'] is! int ||
-          (video['duration'] as int) <= 0 || (video['duration'] as int) > 60 ||
-          video['mime_type'] != 'video/mp4') throw StateError('Expected short MP4');
+          (video['duration'] as int) <= 0 || (video['duration'] as int) > 4 * 60 * 60 ||
+          video['mime_type'] != 'video/mp4') throw StateError('Expected an authorized MP4 test clip under four hours');
       final file = video['video'];
       if (file is! Map || file['id'] is! int || file['size'] is! int ||
-          (file['size'] as int) <= 0 || (file['size'] as int) > 64 * 1024 * 1024) {
+          (file['size'] as int) <= 0 || (file['size'] as int) > 2 * 1024 * 1024 * 1024) {
         throw StateError('Invalid test file');
       }
       stage = 'Device-local stream';
