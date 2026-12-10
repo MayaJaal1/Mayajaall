@@ -1641,8 +1641,8 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   Timer? _retryCatalog;
   int _retryCount = 0;
   int _emptyPages = 0;
-  final _allMoreCategories = <String>{};
-  bool _combinedAllFallback = false;
+  // Keep one server-authoritative page cursor for the selected category.
+  String? _loadedCatalogScope;
   bool get _catalogVisible => mounted && (ModalRoute.of(context)?.isCurrent ?? false) && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   void _nearCatalogEnd() {
     if (!_catalogVisible || _loading || _nextPage == null || _error.isNotEmpty || !_catalogScroll.hasClients) return;
@@ -1654,11 +1654,11 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     _retryCatalog = Timer(Duration(seconds: [3, 8, 20][_retryCount]), () {
       if (!_catalogVisible || _loading || _error.isEmpty) return;
       _retryCount++;
-      unawaited(_load(quiet: true, more: _rows.isNotEmpty && _nextPage != null));
+      unawaited(_load(quiet: true));
     });
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _catalogVisible && !_loading && (_rows.isEmpty || _error.isNotEmpty)) {
+    if (state == AppLifecycleState.resumed && _catalogVisible && !_loading && _search.text.trim().isEmpty && (!_catalogScroll.hasClients || _catalogScroll.offset<=24 || _rows.isEmpty || _error.isNotEmpty)) {
       _retryCount = 0;
       unawaited(_load(quiet: true));
     }
@@ -1699,11 +1699,12 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     unawaited(_load());
     _autoRefresh = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!_catalogVisible || _loading) return;
-      if (_error.isNotEmpty && _retryCount >= 3) return;
+      // Retry transient failures on later refresh ticks instead of permanently stopping.
+      if (_error.isNotEmpty && _retryCount >= 3) _retryCount=0;
       // Refresh the populated first page too; avoid disturbing users reading
       // further down the paginated catalog or typing a search.
       final atTop=!_catalogScroll.hasClients||_catalogScroll.offset<=24;
-      if (_rows.isEmpty || (!_ownerPreview && _search.text.trim().isEmpty && atTop)) {
+      if (_rows.isEmpty || (!_ownerPreview && atTop)) {
         unawaited(_load(quiet: true));
       }
     });
@@ -1738,19 +1739,17 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
     final category = _category;
     final query = _search.text.trim();
     final ownerPreview = _ownerPreview;
-    if(!more) _combinedAllFallback=false;
-    final splitAll = !ownerPreview && category == 'all' && !_combinedAllFallback;
-    var categories = splitAll
-        ? (more ? _allMoreCategories.toList() : <String>['movies','series','anime','video'])
-        : <String>[category];
-    if (categories.isEmpty) return;
+    final scope=jsonEncode([_catalogUid,category,query,ownerPreview]);
+    final sameScope=_loadedCatalogScope==scope;
+    if(more&&!sameScope)return;
+    final preserveRows=sameScope&&_rows.isNotEmpty;
     final previousCount = _rows.length;
     final generation = ++_generation;
     setState(() {
       _loading = true;
       _error = '';
       _catalogStatus = '';
-      if (!more && !quiet) {
+      if (!more && !preserveRows) {
         _rows.clear();
         _nextPage = null;
       }
@@ -1763,27 +1762,14 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         'category':kind,'q':query,'page':'$page',
         if(ownerPreview)'view':'owner' else 'ready':'1',if(!ownerPreview)'sort':'latest',if(!ownerPreview)'grouped':'1',
       }),headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:20)));
-      // Prefer separate categories, but retry the public combined feed if
-      // parallel first-page requests time out or encounter a transient error.
-      List<http.Response> responses;
-      try{
-        responses=await Future.wait(categories.map(request));
-      }catch(_){
-        if(!splitAll||more||!mounted||generation!=_generation)rethrow;
-        categories=['all'];
-        responses=[await request('all')];
-      }
-      if(splitAll&&!more&&categories.length>1&&responses.any((r)=>r.statusCode>=500||r.statusCode==429)&&!responses.any((r)=>r.statusCode==401||r.statusCode==403)){
-        if(!mounted||generation!=_generation)return;
-        categories=['all'];
-        responses=[await request('all')];
-      }
-      final response=responses.firstWhere((r)=>r.statusCode!=200||r.bodyBytes.length>512*1024,orElse:()=>responses.first);
+      // One combined request for All; avoid a four-request fan-out where
+      // a single slow category can invalidate the entire list.
+      final response=await request(category);
       if (response.statusCode != 200 || response.bodyBytes.length > 512 * 1024) {
         if (!mounted || generation != _generation) return;
         setState(() {
           _loading = false;
-          if ((!quiet && !more) || response.statusCode == 401 || response.statusCode == 403) {
+          if (!preserveRows || response.statusCode == 401 || response.statusCode == 403) {
             _rows.clear();
             _nextPage = null;
           }
@@ -1799,28 +1785,9 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         if (response.statusCode >= 500 || response.statusCode == 429) _retryIfNeeded();
         return;
       }
-      final pages=<Map<String,dynamic>>[];
-      for (final result in responses) {
-        final decoded=jsonDecode(result.body);
-        if(decoded is! Map || decoded['success']!=true || decoded['items'] is! List || (!ownerPreview&&decoded['ownerPreview']==true)) throw StateError('Catalog unavailable');
-        pages.add(Map<String,dynamic>.from(decoded));
-      }
-      final remaining=<String>{};
-      int? combinedNext;
-      for(var i=0;i<pages.length;i++) {
-        final next=pages[i]['nextPage'];
-        if(next is int && next>page) {
-          remaining.add(categories[i]);
-          // Existing catalog pagination advances by one; use the earliest
-          // returned next page so no category is skipped.
-          if(combinedNext==null || next<combinedNext) combinedNext=next;
-        }
-      }
-      final data=<String,dynamic>{...pages.first,
-        'items':pages.expand((p)=>(p['items'] as List)).toList(),
-        'nextPage':combinedNext,
-        'ownerPreviewAvailable':pages.any((p)=>p['ownerPreviewAvailable']==true),
-      };
+      final decoded=jsonDecode(response.body);
+      if(decoded is! Map||decoded['success']!=true||decoded['items'] is! List||(!ownerPreview&&decoded['ownerPreview']==true))throw StateError('Catalog unavailable');
+      final data=Map<String,dynamic>.from(decoded);
       if (!mounted || generation != _generation) return;
       if (FirebaseAuth.instance.currentUser?.uid != user?.uid) {
         throw StateError('Account changed');
@@ -1832,6 +1799,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         .map(_premiereDisplayRow).where((row) => _category=='all'||row['category']==_category).toList();
       setState(() {
         _ownerAvailable = data['ownerPreviewAvailable'] == true;
+        _loadedCatalogScope=scope;
         if (!more) _rows.clear();
         final combined=mayaPremiereGroupRows([..._rows,...rows]);
         if(!_ownerPreview){
@@ -1841,8 +1809,6 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
         _rows..clear()..addAll(combined);
         final next = data['nextPage'];
         _nextPage = next is int && next > page ? next : null;
-        _allMoreCategories..clear()..addAll(remaining);
-        if(splitAll&&categories.length==1&&categories.first=='all')_combinedAllFallback=true;
         _loading = false;
         _retryCount = 0;
         _emptyPages = _rows.length <= (more ? previousCount : 0) ? _emptyPages + 1 : 0;
@@ -1851,11 +1817,19 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
             : 'Published catalog · ' + _rows.length.toString() + ' loaded';
       });
       WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && generation == _generation) _nearCatalogEnd(); });
+      // Refresh cached episode lists when a group gains a new upload.
+      for(final row in rows){
+        final group=row['premiereGroup'];
+        final cached=group is String?_premiereEpisodeLoads[group]:null;
+        if(cached!=null&&cached.complete&&row['editionCount'] is int&&row['editionCount']!=cached.rows.length){
+          _premiereEpisodeLoads.remove(group);
+        }
+      }
       if(!more&&!quiet&&!_ownerPreview) _warmPremiereEpisodeLists(_rows,_catalogUid);
     } catch (_) {
       if (!mounted || generation != _generation) return;
       setState(() {
-        if ((!quiet && !more) || FirebaseAuth.instance.currentUser?.uid != _catalogUid) {
+        if (!preserveRows || FirebaseAuth.instance.currentUser?.uid != _catalogUid) {
           _rows.clear();
           _nextPage = null;
         }
