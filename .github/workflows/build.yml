@@ -6,6 +6,7 @@ name: Build MayaJaal APK
     - fix/playback-v17
     - fix/playback-v18
     - telegram-native-playback
+    - experiment/inline-video-probe
   workflow_dispatch:
     inputs:
       update_mode:
@@ -44,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Patch all compatible installed releases before replacing the website APK.
-      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && 'dual') || 'apk' }}
+      MAYA_UPDATE_MODE: ${{ github.ref == 'refs/heads/experiment/inline-video-probe' && 'apk' || inputs.update_mode || (github.ref == 'refs/heads/main' && 'dual') || 'apk' }}
       MAYA_PATCH_RELEASE: ${{ inputs.patch_release || '' }}
       MAYA_PATCH_TRACK: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && 'stable') || inputs.patch_track) || 'staging' }}
     steps:
@@ -65,7 +66,7 @@ jobs:
     - name: Confirm production ad eligibility
       shell: bash
       env:
-        ADS_REQUESTED: ${{ github.event_name == 'push' || inputs.ads_enabled }}
+        ADS_REQUESTED: ${{ github.ref != 'refs/heads/experiment/inline-video-probe' && (github.event_name == 'push' || inputs.ads_enabled) }}
         ADS_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
         START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
         INMOBI_APPROVED: 'false'
@@ -338,7 +339,7 @@ jobs:
       env:
         MAYA_START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
         MAYA_INMOBI_APPROVED: 'false'
-        MAYA_NATIVE_ADS: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_NATIVE_ADS: ${{ github.ref != 'refs/heads/experiment/inline-video-probe' && ((github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true'))) }}
       run: |
         set -euo pipefail
         # This workflow owns these generated Gradle files. Keep one DSL per generated file.
@@ -777,10 +778,11 @@ jobs:
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
         MAYA_INMOBI_APPROVED: 'false'
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_ADS_ENABLED: ${{ github.ref != 'refs/heads/experiment/inline-video-probe' && ((github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true'))) }}
       run: |
         set -euo pipefail
         args=(--release --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
+        if [[ "$GITHUB_REF" == refs/heads/experiment/inline-video-probe ]]; then args+=(--dart-define=MAYA_INLINE_PROBE=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_ENABLED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" && "$MAYA_ADS_CONTEXTUAL_APPROVED" == "true" ]]; then args+=(--dart-define=MAYA_ADS_CONTEXTUAL_APPROVED=true); fi
         if [[ "$MAYA_ADS_ENABLED" == "true" ]]; then
@@ -861,7 +863,7 @@ jobs:
       if: env.MAYA_UPDATE_MODE != 'shorebird_patch'
       uses: actions/upload-artifact@v4
       with:
-        name: MayaJaal-APK
+        name: ${{ github.ref == 'refs/heads/experiment/inline-video-probe' && 'MayaJaal-Inline-Test-APK' || 'MayaJaal-APK' }}
         path: release-builds/MayaJaal.apk
         if-no-files-found: error
     - name: Save OTA dependency snapshot
@@ -884,7 +886,7 @@ jobs:
         echo "New signed OTA base: $MAYAJAAL_BUILD_NAME+$MAYAJAAL_BUILD_NUMBER" >> "$GITHUB_STEP_SUMMARY"
         echo "Future default patches target the latest published downloads release and reuse its dependency snapshot. Physical device verification remains required." >> "$GITHUB_STEP_SUMMARY"
     - name: Build release AAB
-      if: env.MAYA_UPDATE_MODE == 'apk'
+      if: env.MAYA_UPDATE_MODE == 'apk' && github.ref != 'refs/heads/experiment/inline-video-probe'
       env:
         MAYAJAAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         MAYAJAAL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -899,7 +901,7 @@ jobs:
         MAYA_STARTIO_CONTEXTUAL_APPROVED: ${{ vars.MAYA_STARTIO_CONTEXTUAL_APPROVED }}
         MAYA_STARTIO_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED }}
         MAYA_INMOBI_APPROVED: 'false'
-        MAYA_ADS_ENABLED: ${{ (github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true')) }}
+        MAYA_ADS_ENABLED: ${{ github.ref != 'refs/heads/experiment/inline-video-probe' && ((github.event_name == 'push' && (vars.MAYA_STARTIO_APPROVED == 'true')) || (github.event_name == 'workflow_dispatch' && inputs.ads_enabled && (vars.MAYA_STARTIO_APPROVED == 'true'))) }}
       run: |
         set -euo pipefail
         args=(--release --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER")
@@ -918,7 +920,7 @@ jobs:
         flutter build appbundle "${args[@]}"
       shell: bash
     - name: Verify and stage AAB
-      if: env.MAYA_UPDATE_MODE == 'apk'
+      if: env.MAYA_UPDATE_MODE == 'apk' && github.ref != 'refs/heads/experiment/inline-video-probe'
       shell: bash
       run: |
         set -euo pipefail
@@ -927,7 +929,7 @@ jobs:
         mkdir -p release-builds
         cp "$aab" release-builds/MayaJaal.aab
     - name: Upload AAB artifact
-      if: env.MAYA_UPDATE_MODE == 'apk'
+      if: env.MAYA_UPDATE_MODE == 'apk' && github.ref != 'refs/heads/experiment/inline-video-probe'
       uses: actions/upload-artifact@v4
       with:
         name: MayaJaal-AAB
