@@ -7,6 +7,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:video_player/video_player.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:share_plus/share_plus.dart';
@@ -25,6 +26,8 @@ import 'maya_telegram_ui_helpers.dart';
 part 'maya_telegram_communities.dart';
 part 'maya_telegram_settings.dart';
 part 'maya_telegram_actions.dart';
+
+const _mayaInlineProbeEnabled = bool.fromEnvironment('MAYA_INLINE_PROBE');
 
 void _tdWorker(SendPort parent) async {
   try {
@@ -3097,6 +3100,69 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     return fresh;
   }
 
+  // Diagnostic only. The backend authorizes the channel owner and one test clip.
+  Future<void> _runInlineVideoProbe() async {
+    if (!_mayaInlineProbeEnabled || !_valid || !_browse || _opening ||
+        _downloading || _td.auth != 'authorizationStateReady') return;
+    final session = _td;
+    bool active() => _valid && identical(session, _td) &&
+        session.auth == 'authorizationStateReady' &&
+        FirebaseAuth.instance.currentUser?.uid == widget.uid;
+    setState(() => _opening = true);
+    _TelegramRangeStream? range;
+    String stage = 'Resolve test bot';
+    try {
+      final chat = await session.request('searchPublicChat',
+        {'username': 'TeraboxtoMayaJaalbot'}, const Duration(seconds: 12));
+      final type = chat['type'];
+      if (!active() || type is! Map || type['@type'] != 'chatTypePrivate' ||
+          type['user_id'] is! int) throw StateError('Test bot unavailable');
+      final botId = type['user_id'] as int;
+      final bot = await session.request('getUser', {'user_id': botId});
+      final botType = bot['type'];
+      if (!active() || botType is! Map || botType['@type'] != 'userTypeBot' ||
+          botType['is_inline'] != true) throw StateError('Inline bot unavailable');
+      stage = 'Read-only inline query';
+      final saved = await _savedMessagesChat();
+      if (!active() || saved == null) throw StateError('Session unavailable');
+      final result = await session.request('getInlineQueryResults', {
+        'bot_user_id': botId, 'chat_id': saved['id'],
+        'query': 'video_test', 'offset': '',
+      }, const Duration(seconds: 25));
+      if (!active()) throw StateError('Session closed');
+      final results = result['results'];
+      if (results is! List) throw StateError('No test result');
+      final match = results.whereType<Map>().where((r) =>
+        r['@type'] == 'inlineQueryResultVideo' &&
+        r['id'] == 'maya_video_test_001').toList();
+      if (match.length != 1) throw StateError('Owner test clip unavailable');
+      final video = match.single['video'];
+      if (video is! Map || video['duration'] is! int ||
+          (video['duration'] as int) <= 0 || (video['duration'] as int) > 60 ||
+          video['mime_type'] != 'video/mp4') throw StateError('Expected short MP4');
+      final file = video['video'];
+      if (file is! Map || file['id'] is! int || file['size'] is! int ||
+          (file['size'] as int) <= 0 || (file['size'] as int) > 64 * 1024 * 1024) {
+        throw StateError('Invalid test file');
+      }
+      stage = 'Device-local stream';
+      range = _TelegramRangeStream(session, file['id'] as int,
+          file['size'] as int, 'video/mp4');
+      final url = await range.start();
+      if (!active() || !mounted) return;
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => _MayaInlineProbePlayer(url: url, session: session,
+          validSession: active),
+      ));
+    } catch (_) {
+      if (active() && mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Inline test stopped: $stage. No channel joined.')));
+    } finally {
+      await range?.close();
+      if (mounted && identical(session, _td)) setState(() => _opening = false);
+    }
+  }
+
   Future<Map<String,dynamic>> _resolvePremiereMessage() async {
     // Device-local history references never enter the MayaJaal backend.
     final local=MayaTelegramUi.parseHistoryReference(Uri.tryParse(_messageUrl));
@@ -3438,6 +3504,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         const Text.rich(TextSpan(children: [TextSpan(text: 'Maya', style: TextStyle(color: Colors.white)), TextSpan(text: 'Gram', style: TextStyle(color: AppThemes.kGreen))]), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 25, letterSpacing: -.7)),
         if (widget.groupsOnly) const Padding(padding: EdgeInsets.only(left: 10), child: Text('My Channels', style: TextStyle(fontSize: 13, color: Colors.white70))),
       ])),actions:[
+        if(_mayaInlineProbeEnabled && _browse && !searchHeader && !widget.groupsOnly && _chatId == null && _state == 'authorizationStateReady' && !_opening)
+          IconButton(tooltip:'Inline video test', icon:const Icon(Icons.science_outlined), onPressed:()=>unawaited(_runInlineVideoProbe())),
         if(searchHeader)...[
           if(_search.text.isNotEmpty)IconButton(tooltip:'Clear search',icon:const Icon(Icons.close),onPressed:(){_search.clear();_queueSearch('');_searchFocus.requestFocus();}),
           if(!widget.groupsOnly)IconButton(tooltip:'Contacts',icon:const Icon(Icons.contacts_outlined),onPressed:()=>unawaited(_showContacts())),
@@ -3744,4 +3812,91 @@ class _MayaBotActionState extends State<_MayaBotAction> with SingleTickerProvide
       ),
     );
   }
+}
+
+
+class _MayaInlineProbePlayer extends StatefulWidget {
+  final Uri url;
+  final _TdSession session;
+  final bool Function() validSession;
+  const _MayaInlineProbePlayer({required this.url, required this.session,
+    required this.validSession});
+  @override
+  State<_MayaInlineProbePlayer> createState() => _MayaInlineProbePlayerState();
+}
+class _MayaInlineProbePlayerState extends State<_MayaInlineProbePlayer> {
+  late final VideoPlayerController _controller;
+  StreamSubscription<String>? _auth;
+  StreamSubscription<User?>? _firebase;
+  bool _ready = false, _failed = false, _revoked = false;
+  int _startupMs = 0;
+  @override
+  void initState() {
+    super.initState();
+    _controller = VideoPlayerController.networkUrl(widget.url);
+    _controller.addListener(_onVideo);
+    _auth = widget.session.authUpdates.stream.listen((_) => _checkSession());
+    _firebase = FirebaseAuth.instance.authStateChanges().listen((_) => _checkSession());
+    unawaited(_initialize());
+  }
+  void _checkSession() {
+    if (!mounted || widget.validSession() || _revoked) return;
+    setState(() => _revoked = true);
+    unawaited(_controller.pause().catchError((Object _) {}));
+  }
+  void _onVideo() {
+    if (!mounted) return;
+    _checkSession();
+    if (_controller.value.hasError && !_failed) setState(() => _failed = true);
+  }
+  Future<void> _initialize() async {
+    final watch = Stopwatch()..start();
+    try {
+      if (!widget.validSession()) throw StateError('Session closed');
+      await _controller.initialize().timeout(const Duration(seconds: 45));
+      if (!mounted || !widget.validSession() || _revoked) return;
+      setState(() { _ready = true; _startupMs = watch.elapsedMilliseconds; });
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+  @override
+  void dispose() {
+    _auth?.cancel();
+    _firebase?.cancel();
+    _controller.removeListener(_onVideo);
+    unawaited(_controller.dispose());
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Inline video test')),
+    body: SafeArea(child: Center(child: _revoked
+      ? const Text('Session ended. Close the test.')
+      : _failed ? const Text('Playback failed. No channel join was attempted.')
+      : !_ready ? const CircularProgressIndicator()
+      : Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('Player initialized in ${_startupMs} ms'),
+          const Text('Test only: device session, no chat message'),
+          AspectRatio(aspectRatio: _controller.value.aspectRatio,
+            child: VideoPlayer(_controller)),
+          VideoProgressIndicator(_controller, allowScrubbing: true),
+          ValueListenableBuilder<VideoPlayerValue>(
+            valueListenable: _controller,
+            builder: (context, value, _) => Row(
+              mainAxisAlignment: MainAxisAlignment.center, children: [
+                IconButton(tooltip: value.isPlaying ? 'Pause' : 'Play',
+                  icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
+                  onPressed: () async {
+                    if (!widget.validSession()) { _checkSession(); return; }
+                    try {
+                      if (value.isPlaying) { await _controller.pause(); }
+                      else { await _controller.play(); }
+                    } catch (_) { if (mounted) setState(() => _failed = true); }
+                  }),
+                Text('${value.position.inSeconds} / ${value.duration.inSeconds} s'),
+              ]),
+          ),
+        ]))),
+  );
 }
