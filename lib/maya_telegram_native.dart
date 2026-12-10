@@ -683,6 +683,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   bool get _inlinePremiere=>widget.premiereAds&&!_browse;
   bool _busy=false,_ownsSession=false,_opening=false,_stopped=false,_waitingSession=false;
   bool _openedNoticeChat=false;
+  bool _logoutRequested=false,_stateBeforeCloseWasLogout=false;
 
   bool get _valid=>mounted&&!_stopped&&FirebaseAuth.instance.currentUser?.uid==widget.uid;
   @override void initState(){
@@ -897,13 +898,42 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       widget.onChatVisibilityChanged?.call(false);
       _chatListOffset=0;
     }
+    if(state=='authorizationStateLoggingOut')_stateBeforeCloseWasLogout=true;
     setState(()=>_state=state);
     try {
       if (state == 'authorizationStateClosed') {
         final previous = _td;
-        _releaseSession();
+        final reopenLogin=_logoutRequested||_stateBeforeCloseWasLogout;
+        _logoutRequested=false;
+        _stateBeforeCloseWasLogout=false;
+        await _authSub?.cancel();_authSub=null;
+        await _messageSub?.cancel();_messageSub=null;
         await _retireSession(previous);
-        if (_valid) setState(() => _status = 'Telegram disconnected. Retry connection.');
+        _releaseSession();
+        final retiring=_retiringSession;
+        if(retiring!=null)await retiring;
+        if(!_valid)return;
+        if(reopenLogin){
+          await _closeVideo();
+          if(!_valid)return;
+          _saveReadTimer?.cancel();
+          setState((){
+            _chats=[];_messages=[];_searchResults=[];_activeChat={};_chatId=null;
+            _chatTitle='';_videoTitle='';_chatMemberCount=0;_loadedOwnedOnly=null;
+            _ownedChannels.clear();_ownedBotChats.clear();_botChats.clear();_selectedPosts.clear();
+            _chatPatches.clear();_historyPatches.clear();_imageCache.clear();_callbackBusy.clear();
+            _clearPostEditor();_replyTo=null;_botUserId=null;_botCommands=const [];
+            _botMenuUrl=null;_botMenuTitle='Menu';_isChannelChat=false;_isGroupChat=false;
+            _canJoinChat=false;_canLeaveChat=false;_canWriteChat=false;_chatAdsEligible=false;
+            _browseBusy=false;_loadingOlder=false;_hasOlderMessages=false;_busy=false;
+            _openedNoticeChat=false;_input.clear();_lastName.clear();
+            _autoJoinAtLogin=false;_pendingAutoJoinChoice=null;_premierePreparationError='';
+            _state='';_status='Connecting to Telegram…';
+          });
+          await _start();
+        }else{
+          setState(()=>_status='Telegram disconnected. Retry connection.');
+        }
       } else if(state=='authorizationStateWaitTdlibParameters'){
         final root=await getApplicationSupportDirectory();
         final safeUid=base64Url.encode(utf8.encode(widget.uid));
@@ -3339,6 +3369,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       );
     }
     final phone=_state=='authorizationStateWaitPhoneNumber';
+    final signingOut=_logoutRequested||_stateBeforeCloseWasLogout;
     final smsOtp = _state == 'authorizationStateWaitCode' && _td.smsCodeExpected;
     final telegramOtp = _state == 'authorizationStateWaitCode' && _td.telegramCodeExpected;
     final smsFallback = _state == 'authorizationStateWaitCode' && _td.nextCodeIsSms;
@@ -3420,14 +3451,23 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           IconButton(tooltip:'Settings',icon:const Icon(Icons.settings_outlined),onPressed:_manageBusy?null:()=>unawaited(_openMayaGramSettings())),
         if(_browse&&!searchHeader&&_chatId==null&&!_opening&&_state=='authorizationStateReady')IconButton(tooltip:'Search',icon:const Icon(Icons.search),onPressed:_openSearchPage),
       ]),
-      body:SafeArea(child:_browse&&_state=='authorizationStateReady'?_browser():Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:440),child:Column(
+      bottomNavigationBar:phone?SafeArea(top:false,child:Padding(
+        padding:const EdgeInsets.fromLTRB(20,8,20,10),
+        child:FilledButton(
+          onPressed:_busy?null:_submit,
+          style:FilledButton.styleFrom(minimumSize:const Size.fromHeight(52),backgroundColor:AppThemes.kGreen,foregroundColor:Colors.black,
+            shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),textStyle:const TextStyle(fontSize:15,fontWeight:FontWeight.w700)),
+          child:Text(_busy?'Connecting…':'Continue'),
+        ),
+      )):null,
+      body:SafeArea(child:signingOut?const Center(child:Column(mainAxisSize:MainAxisSize.min,children:[CircularProgressIndicator(),SizedBox(height:12),Text('Signing out…')])):_browse&&_state=='authorizationStateReady'?_browser():Center(child:SingleChildScrollView(padding:EdgeInsets.all(phone?16:24),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:440),child:Column(
         mainAxisSize:MainAxisSize.min,children:[
-          Container(width:88,height:88,padding:const EdgeInsets.all(5),decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(24),border:Border.all(color:AppThemes.kGreen.withValues(alpha:.55))),child:ClipRRect(borderRadius:BorderRadius.circular(19),child:Image.asset('assets/icon/logo.png',fit:BoxFit.cover))),
-          const SizedBox(height:20),const Text.rich(TextSpan(children:[TextSpan(text:'Maya',style:TextStyle(color:Colors.white)),TextSpan(text:'Gram',style:TextStyle(color:AppThemes.kGreen))]),style:TextStyle(fontFamily:'Roboto',fontSize:32,fontWeight:FontWeight.w800,letterSpacing:-1.2)),
+          Container(width:phone?54:88,height:phone?54:88,padding:const EdgeInsets.all(5),decoration:BoxDecoration(color:AppThemes.kCardBg,borderRadius:BorderRadius.circular(24),border:Border.all(color:AppThemes.kGreen.withValues(alpha:.55))),child:ClipRRect(borderRadius:BorderRadius.circular(19),child:Image.asset('assets/icon/logo.png',fit:BoxFit.cover))),
+          if(!phone)...[const SizedBox(height:20),const Text.rich(TextSpan(children:[TextSpan(text:'Maya',style:TextStyle(color:Colors.white)),TextSpan(text:'Gram',style:TextStyle(color:AppThemes.kGreen))]),style:TextStyle(fontFamily:'Roboto',fontSize:32,fontWeight:FontWeight.w800,letterSpacing:-1.2))],
           const SizedBox(height: 8),
           Text(_opening ? 'Preparing your video' : _state == 'authorizationStateReady' ? 'Account connected' : registration ? 'Create your MayaGram account' : phone ? 'Welcome to MayaGram' : password ? 'Two-step verification' : email ? 'Verify your email' : input ? 'Enter verification code' : 'Connect your account',
             textAlign: TextAlign.center, style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700, color: Colors.white, letterSpacing: -.3)),
-          if (phone) const Padding(padding: EdgeInsets.only(top: 10), child: Text('Sign in or create a new account with your mobile number. Your account is powered by Telegram.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5))),
+          if (phone) const Padding(padding: EdgeInsets.only(top: 10), child: Text('Sign in or create an account with Telegram.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5))),
           if (registration) ...[
             const SizedBox(height: 10),
             const Text('Your number has been verified. Add your name to create a new Telegram account right here in MayaGram.', textAlign: TextAlign.center, style: TextStyle(fontSize: 14, height: 1.5, color: Colors.white70)),
@@ -3438,13 +3478,13 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               Text('Phone verified', style: TextStyle(color: AppThemes.kGreen, fontSize: 13, fontWeight: FontWeight.w600)),
             ]),
           ],
-          if (_status.isNotEmpty && !(phone && _status == 'Sign in directly to Telegram on this device.'))
+          if (_status.isNotEmpty && !(phone && const {'Sign in directly to Telegram on this device.','Choose your country and enter your mobile number.'}.contains(_status)))
             Padding(padding: const EdgeInsets.only(top: 12), child: Text(_status, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70, height: 1.4))),
           if(!_ownsSession&&!_waitingSession&&!_opening) TextButton(onPressed:()=>unawaited(_start()),child:const Text('Retry connection')),
           if(!_browse&&!_opening&&_state=='authorizationStateReady') TextButton(onPressed:()=>unawaited(_openVideo()),child:const Text('Retry video')),
           if(_opening)const Padding(padding:EdgeInsets.only(top:16),child:CircularProgressIndicator()),
           if(input)...[
-            const SizedBox(height: 24),
+            SizedBox(height: phone?12:24),
             if (phone) ...[
               const Align(alignment: Alignment.centerLeft, child: Text('COUNTRY / REGION', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 1, color: Colors.white60))),
               const SizedBox(height: 8),
@@ -3474,8 +3514,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               controlAffinity:ListTileControlAffinity.leading,
               value:_autoJoinAtLogin,
               onChanged:_busy?null:(value)=>setState(()=>_autoJoinAtLogin=value==true),
-              title:const Text('Automatically join Premiere channels'),
-              subtitle:const Text('Optional. When you tap a Premiere poster, MayaGram may join its public or invited private Telegram channel if needed for playback. This adds a channel to your Telegram account, including access to its other posts. Turn off anytime in MayaGram Settings.'),
+              dense:true,
+              visualDensity:VisualDensity.compact,
+              title:const Text('Auto-join Premiere channels (optional)',style:TextStyle(fontSize:14,fontWeight:FontWeight.w600)),
+              subtitle:const Text('Allow poster taps to join public or invited Telegram channels on your account. Turn off in Settings.',style:TextStyle(fontSize:12,height:1.3)),
             ),
             if (registration) ...[
               const SizedBox(height: 12),
@@ -3494,14 +3536,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                     ? Text('I confirm I am at least ${terms['min_user_age']} years old.') : null,
               ),
             ],
-            const SizedBox(height: 16),
-            SizedBox(width: double.infinity, child: FilledButton(
+            if(!phone)const SizedBox(height: 16),
+            if(!phone)SizedBox(width: double.infinity, child: FilledButton(
               onPressed: _busy || (registration && !_acceptedTelegramTerms) ? null : _submit,
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52), backgroundColor: AppThemes.kGreen, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)), textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
               child: Text(_busy ? 'Connecting…' : phone ? 'Continue' :
                 registration ? 'Create account' : 'Verify and continue'),
             )),
-            if (phone) const Padding(padding: EdgeInsets.only(top: 12), child: Text('New here? Use the same Continue button. If your number is not registered, account setup will open after verification.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
+
             if (_state == 'authorizationStateWaitCode' || _state == 'authorizationStateWaitEmailCode') ...[
               if (smsOtp || telegramOtp)
                 Padding(padding: const EdgeInsets.only(top: 14), child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
