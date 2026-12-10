@@ -23,7 +23,14 @@ void main(){
     addTearDown(()=>MayaCatalogRepository.diagnostics=previousDiagnostics);
     MayaCatalogRepository.renderDocument=MayaCatalogBrowser.load;
     addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
-    final cases=<String,String>{
+    const multimovies=bool.fromEnvironment('MAYA_MULTIMOVIES_AUDIT');
+    final cases=multimovies?<String,String>{
+      'MultiMovies Kauriburi':'https://m1.multimovies.bar/series/kauriburi-the-cursed-temple',
+      'MultiMovies Dhai Chaal':'https://m1.multimovies.bar/series/dhai-chaal',
+      'MultiMovies Watchmen':'https://m1.multimovies.bar/series/watchmen-105479',
+      'MultiMovies Poison':'https://m1.multimovies.bar/series/poison-176378',
+      'MultiMovies Indian Game Show':'https://m1.multimovies.bar/series/indian-game-show-172976',
+    }:<String,String>{
       '7reels Odyssey':'https://7reels.cc/movie/1368337/watch',
       'Nightflix Iron Man':'https://nightflix.st/watch/movie/1726',
       'Cinegram Odyssey':'https://cinegram.tv/movie/202607-the-odyssey',
@@ -32,10 +39,12 @@ void main(){
       'CinemaLux Bigg Boss S20E02':'https://cinemalux.motorcycles/series/bigg-boss-s20-episode-65-added-full-download-now-01/?season=20&episode=2',
       'LuxeDrive supplied file':'https://beta3.luxedrive.dad/file/ab45ab7db7169669',
     };
+    final unavailable=<String>[];
     for(final entry in cases.entries){
       await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking video source'))));
       final source=Uri.parse(entry.value);
-      final session=MayaCinemaSession.prepare(source,force:true);
+      final session=MayaCinemaSession.prepare(source,force:true,
+        repository:multimovies?MayaCatalogRepository(includeAdditionalSources:false):null);
       final started=DateTime.now();
       void stage()=>debugPrint('MAYA_SOURCE_STAGE ${entry.key}: ${session.status.value}; lifecycle=${WidgetsBinding.instance.lifecycleState}');
       session.status.addListener(stage);stage();
@@ -72,7 +81,11 @@ void main(){
         await tester.pumpWidget(const SizedBox.shrink());
       }
       debugPrint('MAYA_SOURCE_AUDIT ${jsonEncode(result)}');
+      if(multimovies&&result['status']!='playing_with_audio_track') {
+        unavailable.add('${entry.key}: ${result['reason']??result['status']}');
+      }
     }
+    if(multimovies)expect(unavailable,isEmpty,reason:'Requested MultiMovies native playback: ${unavailable.join('; ')}');
     // The confirmed Cloudflare denial is preserved rather than probing the same
     // blocked source from a different network/client to get around its controls.
     debugPrint('MAYA_SOURCE_AUDIT ${jsonEncode({'name':'Ghostflix','source':'https://ghostflix.st/platforms/8/movie','status':'blocked_not_retried','reason':'The requested page explicitly denied access in the browser.'})}');

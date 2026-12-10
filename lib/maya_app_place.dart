@@ -11,7 +11,7 @@ mixin MayaResumeRoute<T extends StatefulWidget> on State<T> {
 
 Widget? mayaResumeScreen(Map<String,dynamic> place){
   final type=place['type'];
-  if(type=='catalog')return MayaCatalogScreen(initialKind:MayaCatalogKind.values.firstWhere((k)=>k.name==place['kind'],orElse:()=>MayaCatalogKind.all),initialQuery:'${place['query']??''}');
+  if(type=='catalog')return MayaCatalogScreen(initialKind:MayaCatalogKind.values.firstWhere((k)=>k.name==place['kind'],orElse:()=>MayaCatalogKind.all),initialQuery:'${place['query']??''}',initialProvider:'${place['provider']??''}');
   final source=Uri.tryParse('${place['source']??''}');if(source==null)return null;
   final supported=MayaCatalogSource.isWatchUri(source)||_isSocialLink(source.toString())||_isMayaVideoLink(source)||TeraBoxResolver.isTeraBoxLink(source.toString());
   if(!supported)return null;

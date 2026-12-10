@@ -4468,7 +4468,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   String _buildUrlFromLink(Uri uri) {
     final referralId = _mayaCatalogShareId(uri);
     if (referralId != null) return '$kBackendBaseUrl/cinema-share/$referralId';
-    if (MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri)) return uri.toString();
+    if (MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri)) return uri.toString();
     final channelId = _mayaChannelId(uri);
     if (channelId != null) return '$kBackendBaseUrl/channel/$channelId';
     String videoId = '';
@@ -5601,7 +5601,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             break;
           }
           if (uri != null &&
-              (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri))) {
+              (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri))) {
             _openedShare=true;
             Navigator.of(context).push<void>(
               MaterialPageRoute(
@@ -8608,7 +8608,7 @@ bool mayaTelegramCanOpenLink(Uri target) {
   if(target.scheme!='https'||target.userInfo.isNotEmpty||target.port!=443)return false;
   return _mayaCatalogShareId(target)!=null||_mayaChannelId(target)!=null||
     ((target.host=='mayajaal.online'||target.host=='www.mayajaal.online')&&target.path.startsWith('/v/'))||
-    MayaCatalogSource.isWatchUri(target)||MayaOpenFileResolver.isShareUri(target)||TeraBoxResolver.isTeraBoxLink(target.toString());
+    MayaCatalogSource.isWatchUri(target)||MayaCatalogSource.isCatalogUri(target)||MayaOpenFileResolver.isShareUri(target)||TeraBoxResolver.isTeraBoxLink(target.toString());
 }
 Widget mayaTelegramLinkScreen(String target) => _mayaLinkScreen(target);
 
@@ -8638,6 +8638,13 @@ Widget _mayaLinkScreen(String target) {
   if (post != null && telegramUid != null) {
     return MayaTelegramNativeScreen(uid: telegramUid, messageUrl: post.toString(),
         title: 'Telegram video', videosOnly: true);
+  }
+  if (MayaCatalogSource.isCatalogUri(uri)) {
+    final catalog = uri!;
+    return MayaCatalogScreen(initialProvider: MayaCatalogSource.providerForUri(catalog),
+        initialQuery: catalog.queryParameters['q'] ?? '',
+        initialKind: catalog.queryParameters['type'] == 'tv' ? MayaCatalogKind.series :
+            catalog.queryParameters['type'] == 'movie' ? MayaCatalogKind.movies : MayaCatalogKind.all);
   }
   if (MayaCatalogSource.isWatchUri(uri)) {
     return MayaCatalogDetailScreen(source: uri!);
@@ -9910,7 +9917,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
       match.group(0)!.replaceFirst(RegExp(r'[.,;!?)]+$'), ''),
     );
     if (uri == null) return;
-    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri) || TeraBoxResolver.isTeraBoxLink(uri.toString())) {
+    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri) || TeraBoxResolver.isTeraBoxLink(uri.toString())) {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => _mayaLinkScreen(uri.toString())),
       );

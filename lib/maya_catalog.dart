@@ -4,22 +4,29 @@ Color _cinemaAccent(BuildContext context) => Theme.of(context).colorScheme.prima
 
 class MayaCatalogScreen extends StatefulWidget {
   final MayaCatalogKind initialKind;
-  final String initialQuery;
+  final String initialQuery, initialProvider;
   final MayaCatalogRepository? repository;
   final bool focusSearch;
   const MayaCatalogScreen({
     super.key, this.initialKind = MayaCatalogKind.all,
-    this.initialQuery = '', this.repository,this.focusSearch=false,
+    this.initialQuery = '', this.initialProvider = '', this.repository,this.focusSearch=false,
   });
   @override
   State<MayaCatalogScreen> createState() => _MayaCatalogScreenState();
 }
 
 class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLocaleState<MayaCatalogScreen>, MayaResumeRoute<MayaCatalogScreen> {
-  @override Map<String,dynamic> get resumePlace=>{'type':'catalog','kind':_kind.name,'query':_query,'tab':mayaResumeObserver.tab};
+  @override Map<String,dynamic> get resumePlace=>{'type':'catalog','kind':_kind.name,'query':_query,'provider':_provider,'tab':mayaResumeObserver.tab};
   late final TextEditingController _search = TextEditingController(text: widget.initialQuery);
   late MayaCatalogKind _kind = widget.initialKind;
   late String _query = widget.initialQuery.trim();
+  late String _provider = MayaCatalogSource.networks.containsKey(widget.initialProvider)
+      ? widget.initialProvider : '';
+  final _providerRepositories = <String, MayaCatalogRepository>{};
+  MayaCatalogRepository get _repository => widget.repository == null
+      ? MayaCatalogRepository.forProvider(_provider)
+      : _providerRepositories.putIfAbsent(_provider,
+          () => widget.repository!.withProvider(_provider));
   String _contentLanguage = mayaCinemaContentLanguage.value;
   Timer? _debounce;
   @override
@@ -101,12 +108,42 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
         ),
       ),
       _CinemaFilters(value: _kind, onChanged: (kind) => setState(() => _kind = kind)),
+      _CinemaNetworks(value: _provider, onChanged: (value) {
+        setState(() => _provider = value); rememberPlace();
+      }),
       MayaCinemaLanguageFilter(value: _contentLanguage, onChanged: (value) => setState(() => _contentLanguage = value)),
       const MayaAdSlot(key: ValueKey('cinema_search_banner')),
       Expanded(child: MayaCatalogGrid(
-        kind: _kind, query: _query, language: _contentLanguage, repository: widget.repository,
+        kind: _kind, query: _query, language: _contentLanguage, repository: _repository,
+        detailsUseRepository: widget.repository != null,
       )),
     ]),
+  );
+}
+
+class _CinemaNetworks extends StatelessWidget {
+  final String value;
+  final ValueChanged<String> onChanged;
+  const _CinemaNetworks({required this.value, required this.onChanged});
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 44,
+    child: ListView.separated(
+      key: const ValueKey('cinema_provider_filters'),
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      itemCount: MayaCatalogSource.networks.length + 1,
+      separatorBuilder: (_, __) => const SizedBox(width: 8),
+      itemBuilder: (context, index) {
+        final provider = index == 0 ? '' : MayaCatalogSource.networks.keys.elementAt(index - 1);
+        return ChoiceChip(
+          key: ValueKey('cinema_provider_$provider'),
+          label: Text(provider.isEmpty ? 'All providers' : MayaCatalogSource.networks[provider]!),
+          selected: value == provider, showCheckmark: false,
+          onSelected: (_) => onChanged(provider),
+        );
+      },
+    ),
   );
 }
 
@@ -141,8 +178,10 @@ class MayaCatalogGrid extends StatefulWidget {
   final String language;
   final MayaCatalogRepository? repository;
   final bool includePremiere;
+  final bool detailsUseRepository;
   const MayaCatalogGrid({
     super.key, this.kind = MayaCatalogKind.all, this.query = '', this.language = '', this.repository,this.includePremiere=false,
+    this.detailsUseRepository = true,
   });
   @override
   State<MayaCatalogGrid> createState() => _MayaCatalogGridState();
@@ -332,7 +371,8 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
                     childAspectRatio: .56,
                   ),
                   delegate: SliverChildBuilderDelegate(
-                    (context, i) => _CinemaPoster(item: _items[base+i], repository: widget.repository),
+                    (context, i) => _CinemaPoster(item: _items[base+i],
+                        repository: widget.detailsUseRepository ? widget.repository : null),
                     childCount: math.min(12,_items.length-base),
                   ),
                 );

@@ -4,6 +4,7 @@ name: Check playback changes without packaging
     branches:
     - fix/playback-v17
     - fix/playback-v18
+    - fix/multimovies-playback
   workflow_dispatch: {}
 permissions:
   contents: read
@@ -47,3 +48,6 @@ jobs:
         '
     - name: Analyze app source
       run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
+    - name: Verify requested MultiMovies catalogs and episode metadata
+      if: github.ref == 'refs/heads/fix/multimovies-playback'
+      run: flutter test tool/multimovies_live_test.dart --reporter expanded

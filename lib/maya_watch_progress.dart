@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'maya_catalog_data.dart';
 
 class MayaWatchPoint {
   final Uri source;
@@ -24,6 +25,7 @@ class MayaWatchPoint {
 class MayaWatchProgress {
   static Future<void> _writes=Future<void>.value();
   static String identity(Uri source){
+    source=MayaCatalogSource.canonicalUri(source);
     final parameters={for(final key in source.host=='7reels.cc'?['s','e']:['season','episode'])if(source.queryParameters.containsKey(key))key:source.queryParameters[key]!};
     return source.replace(query:parameters.isEmpty?'':null,queryParameters:parameters.isEmpty?null:parameters,fragment:'').removeFragment().toString().replaceFirst(RegExp(r'/$'),'');
   }
@@ -33,8 +35,36 @@ class MayaWatchProgress {
     return identity(source.replace(path:path,queryParameters:{},fragment:''));
   }
   static String _key(String owner)=>'maya_watch_progress_v1_$owner';
+  static String _canonicalKey(String key) {
+    for (final prefix in ['episode:', 'series:', 'audio:', 'alias:']) {
+      if (!key.startsWith(prefix)) continue;
+      final source=Uri.tryParse(key.substring(prefix.length));
+      if(source!=null)return '$prefix${identity(source)}';
+    }
+    return key;
+  }
   static Future<Map<String,dynamic>> _read(String owner) async {
-    try{final data=jsonDecode((await SharedPreferences.getInstance()).getString(_key(owner))??'{}');if(data is Map)return Map<String,dynamic>.from(data);}catch(_){}
+    try {
+      final raw=jsonDecode((await SharedPreferences.getInstance()).getString(_key(owner))??'{}');
+      if(raw is! Map)return {};
+      final saved=Map<String,dynamic>.from(raw);
+      dynamic value(String key,dynamic raw) {
+        final target=key.startsWith('alias:')&&raw is String?Uri.tryParse(raw):null;
+        return target==null?raw:identity(target);
+      }
+      final data=<String,dynamic>{for(final entry in saved.entries)
+        if(_canonicalKey(entry.key)==entry.key)entry.key:value(entry.key,entry.value)};
+      for(final entry in saved.entries) {
+        final key=_canonicalKey(entry.key);
+        if(key==entry.key)continue;
+        final previous=MayaWatchPoint.parse(data[key]);
+        final incoming=MayaWatchPoint.parse(entry.value);
+        if(!data.containsKey(key)||(incoming!=null&&previous!=null&&incoming.updated>previous.updated)) {
+          data[key]=value(entry.key,entry.value);
+        }
+      }
+      return data;
+    }catch(_){}
     return {};
   }
   static Future<MayaWatchPoint?> episode(String owner,Uri source) async=>MayaWatchPoint.parse((await _read(owner))['episode:${identity(source)}']);

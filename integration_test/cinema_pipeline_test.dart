@@ -47,6 +47,7 @@ Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async 
 }
 
 void main() {
+  final catalog=MayaCatalogSource.canonicalUri(MayaCatalogSource.base);
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets('rendered catalog follows public card routes and keeps their posters',(tester) async {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking public catalog cards'))));
@@ -66,7 +67,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Ten-second preview'))));
     const revision=String.fromEnvironment('MAYA_CINEMA_TEST_REV',defaultValue:'main');
     final video='https://raw.githubusercontent.com/MayaJaal1/Mayajaall/$revision/integration_test/assets/dual_audio.mp4';
-    final source=Uri.parse('https://m1.multimovies.courses/movie/maya-integration-fixture');
+    final source=catalog.resolve('/movie/maya-integration-fixture');
     const frame1='https://frame-one.maya-integration.invalid/start';
     const frame2='https://frame-two.maya-integration.invalid/player';
     final repo=MayaCatalogRepository(persist:false,client:MockClient((_) async=>http.Response(
@@ -106,7 +107,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Preparing movie fixture'))));
     const revision=String.fromEnvironment('MAYA_CINEMA_TEST_REV',defaultValue:'main');
     final video='https://raw.githubusercontent.com/MayaJaal1/Mayajaall/$revision/integration_test/assets/dual_audio.mp4';
-    final source=Uri.parse('https://m1.multimovies.courses/movie/maya-controlled-movie');
+    final source=catalog.resolve('/movie/maya-controlled-movie');
     const frame='https://movie-fixture.maya-integration.invalid/player';
     final repo=MayaCatalogRepository(persist:false,client:MockClient((request) async {
       if(request.url!=source)throw StateError('Unexpected movie fixture request: ${request.url}');
@@ -127,8 +128,8 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Preparing series fixture'))));
     const revision=String.fromEnvironment('MAYA_CINEMA_TEST_REV',defaultValue:'main');
     final video='https://raw.githubusercontent.com/MayaJaal1/Mayajaall/$revision/integration_test/assets/dual_audio.mp4';
-    final first=Uri.parse('https://m1.multimovies.courses/series/maya-controlled-series/season/1/episode/1');
-    final second=Uri.parse('https://m1.multimovies.courses/series/maya-controlled-series/season/1/episode/2');
+    final first=catalog.resolve('/series/maya-controlled-series/season/1/episode/1');
+    final second=catalog.resolve('/series/maya-controlled-series/season/1/episode/2');
     const firstFrame='https://episode-one.maya-integration.invalid/player';
     const secondFrame='https://episode-two.maya-integration.invalid/player';
     final repo=MayaCatalogRepository(persist:false,client:MockClient((request) async {

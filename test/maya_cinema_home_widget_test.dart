@@ -20,8 +20,8 @@ void main(){
     var clicks=0;
     await tester.pumpWidget(MaterialApp(home:Scaffold(body:Center(child:MayaSnakePlayButton(onPressed:()=>clicks++)))));
     await tester.pump(const Duration(seconds:1));expect(clicks,0);
-    final paints=tester.widgetList<CustomPaint>(find.byType(CustomPaint)).where((p)=>p.painter is SnakeBorderPainter).toList();
-    expect(paints,isNotEmpty);expect((paints.first.painter as SnakeBorderPainter).color,AppThemes.kRed);
+    final paints=tester.widgetList<CustomPaint>(find.byType(CustomPaint)).where((p)=>p.foregroundPainter is SnakeBorderPainter).toList();
+    expect(paints,isNotEmpty);expect((paints.first.foregroundPainter as SnakeBorderPainter).color,AppThemes.kRed);
     await tester.tap(find.text('Play video'));await tester.pump();expect(clicks,1);
     await tester.pumpWidget(const SizedBox.shrink());
   });

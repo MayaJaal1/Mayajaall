@@ -22,6 +22,7 @@ class MayaCinemaEpisodes {
   static bool isEpisode(Uri source) => source.queryParameters.containsKey('episode') || source.host=='7reels.cc'&&source.queryParameters.containsKey('e') ||
       source.pathSegments.length==6 && source.pathSegments[4]=='episode' || source.path.startsWith('/episodes/');
   static String identity(Uri source) {
+    source = MayaCatalogSource.canonicalUri(source);
     final query={for(final name in source.host=='7reels.cc'?['s','e']:['season','episode'])if(source.queryParameters.containsKey(name))name:source.queryParameters[name]!};
     if(source.pathSegments.length==6)query.clear();
     return '${source.origin}${source.path}?${query.entries.map((e)=>'${e.key}=${e.value}').join('&')}';

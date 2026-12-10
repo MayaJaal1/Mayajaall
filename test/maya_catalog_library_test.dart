@@ -5,7 +5,7 @@ import 'maya_catalog_test.dart' show cinemaListing,cinemaCard,cinemaResponse;
 
 void main(){
   final source=Uri.parse('https://cinemalux.motorcycles/series/the-law-cafe-2022/');
-  final primary=Uri.parse('https://m1.multimovies.courses/series/the-law-cafe-47249');
+  final primary=MayaCatalogSource.base.resolve('/series/the-law-cafe-47249');
   const imported='<html><body><h1 class="entry-title">The Law Cafe 2022</h1><div class="entry-content"><p>language: Hindi</p><a href="https://example.org/folder/season-one">Season 01 720p Download</a></div></body></html>';
   String published({String year='2022',int episodes=16})=>'<h1 class="cinejoy-detail-title">The Law Cafe</h1><span class="cinejoy-meta-pill">$year</span><div id="playerServerGrid"><button class="server-chip" data-url="https://embed.vidrift.net/embed/tv/156248/1/1" data-server-index="3"><span class="server-name">Vidrift</span></button></div>'+List.generate(episodes,(i)=>'<div class="cinejoy-ep-card"><a class="cinejoy-ep-name" href="${primary.path}/season/1/episode/${i+1}">Published episode ${i+1}</a></div>').join();
   test('a season folder gains only real published episode records from the matching title',() async {
