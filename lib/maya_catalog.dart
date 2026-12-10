@@ -1536,6 +1536,40 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
   try {
     final user=FirebaseAuth.instance.currentUser;
     if(user==null||user.uid!=uid)return;
+    if(row['playbackMode']=='telegram'){
+      final selected=Map<String,dynamic>.from(row);
+      final id=selected['id'] as String;
+      Uri? telegramPost;
+      // Open the preview before any source request; prepare only its selected
+      // approved record while the visible ten-second clock runs.
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(
+        uid:uid,title:selected['title']?.toString()??'Telegram',videosOnly:true,premiereAds:true,
+        premierePreviewRow:selected,premiereInitialId:id,
+        premiereQuality:selected['quality']?.toString()??'',
+        premierePoster:()=>_premiereMatchingPoster(selected),
+        preparePremiere:()async{
+          if(FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,selected))throw StateError('Source unavailable');
+          final endpoint=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'playback':id});
+          final movieEditions=selected['category']=='movies'&&selected['editions'] is! List
+            ?_premiereMovieEditions(user,selected):null;
+          final response=await _mayaCatalogRequest(user,(token)=>http.get(endpoint,
+            headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:18)));
+          if(response.statusCode!=200||response.bodyBytes.length>16384||
+              FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,selected))throw StateError('Source unavailable');
+          final data=jsonDecode(response.body);
+          final message=data is Map&&data['success']==true&&data['playbackMode']=='telegram'?mayaPremierePlaybackMessageUrl(data):null;
+          if(message==null)throw StateError('Invalid Telegram source');
+          final editions=movieEditions!=null?await movieEditions:
+            (selected['editions'] as List? ?? const []).whereType<Map>().map((x)=>Map<String,dynamic>.from(x)).toList();
+          if(FirebaseAuth.instance.currentUser?.uid!=uid||_premiereRowDeleted(uid,selected))throw StateError('Source unavailable');
+          telegramPost=message;
+          return (message.toString(),editions);
+        },
+        shareVideo:(page)=>_mayaCatalogShareSheet(page,Uri.https('www.mayajaal.online','/premiere/$id'),
+          selected['title']?.toString()??'MayaJaal Premiere',telegramPost:telegramPost),
+      )));
+      return;
+    }
     final endpoint=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'playback':row['id'] as String});
     final movieEditions=row['category']=='movies'&&row['editions'] is! List
       ?_premiereMovieEditions(user,row):null;
@@ -1555,6 +1589,7 @@ Future<void> _mayaOpenVerifiedPremiere(BuildContext context, Map<String,dynamic>
       }
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaTelegramNativeScreen(uid:uid,messageUrl:message.toString(),
         title:row['title']?.toString()??'Telegram',videosOnly:true,premiereAds:true,
+        premierePreviewRow:row,
         premierePoster: () => _premiereMatchingPoster(row),
         premiereQuality: row['quality']?.toString() ?? '',
         premiereInitialId:row['id'] as String,
