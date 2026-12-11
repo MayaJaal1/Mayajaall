@@ -97,6 +97,33 @@ void main() {
     expect(result?.format, 'mp4');
     expect(result?.url.path, '/file');
   });
+  test('a player can reject one file and try the next verified link', () async {
+    final tried = <Uri>[];
+    final files = ['first', 'second', 'third']
+        .map((name) => Uri.https('files.example.com', '/$name.mp4'))
+        .toList();
+    final client = MockClient((request) async {
+      tried.add(request.url);
+      return http.Response.bytes(mediaBytes, 200,
+        headers: {'content-type': 'video/mp4'});
+    });
+    final source = Uri.https('cinegram.tv', '/movie/123-arrival');
+    final first = await MayaCinemaLinkResolver.resolve(files,
+      source: source, client: client);
+    expect(first?.url, files.first);
+    expect(tried, files.take(1));
+
+    tried.clear();
+    Uri? opened;
+    await for (final candidate in MayaCinemaLinkResolver.playableFiles(files,
+        source: source, client: client)) {
+      if (candidate.url == first?.url) continue;
+      opened = candidate.url;
+      break;
+    }
+    expect(opened, files[1]);
+    expect(tried, files.take(2));
+  });
   test('an HTML page with an mp4 name, a challenge and a local redirect are not files', () async {
     for (final mode in ['html', 'challenge', 'local']) {
       final client = MockClient((request) async {

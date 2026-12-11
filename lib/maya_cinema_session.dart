@@ -197,15 +197,23 @@ class MayaCinemaSession with WidgetsBindingObserver {
   Future<void> _attempt(MayaCatalogDetail data) async {
       final choices = orderedServers(data.title.uri,data.servers,lastWorking:_workingServers[data.title.uri.host]);
       if (!data.browserPlayback || data.servers.any((s) => s.direct)) {
-        final file = await MayaCinemaLinkResolver.resolve([
+        Object? rejectedFile;
+        final files = MayaCinemaLinkResolver.playableFiles([
           ...choices.where((s) => s.direct).map((s) => s.uri), ...data.downloads.take(4).map((d) => d.uri),
         ], source: data.title.uri);
-        if (_disposed) return;
-        if (file != null) {
-          try { await _resolved(file); return; }
-          catch (_) { if (!data.browserPlayback) rethrow; }
+        await for (final file in files.take(3)) {
+          if (_disposed) return;
+          try {
+            await _resolved(file);
+            return;
+          } catch (error) {
+            rejectedFile = error;
+          }
         }
-        if (!data.browserPlayback) throw const MayaCinemaSourceException('A playable file is not available for this title right now.');
+        if (_disposed) return;
+        if (!data.browserPlayback) {
+          throw rejectedFile ?? const MayaCinemaSourceException('A playable file is not available for this title right now.');
+        }
       }
       Object? failure;
       final attempts = choices.isEmpty ? <MayaCatalogServer?>[null] : choices.cast<MayaCatalogServer?>();

@@ -13,13 +13,25 @@ class MayaCinemaLinkResolver {
   static Future<MayaCinemaMedia?> resolve(Iterable<Uri> candidates, {
     required Uri source, bool downloadOnly = false, http.Client? client,
   }) async {
+    await for (final media in playableFiles(candidates,
+        source: source, downloadOnly: downloadOnly, client: client)) {
+      return media;
+    }
+    return null;
+  }
+
+  static Stream<MayaCinemaMedia> playableFiles(Iterable<Uri> candidates, {
+    required Uri source, bool downloadOnly = false, http.Client? client,
+  }) async* {
     final transport = client ?? http.Client();
     try {
-      return await _resolve(transport, candidates, source, downloadOnly).timeout(const Duration(seconds: 22));
-    } on TimeoutException { return null; }
-    finally { if (client == null) transport.close(); }
+      yield* _resolve(transport, candidates, source, downloadOnly).timeout(
+        const Duration(seconds: 22), onTimeout: (sink) => sink.close());
+    } finally {
+      if (client == null) transport.close();
+    }
   }
-  static Future<MayaCinemaMedia?> _resolve(http.Client client, Iterable<Uri> candidates, Uri source, bool downloadOnly) async {
+  static Stream<MayaCinemaMedia> _resolve(http.Client client, Iterable<Uri> candidates, Uri source, bool downloadOnly) async* {
     final queue = candidates.take(8).map((u) => (u, source)).toList();
     final visited = <String>{};
     final session = <String, String>{};
@@ -58,8 +70,9 @@ class MayaCinemaLinkResolver {
         }
         final format = MayaCinemaProbe.formatForBytes(bytes, uri: uri);
         if (format.isNotEmpty && (!downloadOnly || format != 'hls')) {
-          return MayaCinemaMedia(url: uri, headers: {...headers}..remove('Cookie'), format: format,
+          yield MayaCinemaMedia(url: uri, headers: {...headers}..remove('Cookie'), format: format,
             fileSizeBytes: MayaCinemaProbe.fileSize(response, format));
+          continue;
         }
         if (binary || format == 'hls') continue;
         final text = utf8.decode(bytes, allowMalformed: true);
@@ -94,7 +107,6 @@ class MayaCinemaLinkResolver {
         }
       } catch (_) { continue; }
     }
-    return null;
   }
   static String _cookieHeader(Map<String, String> session) => session.entries.map((e) => '${e.key}=${e.value}').join('; ');
   static void _rememberPublicSession(Uri uri, http.StreamedResponse response, Map<String, String> session) {
