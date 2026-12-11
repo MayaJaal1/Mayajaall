@@ -2981,12 +2981,19 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final token=await user?.getIdToken();
     final me=await session.request('getMe',const {},const Duration(seconds:6));
     if(!active()||token==null||me['id'] is! int)throw StateError('Session closed');
-    final response=await http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',
-      {'inlinePlayback':id,'telegramUserId':me['id'].toString()}),
-      headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:12));
+    // A server without the optional feature must not break the existing
+    // Telegram membership path. No grant means no inline media access.
+    http.Response response;
+    try{
+      response=await http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',
+        {'inlinePlayback':id,'telegramUserId':me['id'].toString()}),
+        headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:12));
+    }catch(_){
+      if(!active())throw StateError('Session closed');
+      return null;
+    }
     if(!active())throw StateError('Session closed');
-    if(response.statusCode==404)return null;
-    if(response.statusCode!=200||response.bodyBytes.length>65536)throw StateError('Inline playback unavailable');
+    if(response.statusCode!=200||response.bodyBytes.length>1024*1024)return null;
     final grant=jsonDecode(response.body);
     // Older deployed servers ignore the new query; retain their original path.
     if(grant is Map&&grant['success']==true&&grant['ticket']==null&&grant['items'] is List)return null;
