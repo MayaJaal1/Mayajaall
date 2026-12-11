@@ -789,10 +789,12 @@ jobs:
         set -euo pipefail
         strict=false
         if [[ "$GITHUB_REF" == refs/heads/fix/multimovies-playback ]]; then strict=true; fi
+        multimovies="$strict"
+        if [[ "$GITHUB_REF" == refs/heads/qa/mayajaal-notifications-playback ]]; then multimovies=true; fi
         if bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test \
             integration_test/source_audit_test.dart -d emulator-5554 --timeout=3m \
             --dart-define=MAYA_CINEMA_TEST_REV="$GITHUB_SHA" \
-            --dart-define=MAYA_MULTIMOVIES_AUDIT="$strict"; then
+            --dart-define=MAYA_MULTIMOVIES_AUDIT="$multimovies"; then
           exit 0
         fi
         if [[ "$strict" == true ]]; then exit 1; fi
