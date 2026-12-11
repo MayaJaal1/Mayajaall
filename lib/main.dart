@@ -53,7 +53,6 @@ import 'maya_telegram_ui_helpers.dart';
 import 'maya_catalog_player_script.dart';
 
 part 'maya_catalog.dart';
-part 'maya_premiere_permissions.dart';
 part 'maya_cinema_title.dart';
 part 'maya_cinema.dart';
 part 'maya_cinema_ui.dart';
