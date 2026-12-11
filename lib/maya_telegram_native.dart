@@ -25,6 +25,33 @@ import 'maya_telegram_ui_helpers.dart';
 part 'maya_telegram_communities.dart';
 part 'maya_telegram_settings.dart';
 part 'maya_telegram_actions.dart';
+ 
+// Recognize container metadata independently of Android decoder availability.
+const _telegramVideoContainers = <String, String>{
+  'mp4': 'video/mp4', 'm4v': 'video/mp4', 'mkv': 'video/x-matroska',
+  'webm': 'video/webm', 'mov': 'video/quicktime', 'avi': 'video/x-msvideo',
+  'wmv': 'video/x-ms-wmv', 'asf': 'video/x-ms-asf', '3gp': 'video/3gpp',
+  '3g2': 'video/3gpp2', 'flv': 'video/x-flv', 'f4v': 'video/mp4',
+  'ts': 'video/mp2t', 'm2ts': 'video/mp2t', 'mts': 'video/mp2t',
+  'mpeg': 'video/mpeg', 'mpg': 'video/mpeg', 'vob': 'video/mpeg',
+  'rm': 'application/vnd.rn-realmedia', 'rmvb': 'application/vnd.rn-realmedia',
+  'ogv': 'video/ogg',
+};
+String? _telegramContainerMime(String name) {
+  final dot = name.lastIndexOf('.');
+  return dot < 0 ? null : _telegramVideoContainers[name.substring(dot + 1).toLowerCase()];
+}
+String? _telegramDocumentVideoMime(Map media) {
+  final declared = (media['mime_type'] ?? '').toString().trim().toLowerCase();
+  if (declared.startsWith('video/')) return declared;
+  if (!const {'', 'application/octet-stream', 'binary/octet-stream',
+    'application/x-matroska', 'application/ogg', 'application/vnd.rn-realmedia'}.contains(declared)) return null;
+  return _telegramContainerMime((media['file_name'] ?? '').toString());
+}
+String _telegramStreamMime(Map media) =>
+    _telegramDocumentVideoMime(media) ??
+    _telegramContainerMime((media['file_name'] ?? '').toString()) ?? 'video/mp4';
+
 
 void _tdWorker(SendPort parent) async {
   try {
@@ -595,9 +622,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         content['@type']=='messageDocument'?content['document']:null;
     if(media is! Map)return null;
     if (content['@type'] == 'messageVideo') return media;
-    final mime=media['mime_type']?.toString().toLowerCase()??'';
-    final name=media['file_name']?.toString().toLowerCase()??'';
-    if(!mime.startsWith('video/')&&!((mime.isEmpty||mime=='application/octet-stream'||mime=='binary/octet-stream')&&RegExp(r'\.(mp4|mkv|webm|mov|m4v|avi|ts|mpeg|mpg|3gp)$').hasMatch(name)))return null;
+    if(_telegramDocumentVideoMime(media)==null)return null;
     return media;
   }
   Map? _videoFile(Map<String,dynamic> message){
@@ -2968,8 +2993,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(media==null)throw StateError('Unsupported media');
     final file=await _telegramPlaybackFile(typed);
     if(!_valid||generation!=_videoOpenGeneration)throw StateError('Session closed');
-    final declared=media['mime_type']?.toString()??'',name=media['file_name']?.toString().toLowerCase()??'';
-    final mime=declared.startsWith('video/')?declared:name.endsWith('.mkv')?'video/x-matroska':name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':'video/mp4';
+    final mime=_telegramStreamMime(media);
     final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
     try{
       final url=await range.start();
@@ -3224,9 +3248,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final onlinePoster = direct ? null : (_premierePreviewPosterFuture??=widget.premierePoster?.call());
       final file=await _telegramPlaybackFile(typed);
       if(!_valid||generation!=_videoOpenGeneration)return;
-      final declaredMime=media['mime_type']?.toString()??'';
-      final name=media['file_name']?.toString().toLowerCase()??'';
-      final mime=declaredMime.startsWith('video/')?declaredMime:name.endsWith('.mkv')?'video/x-matroska':name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':'video/mp4';
+      final mime=_telegramStreamMime(media);
       final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
       _range=range;
       unawaited(_td.request('downloadFile', {'file_id': file['id'], 'priority': 20,
