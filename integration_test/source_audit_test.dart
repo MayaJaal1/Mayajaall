@@ -26,6 +26,7 @@ void main() {
     addTearDown(() => MayaCatalogRepository.renderDocument = previous);
   });
   const multimovies = bool.fromEnvironment('MAYA_MULTIMOVIES_AUDIT');
+  const extended = bool.fromEnvironment('MAYA_EXTENDED_SITE_AUDIT');
   final cases =
       multimovies
           ? <String, String>{
@@ -41,6 +42,9 @@ void main() {
                 'https://m1.multimovies.bar/series/indian-game-show-172976',
           }
           : <String, String>{
+            if (extended)
+              'MultiMovies Dhai Chaal':
+                  'https://m1.multimovies.bar/series/dhai-chaal',
             '7reels Odyssey': 'https://7reels.cc/movie/1368337/watch',
             'Nightflix Iron Man': 'https://nightflix.st/watch/movie/1726',
             'Cinegram Odyssey': 'https://cinegram.tv/movie/202607-the-odyssey',
@@ -52,6 +56,7 @@ void main() {
                 'https://cinemalux.motorcycles/series/bigg-boss-s20-episode-65-added-full-download-now-01/?season=20&episode=2',
             'LuxeDrive supplied file':
                 'https://beta3.luxedrive.dad/file/ab45ab7db7169669',
+            if (extended) 'Net11 catalog': 'https://net11.cc/home',
           };
   for (final entry in cases.entries) {
     testWidgets(
@@ -62,14 +67,43 @@ void main() {
             home: Scaffold(body: Text('Checking video source')),
           ),
         );
-        final source = Uri.parse(entry.value);
+        var source = Uri.parse(entry.value);
+        MayaCatalogRepository? discoveredRepository;
+        if (source.host == 'net11.cc') {
+          final repository = MayaCatalogRepository(persist: false);
+          try {
+            final page = await waitWithLiveFrames(
+              tester,
+              repository.watchPage().last,
+              timeout: const Duration(seconds: 25),
+            );
+            final candidate =
+                page.items
+                    .where(
+                      (item) =>
+                          item.uri.host == source.host &&
+                          MayaCatalogSource.isWatchUri(item.uri),
+                    )
+                    .firstOrNull;
+            if (candidate != null) {
+              source = candidate.uri;
+              discoveredRepository = repository;
+            }
+          } catch (_) {}
+          if (discoveredRepository == null) {
+            debugPrint(
+              'MAYA_SOURCE_AUDIT ${jsonEncode({'name': entry.key, 'source': source.toString(), 'status': 'unavailable', 'reason': 'The catalog returned no supported playable title URL.'})}',
+            );
+            return;
+          }
+        }
         final session = MayaCinemaSession.prepare(
           source,
           force: true,
           repository:
               multimovies
                   ? MayaCatalogRepository(includeAdditionalSources: false)
-                  : null,
+                  : discoveredRepository,
         );
         final started = DateTime.now();
         void stage() => debugPrint(

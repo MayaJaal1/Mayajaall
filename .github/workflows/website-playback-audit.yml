@@ -1,0 +1,488 @@
+name: Audit MayaJaal website playback in Android
+'on':
+  push:
+    branches:
+    - audit/website-playback-1268
+permissions:
+  contents: read
+jobs:
+  audit:
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+        - group: primary-catalogs
+          cases: |-
+            7reels Odyssey
+            Nightflix Iron Man
+            MultiMovies Dhai Chaal
+        - group: mirrors-and-file-host
+          cases: |-
+            Cinegram Odyssey
+            CinemaLux Law Cafe
+            LuxeDrive supplied file
+        - group: series-and-remaining-catalogs
+          cases: |-
+            9xflix Bigg Boss S20E02
+            CinemaLux Bigg Boss S20E02
+            Net11 catalog
+            Ghostflix restriction
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Set up Java
+      uses: actions/setup-java@v4
+      with:
+        distribution: zulu
+        java-version: '17'
+    - name: Cache Gradle dependencies
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        cache-read-only: ${{ github.event_name == 'pull_request' }}
+    - name: Set up Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        flutter-version: 3.29.0
+        channel: stable
+        cache: true
+    - name: Get Flutter dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ "${MAYA_OTA_LOCKED:-false}" == true ]]; then
+          flutter pub get --enforce-lockfile
+        else
+          flutter pub get
+        fi
+    - name: Fix better_player namespace and hashValues
+      shell: bash
+      run: |
+        set -euo pipefail
+        PLUGIN_PATH="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/better_player-0.0.84"
+        test -d "$PLUGIN_PATH/lib" || { echo "::error::Expected better_player 0.0.84 was not found. Check the version in pubspec.yaml."; exit 1; }
+        if ! grep -Eq '^[[:space:]]*namespace[[:space:]]' "$PLUGIN_PATH/android/build.gradle"; then
+          sed -i '/^android {/a \    namespace "com.jhomlala.better_player"' "$PLUGIN_PATH/android/build.gradle"
+        fi
+        python3 - "$PLUGIN_PATH/lib" <<'PYPLUGIN'
+        import pathlib,re,sys
+        for path in pathlib.Path(sys.argv[1]).rglob('*.dart'):
+            original=path.read_text()
+            updated=re.sub(r'\bhashValues\s*\(', 'Object.hash(', original)
+            if updated!=original:path.write_text(updated)
+        PYPLUGIN
+        python3 tool/patch_player_tracks.py "$PLUGIN_PATH"
+    - name: Install Android SDK and align Gradle wrapper
+      shell: bash
+      run: |
+        set -euo pipefail
+        sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+        test -n "$sdk_root" || { echo "::error::Android SDK location was not provided by the runner."; exit 1; }
+        manager=$(command -v sdkmanager || true)
+        if [[ -z "$manager" ]]; then manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"; fi
+        test -x "$manager" || { echo "::error::sdkmanager was not found on this runner."; exit 1; }
+        "$manager" --sdk_root="$sdk_root" --licenses < <(yes) >/dev/null
+        # Network-truncated SDK archives have caused otherwise valid builds
+        # to fail. Retry installation, but never proceed with a missing SDK.
+        installed=false
+        for attempt in 1 2 3; do
+          if "$manager" --sdk_root="$sdk_root" --install "platforms;android-36" "build-tools;35.0.0" "ndk;27.0.12077973"; then
+            if [[ -s "$sdk_root/platforms/android-36/android.jar" && -s "$sdk_root/build-tools/35.0.0/source.properties" && -s "$sdk_root/ndk/27.0.12077973/source.properties" ]]; then
+              installed=true
+              break
+            fi
+          fi
+          echo "::warning::Android SDK installation attempt $attempt did not complete"
+          if [[ -d "$sdk_root/ndk/27.0.12077973" && ! -s "$sdk_root/ndk/27.0.12077973/source.properties" ]]; then
+            rm -rf "$sdk_root/ndk/27.0.12077973"
+          fi
+          if [[ "$attempt" != 3 ]]; then sleep $((attempt * 10)); fi
+        done
+        [[ "$installed" == true ]] || { echo "::error::Android SDK could not be installed and verified"; exit 1; }
+        python3 - <<'PYGRADLE'
+        import os,pathlib
+        props=pathlib.Path('android/gradle/wrapper/gradle-wrapper.properties')
+        props.parent.mkdir(parents=True,exist_ok=True)
+        existing=props.read_text().splitlines() if props.is_file() else [
+            'distributionBase=GRADLE_USER_HOME', 'distributionPath=wrapper/dists',
+            'zipStoreBase=GRADLE_USER_HOME', 'zipStorePath=wrapper/dists']
+        lines=[line for line in existing if not line.startswith(('distributionUrl=','distributionSha256Sum='))]
+        lines += [r'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-all.zip',
+                  'distributionSha256Sum=fba8464465835e74f7270bbf43d6d8a8d7709ab0a43ce1aa3323f73e9aa0c612']
+        props.write_text('\n'.join(lines)+'\n')
+        flutter=os.environ.get('FLUTTER_ROOT')
+        if not flutter:raise SystemExit('::error::Flutter SDK path is missing.')
+        sdk=os.environ.get('ANDROID_SDK_ROOT') or os.environ.get('ANDROID_HOME')
+        def prop(value):return value.replace('\\','\\\\').replace(':','\\:')
+        pathlib.Path('android/local.properties').write_text('sdk.dir='+prop(sdk)+'\nflutter.sdk='+prop(flutter)+'\n')
+        PYGRADLE
+        # Flutter 3.29 restores missing wrapper scripts/JAR from its own SDK cache at build time.
+        # They are normally ignored by Flutter's generated Android .gitignore.
+        if [[ -f android/gradlew ]]; then chmod +x android/gradlew; fi
+    - name: Prepare Android project
+      shell: bash
+      env:
+        MAYA_START_APPROVED: 'false'
+        MAYA_INMOBI_APPROVED: 'false'
+        MAYA_NATIVE_ADS: 'false'
+      run: |
+        set -euo pipefail
+        # This workflow owns these generated Gradle files. Keep one DSL per generated file.
+        rm -f android/settings.gradle.kts android/build.gradle.kts android/app/build.gradle.kts
+        mkdir -p android/app/src/main/kotlin/com/mayajaal/online
+        mkdir -p android/app/src/main/res/values
+        mkdir -p android/app/src/main/res/values-night
+        mkdir -p android/app/src/main/res/xml
+
+        test -s android/app/src/main/kotlin/com/mayajaal/online/MainActivity.kt
+
+        mkdir -p android/app/src/main/java/com/mayajaal/online
+        rm -f android/app/src/main/java/com/mayajaal/online/MayaAdsTrialActivity.java android/app/src/main/java/com/mayajaal/online/MayaVastTrialActivity.java
+        ads_enabled=false; start_enabled=false; inmobi_enabled=false
+        if [[ "$MAYA_NATIVE_ADS" == "true" ]]; then ads_enabled=true; fi
+        if [[ "$ads_enabled" == "true" ]]; then
+          if [[ "$MAYA_START_APPROVED" == "true" ]]; then start_enabled=true; fi
+          if [[ "$MAYA_INMOBI_APPROVED" == "true" ]]; then inmobi_enabled=true; fi
+        fi
+        cat > android/app/src/main/java/com/mayajaal/online/MayaAdsMode.java <<EOFMODE
+        package com.mayajaal.online;
+        public final class MayaAdsMode {
+            public static final boolean ENABLED = $ads_enabled;
+            public static final boolean START = $start_enabled;
+            public static final boolean INMOBI = $inmobi_enabled;
+            private MayaAdsMode() {}
+        }
+        EOFMODE
+        test -s android/app/src/main/java/com/mayajaal/online/MayaAdsBridge.java
+
+
+
+        cat > android/app/src/main/res/values/styles.xml <<'EOF'
+        <?xml version="1.0" encoding="utf-8"?>
+        <resources>
+            <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
+                <item name="android:windowBackground">@android:color/white</item>
+            </style>
+            <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
+                <item name="android:windowBackground">?android:colorBackground</item>
+            </style>
+        </resources>
+        EOF
+
+        cat > android/app/src/main/res/values-night/styles.xml <<'EOF'
+        <?xml version="1.0" encoding="utf-8"?>
+        <resources>
+            <style name="LaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">
+                <item name="android:windowBackground">@android:color/black</item>
+            </style>
+            <style name="NormalTheme" parent="@android:style/Theme.Black.NoTitleBar">
+                <item name="android:windowBackground">?android:colorBackground</item>
+            </style>
+        </resources>
+        EOF
+    - name: Create Network Security Config
+      shell: bash
+      run: |
+        cat > android/app/src/main/res/xml/network_security_config.xml <<'EOF'
+        <?xml version="1.0" encoding="utf-8"?>
+        <network-security-config>
+            <base-config cleartextTrafficPermitted="true">
+                <trust-anchors>
+                    <certificates src="system" />
+                </trust-anchors>
+            </base-config>
+            <domain-config cleartextTrafficPermitted="true">
+                <domain includeSubdomains="true">mayajaal.online</domain>
+                <domain includeSubdomains="true">www.mayajaal.online</domain>
+                <domain includeSubdomains="true">m.mayajaal.online</domain>
+                <domain includeSubdomains="true">mayajaal-app.firebaseapp.com</domain>
+                <domain includeSubdomains="true">mayajaal-app-default-rtdb.asia-southeast1.firebasedatabase.app</domain>
+                <domain includeSubdomains="true">mayajaal-app.firebasestorage.app</domain>
+                <domain includeSubdomains="true">googleapis.com</domain>
+                <domain includeSubdomains="true">gstatic.com</domain>
+                <domain includeSubdomains="true">onesignal.com</domain>
+                <domain includeSubdomains="true">r2.dev</domain>
+                <domain includeSubdomains="true">cloudflarestorage.com</domain>
+                <domain includeSubdomains="true">t.me</domain>
+                <domain includeSubdomains="true">telegram.org</domain>
+                <domain includeSubdomains="true">youtube.com</domain>
+                <domain includeSubdomains="true">instagram.com</domain>
+                <trust-anchors>
+                    <certificates src="system" />
+                </trust-anchors>
+            </domain-config>
+        </network-security-config>
+        EOF
+    - name: Create AndroidManifest.xml
+      shell: bash
+      run: |
+        cat > android/app/src/main/AndroidManifest.xml <<'EOF'
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+            xmlns:tools="http://schemas.android.com/tools">
+
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+            <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
+            <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+            <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+            <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+            <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+            <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.WAKE_LOCK"/>
+            <uses-permission android:name="android.permission.CAMERA"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+            <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
+            <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+            <uses-feature android:name="android.hardware.camera" android:required="false"/>
+            <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+            <uses-feature android:name="android.hardware.microphone" android:required="false"/>
+
+            <application
+                android:label="MayaJaal"
+                android:name="${applicationName}"
+                android:icon="@mipmap/ic_launcher"
+                android:hardwareAccelerated="true"
+                android:networkSecurityConfig="@xml/network_security_config"
+                android:usesCleartextTraffic="true"
+                tools:targetApi="35">
+
+                <provider android:name=".MayaUpdateFileProvider"
+                    android:authorities="${applicationId}.maya_updates"
+                    android:exported="false"
+                    android:grantUriPermissions="true">
+                    <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/maya_update_paths"/>
+                </provider>
+                <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-2838903415772756~9180315931"/>
+
+                <meta-data android:name="com.startapp.sdk.APPLICATION_ID" android:value="210201394" />
+                <meta-data android:name="com.startapp.sdk.RETURN_ADS_ENABLED" android:value="false" />
+                <meta-data android:name="com.startapp.sdk.SPLASH_ENABLED" android:value="false" />
+                <meta-data android:name="com.startapp.sdk.MIXED_AUDIENCE" android:value="true" />
+                <provider android:name="com.startapp.sdk.adsbase.StartAppInitProvider" android:authorities="${applicationId}.startappinitprovider" tools:node="remove" />
+                <activity
+                    android:name=".MainActivity"
+                    android:exported="true"
+                    android:launchMode="singleTop"
+                    android:supportsPictureInPicture="true"
+                    android:resizeableActivity="true"
+                    android:theme="@style/LaunchTheme"
+                    android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+                    android:hardwareAccelerated="true"
+                    android:windowSoftInputMode="adjustResize">
+
+                    <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+
+                    <meta-data
+                        android:name="io.flutter.embedding.android.NormalTheme"
+                        android:resource="@style/NormalTheme"/>
+
+                    <intent-filter>
+                        <action android:name="android.intent.action.MAIN"/>
+                        <category android:name="android.intent.category.LAUNCHER"/>
+                    </intent-filter>
+
+                    <intent-filter>
+                        <action android:name="android.intent.action.SEND"/>
+                        <category android:name="android.intent.category.DEFAULT"/>
+                        <data android:mimeType="text/plain"/>
+                    </intent-filter>
+
+                    <intent-filter android:autoVerify="true">
+                        <action android:name="android.intent.action.VIEW"/>
+                        <category android:name="android.intent.category.DEFAULT"/>
+                        <category android:name="android.intent.category.BROWSABLE"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/v/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/stream/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/api/v/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/s/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/channel/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/cinema-share/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/tb/"/>
+                    </intent-filter>
+
+                    <intent-filter>
+                        <action android:name="android.intent.action.VIEW"/>
+                        <category android:name="android.intent.category.DEFAULT"/>
+                        <category android:name="android.intent.category.BROWSABLE"/>
+                        <data android:scheme="mayajaall"/>
+                    </intent-filter>
+                </activity>
+
+                <meta-data
+                    android:name="flutterEmbedding"
+                    android:value="2"/>
+            </application>
+
+            <queries>
+                <intent>
+                    <action android:name="android.intent.action.PROCESS_TEXT"/>
+                    <data android:mimeType="text/plain"/>
+                </intent>
+                <intent>
+                    <action android:name="android.intent.action.VIEW"/>
+                    <data android:scheme="https"/>
+                </intent>
+                <intent>
+                    <action android:name="android.intent.action.VIEW"/>
+                    <data android:scheme="http"/>
+                </intent>
+                <intent>
+                    <action android:name="android.intent.action.SENDTO"/>
+                    <data android:scheme="mailto"/>
+                </intent>
+                <intent>
+                    <action android:name="android.intent.action.SEND"/>
+                    <data android:mimeType="text/plain"/>
+                </intent>
+                <intent>
+                    <action android:name="android.intent.action.SEND"/>
+                    <data android:mimeType="image/*"/>
+                </intent>
+            </queries>
+        </manifest>
+        EOF
+    - name: Create app build.gradle
+      shell: bash
+      run: "cat > android/app/build.gradle <<'EOF'\nplugins {\n    id \"com.android.application\"\n    id \"kotlin-android\"\n    id \"com.google.gms.google-services\"\n    id \"dev.flutter.flutter-gradle-plugin\"\n}\n\nandroid {\n    namespace 'com.mayajaal.online'\n    compileSdkVersion 36\n    ndkVersion \"27.0.12077973\"\n\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n        coreLibraryDesugaringEnabled true\n    }\n\n    kotlinOptions {\n        jvmTarget = '17'\n    }\n\n    defaultConfig {\n        applicationId \"com.mayajaal.online\"\n        minSdkVersion 23\n        targetSdkVersion 35\n        versionCode flutter.versionCode\n        versionName flutter.versionName\n        multiDexEnabled true\n    }\n\n    signingConfigs {\n        release {\n            storeFile file('mayajaal-release.jks')\n            storePassword System.getenv('MAYAJAAL_STORE_PASSWORD')\n            keyAlias System.getenv('MAYAJAAL_KEY_ALIAS')\n\
+        \            keyPassword System.getenv('MAYAJAAL_KEY_PASSWORD')\n        }\n    }\n\n    buildTypes {\n        release {\n            signingConfig signingConfigs.release\n            minifyEnabled false\n            shrinkResources false\n        }\n    }\n}\n\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'\n    implementation 'com.google.android.exoplayer:exoplayer-hls:2.19.1'\n    implementation 'com.google.android.exoplayer:exoplayer-core:2.19.1'\n    implementation 'com.google.android.exoplayer:extension-okhttp:2.19.1'\n    implementation 'com.inmobi.monetization:inmobi-ads-kotlin:11.5.1'\n    implementation 'com.startapp:inapp-sdk:5.4.0'\n    implementation 'androidx.media3:media3-exoplayer:1.4.1'\n    implementation 'androidx.media3:media3-exoplayer-ima:1.4.1'\n    implementation 'androidx.media3:media3-ui:1.4.1'\n    implementation 'com.squareup.okhttp3:okhttp:3.14.9'\n    implementation 'com.squareup.okio:okio:3.7.0'\n    implementation\
+        \ 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1'\n    implementation 'androidx.core:core-ktx:1.5.0'\n    implementation 'com.google.android.gms:play-services-auth:21.3.0'\n    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.1.21'\n    implementation 'androidx.browser:browser:1.8.0'\n    implementation 'androidx.webkit:webkit:1.12.1'\n    implementation 'com.squareup.picasso:picasso:2.8' \n}\nEOF\n"
+    - name: Create settings.gradle
+      shell: bash
+      run: |
+        cat > android/settings.gradle <<'EOF'
+        pluginManagement {
+            def flutterSdkPath = {
+                def properties = new Properties()
+                file("local.properties").withInputStream { properties.load(it) }
+                def flutterSdkPath = properties.getProperty("flutter.sdk")
+                assert flutterSdkPath != null, "flutter.sdk not set in local.properties"
+                return flutterSdkPath
+            }()
+
+            includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
+
+            repositories {
+                google()
+                mavenCentral()
+                gradlePluginPortal()
+            }
+        }
+
+        plugins {
+            id "dev.flutter.flutter-plugin-loader" version "1.0.0"
+            id "com.android.application" version "8.12.1" apply false
+            id "org.jetbrains.kotlin.android" version "2.2.0" apply false
+            id "com.google.gms.google-services" version "4.4.0" apply false
+        }
+
+        include ':app'
+        EOF
+    - name: Create root build.gradle
+      shell: bash
+      run: |
+        cat > android/build.gradle <<'EOF'
+        allprojects {
+            repositories {
+                google()
+                mavenCentral()
+            }
+        }
+
+        rootProject.buildDir = '../build'
+        subprojects {
+            project.buildDir = "${rootProject.buildDir}/${project.name}"
+        }
+        subprojects {
+            project.evaluationDependsOn(':app')
+        }
+
+        tasks.register("clean", Delete) {
+            delete rootProject.buildDir
+        }
+        EOF
+    - name: Create gradle.properties
+      shell: bash
+      run: |
+        cat > android/gradle.properties <<'EOF'
+        org.gradle.jvmargs=-Xmx4096M -XX:MaxMetaspaceSize=1024m
+        org.gradle.workers.max=2
+        org.gradle.parallel=false
+        android.useAndroidX=true
+        android.enableJetifier=true
+        android.enableR8.fullMode=false
+        org.gradle.vfs.watch=false
+        org.gradle.logging.stacktrace=all
+        org.gradle.console=plain
+        EOF
+    - name: Generate safe-area MayaJaal launcher icons
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 -m venv "$RUNNER_TEMP/maya-icon-env"
+        "$RUNNER_TEMP/maya-icon-env/bin/python" -m pip install --disable-pip-version-check Pillow==11.3.0
+        "$RUNNER_TEMP/maya-icon-env/bin/python" tool/generate_maya_launcher.py
+    - name: Enable Android emulator acceleration
+      shell: bash
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+    - name: Prepare bounded Gradle download retry
+      shell: bash
+      run: |
+        cat > "$RUNNER_TEMP/maya-gradle-retry.sh" <<'RETRY'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        log=$(mktemp)
+        trap 'rm -f "$log"' EXIT
+        for attempt in 1 2 3; do
+          if "$@" 2>&1 | tee "$log"; then
+            exit 0
+          else
+            rc=$?
+          fi
+          # Retry only artifact download failures before the debug app starts.
+          # Assertion errors and real test failures must not be masked.
+          if [[ "$attempt" == 3 ]] ||
+             ! grep -Eq 'Received status code 429|HTTP[^[:alnum:]]*429|429 Too Many Requests' "$log" ||
+             ! grep -Fq 'Gradle threw an error while downloading artifacts from the network' "$log" ||
+             ! grep -Fq 'Gradle task assembleDebug failed' "$log"; then
+            exit "$rc"
+          fi
+          delay=$((attempt * 45))
+          echo "::warning::Gradle dependency download rate-limited; retrying after ${delay}s (attempt $attempt of 3)."
+          sleep "$delay"
+        done
+        RETRY
+    - name: Run each source in a fresh Android test process
+      uses: reactivecircus/android-emulator-runner@v2
+      timeout-minutes: 35
+      with:
+        api-level: 35
+        arch: x86_64
+        profile: pixel_2
+        disable-animations: true
+        emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+        script: bash .github/workflows/check-maya-player-sites.sh
+      env:
+        AUDIT_CASES: ${{ matrix.cases }}
+    - name: Save individual playback results
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: maya-player-sites-${{ matrix.group }}
+        path: ${{ runner.temp }}/maya-site-results.jsonl
+        if-no-files-found: warn
+        retention-days: 7
