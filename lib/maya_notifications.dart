@@ -1,8 +1,19 @@
 part of 'main.dart';
 
 final _mayaPhoneAlerts = ValueNotifier<bool>(false);
-bool? _mayaServerPushConfigured;
+final _mayaPhonePushReady = ValueNotifier<bool>(false);
+final _mayaServerPushConfigured = ValueNotifier<bool?>(null);
 String? _mayaPushSyncedUid;
+
+void _mayaUpdatePhonePushState(String uid) {
+  if (!_mayaAuthorized(uid)) return;
+  final subscription = OneSignal.User.pushSubscription;
+  _mayaPhonePushReady.value =
+      _mayaPhoneAlerts.value &&
+      subscription.optedIn == true &&
+      (subscription.id?.isNotEmpty ?? false) &&
+      (subscription.token?.isNotEmpty ?? false);
+}
 
 bool _mayaIsAnnouncementId(String value) => RegExp(
   r'^maya_(?:premiere_[a-f0-9]{64}|updates_build_[1-9][0-9]{0,9})$',
@@ -92,7 +103,7 @@ class _MayaLocalAnnouncements {
     final task = _loading ??= _refresh(user);
     try {
       await task;
-      return applyReadMarks({'notifications': _rows, 'pushConfigured': false});
+      return applyReadMarks({'notifications': _rows});
     } finally {
       if (identical(_loading, task)) _loading = null;
     }
@@ -152,7 +163,6 @@ Future<Map<String, dynamic>> _mayaAnnouncements(
           : (_mayaLocalNoticeCache = _MayaLocalAnnouncements(uid));
   Future<Map<String, dynamic>> fromExistingFeeds() {
     if (!_mayaAuthorized(uid)) return Future.value({});
-    if (!markRead) _mayaServerPushConfigured = false;
     return markRead ? cache.markRead(id) : cache.list(user);
   }
 
@@ -163,32 +173,44 @@ Future<Map<String, dynamic>> _mayaAnnouncements(
   final endpoint = Uri.parse(
     '$kBackendBaseUrl/api/app-notifications' + (markRead ? '/read' : ''),
   );
-  final response = await _mayaCatalogRequest(user, (token) {
-    final headers = {
-      'Authorization': 'Bearer $token',
-      'Accept': 'application/json',
-    };
-    return (markRead
-            ? http.post(
-              endpoint,
-              headers: {...headers, 'Content-Type': 'application/json'},
-              body: jsonEncode({if (id != null) 'id': id}),
-            )
-            : http.get(endpoint, headers: headers))
-        .timeout(const Duration(seconds: 10));
-  });
-  if (response.statusCode == 404) {
-    if (!markRead)
-      cache.retryServerAfter = DateTime.now().add(const Duration(minutes: 2));
+  final http.Response response;
+  try {
+    response = await _mayaCatalogRequest(user, (token) {
+      final headers = {
+        'Authorization': 'Bearer $token',
+        'Accept': 'application/json',
+      };
+      return (markRead
+              ? http.post(
+                endpoint,
+                headers: {...headers, 'Content-Type': 'application/json'},
+                body: jsonEncode({if (id != null) 'id': id}),
+              )
+              : http.get(endpoint, headers: headers))
+          .timeout(const Duration(seconds: 10));
+    });
+  } on Exception {
     return fromExistingFeeds();
   }
+  if (!_mayaAuthorized(uid)) return {};
+  if (response.statusCode == 404) {
+    if (!markRead) {
+      _mayaServerPushConfigured.value = false;
+      cache.retryServerAfter = DateTime.now().add(const Duration(minutes: 2));
+    }
+    return fromExistingFeeds();
+  }
+  if (response.statusCode >= 500) return fromExistingFeeds();
   if (response.statusCode != 200) {
     throw const HttpException('Announcements are unavailable');
   }
   cache.retryServerAfter = null;
   final result = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
-  if (!markRead && _mayaAuthorized(uid)) {
-    _mayaServerPushConfigured = result['pushConfigured'] as bool?;
+  if (!markRead) {
+    _mayaServerPushConfigured.value = result['pushConfigured'] as bool?;
+    if ((result['notifications'] as List?)?.isEmpty ?? true) {
+      return fromExistingFeeds();
+    }
   }
   if (markRead) return result;
   return cache.applyReadMarks(result);
@@ -226,14 +248,18 @@ Future<bool> _mayaSyncPhonePush(
   if (!wantsPush && subscription.optedIn != false) await subscription.optOut();
   if (!_mayaAuthorized(uid)) return false;
   _mayaPhoneAlerts.value = enabled;
+  _mayaUpdatePhonePushState(uid);
   if (choice != null || (enabled && _mayaPushSyncedUid != uid)) {
     try {
-      await MayaChannelsApi.request(
+      final push = choice ?? enabled;
+      final result = await MayaChannelsApi.request(
         '/account/notification-preferences',
         method: 'PATCH',
-        body: {'push': choice ?? enabled},
+        body: {'push': push},
       );
-      if (_mayaAuthorized(uid)) _mayaPushSyncedUid = uid;
+      if (_mayaAuthorized(uid) && result['push'] == push) {
+        _mayaPushSyncedUid = uid;
+      }
     } catch (_) {}
   }
   return enabled;
@@ -307,36 +333,50 @@ class _MayaNotificationInbox extends StatelessWidget {
                     itemBuilder: (context, index) {
                       if (index == 0) {
                         return ValueListenableBuilder(
-                          valueListenable: _mayaPhoneAlerts,
-                          builder:
-                              (context, enabled, _) =>
-                                  enabled || !authorized
-                                      ? const SizedBox.shrink()
-                                      : ListTile(
-                                        leading: const Icon(
-                                          Icons.notifications_off_outlined,
-                                          color: _mayaMint,
-                                        ),
-                                        title: const Text(
-                                          'Enable phone alerts',
-                                        ),
-                                        subtitle: const Text(
-                                          'New releases and app updates',
-                                        ),
-                                        trailing: const Icon(
-                                          Icons.chevron_right_rounded,
-                                        ),
-                                        onTap:
-                                            () => showMayaNotificationSettings(
-                                              context,
-                                            ),
+                          valueListenable: _mayaPhonePushReady,
+                          builder: (context, ready, _) => !authorized
+                              ? const SizedBox.shrink()
+                              : ValueListenableBuilder(
+                                  valueListenable: _mayaServerPushConfigured,
+                                  builder: (context, serverReady, _) => Material(
+                                    color: AppThemes.kCardBg,
+                                    borderRadius: BorderRadius.circular(16),
+                                    child: ListTile(
+                                      leading: Icon(
+                                        ready && serverReady == true
+                                            ? Icons.notifications_active_outlined
+                                            : Icons.notifications_none_rounded,
+                                        color: _mayaMint,
                                       ),
+                                      title: Text(
+                                        ready && serverReady == true
+                                            ? 'Phone alerts enabled'
+                                            : 'Phone alerts',
+                                      ),
+                                      subtitle: Text(
+                                        serverReady == false
+                                            ? 'Premiere and update alerts are available in this inbox'
+                                            : ready
+                                                ? 'New releases and app updates'
+                                                : 'Set up alerts for new releases and app updates',
+                                      ),
+                                      trailing: const Icon(Icons.chevron_right_rounded),
+                                      onTap: () => showMayaNotificationSettings(context),
+                                    ),
+                                  ),
+                                ),
                         );
                       }
                       if (items.isEmpty) {
                         return const Padding(
                           padding: EdgeInsets.all(32),
-                          child: Center(child: Text('No notifications yet')),
+                          child: Column(
+                            children: [
+                              Icon(Icons.notifications_none_rounded, size: 36, color: Colors.white54),
+                              SizedBox(height: 12),
+                              Text('No notifications yet'),
+                            ],
+                          ),
                         );
                       }
                       return _MayaNotificationTile(
@@ -400,6 +440,12 @@ class _MayaNotificationTileState extends State<_MayaNotificationTile> {
             ? labels.formatTimeOfDay(TimeOfDay.fromDateTime(date))
             : labels.formatShortDate(date);
     final type = notice['type'];
+    final category = switch (type) {
+      'update' => hindi ? 'ऐप अपडेट' : 'App update',
+      'premiere' => 'MayaJaal Premiere',
+      'link_expiry' => hindi ? 'लिंक रिमाइंडर' : 'Link reminder',
+      _ => '',
+    };
     final thumbnailId = notice['thumbnailId'];
     final Widget image;
     if (type == 'update') {
@@ -446,8 +492,8 @@ class _MayaNotificationTileState extends State<_MayaNotificationTile> {
               ClipRRect(
                 borderRadius: BorderRadius.circular(9),
                 child: SizedBox(
-                  width: 46,
-                  height: 58,
+                  width: 50,
+                  height: 64,
                   child: ColoredBox(
                     color: const Color(0xFF203326),
                     child: image,
@@ -459,6 +505,19 @@ class _MayaNotificationTileState extends State<_MayaNotificationTile> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (category.isNotEmpty) ...[
+                      Text(
+                        category,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: _mayaMint,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                    ],
                     Text(
                       title,
                       maxLines: 2,

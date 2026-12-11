@@ -117,7 +117,7 @@ bool _mayaAuthorized(String uid) =>
 Future<void> _openMayaNotice(Map<String, dynamic> n) async {
   final uid = FirebaseAuth.instance.currentUser?.uid;
   final nav = navigatorKey.currentState;
-  final context = navigatorKey.currentContext;
+  final context = nav?.overlay?.context;
   if (uid == null || nav == null || context == null || !_mayaAuthorized(uid)) return;
   final id = n['id']?.toString() ?? '';
   if (id.isNotEmpty && n['read'] != true) {
@@ -219,28 +219,32 @@ Future<void> _openPendingMayaPushInbox() async {
       WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
   _pendingMayaPushData = null;
   _mayaPushOpening = true;
-  if(data['maya_broadcast']!=null){
-    try {
+  try {
+    if (data['maya_broadcast'] != null) {
       final id = data['announcement_id'];
       if (id is String && _mayaIsAnnouncementId(id)) {
         unawaited(FirebaseService.markNotificationRead(uid, id));
       }
       FirebaseService._noticeRefresh.value++;
-      await _openMayaBroadcast(data,uid);
-    } finally {
-      _mayaPushOpening=false;
-      if (_pendingMayaPushData != null) unawaited(_openPendingMayaPushInbox());
+      await _openMayaBroadcast(data, uid);
+      return;
     }
-    return;
-  }
-  Map<String, dynamic>? row;
-  try { row=await _mayaResolveNotice(uid,data); }
-  catch (_) {} finally { _mayaPushOpening = false; }
-  if (!_mayaAuthorized(uid)) return;
-  if (row != null) { await _openMayaNotice(row); }
-  else {
-    final context = navigatorKey.currentContext;
-    if (context != null) showMayaNotificationInbox(context);
+    Map<String, dynamic>? row;
+    try {
+      row = await _mayaResolveNotice(uid, data).timeout(const Duration(seconds: 8));
+    } on Exception {
+      // Fall back to the inbox if the original notice is unavailable.
+    }
+    if (!_mayaAuthorized(uid)) return;
+    if (row != null) {
+      await _openMayaNotice(row);
+    } else {
+      final context = navigatorKey.currentState?.overlay?.context;
+      if (context != null) showMayaNotificationInbox(context);
+    }
+  } finally {
+    _mayaPushOpening = false;
+    if (_pendingMayaPushData != null) unawaited(_openPendingMayaPushInbox());
   }
 }
 
@@ -2561,6 +2565,9 @@ class MayaJaalAccount {
       await OneSignal.logout();
     } catch (_) {}
     try {
+      await OneSignal.User.pushSubscription.optOut();
+    } catch (_) {}
+    try {
       final googleSignIn = GoogleSignIn(serverClientId: webClientId);
       try {
         await googleSignIn.signOut();
@@ -3520,7 +3527,7 @@ class _MayaPushDiagnosticsState extends State<_MayaPushDiagnostics> {
       rows['Subscription ID']=(sub.id?.isNotEmpty??false)?'Present':'Missing';
       rows['FCM device token']=(sub.token?.isNotEmpty??false)?'Present':'Missing';
       rows['Push subscription']=sub.optedIn==true?'Opted in':'Not opted in';
-      rows['Announcement service'] = switch (_mayaServerPushConfigured) {
+      rows['Announcement service'] = switch (_mayaServerPushConfigured.value) {
         true => 'Configured',
         false => 'In-app alerts only',
         null => 'Unavailable',
@@ -3959,11 +3966,22 @@ Future<void> main() async {
       catch (e) { debugPrint('Maya push template pause: ${e.runtimeType}'); }
     }());
     _mayaPushInit = 'Initialization requested';
+    OneSignal.User.pushSubscription.addObserver((_) {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid != null) _mayaUpdatePhonePushState(uid);
+    });
     OneSignal.Notifications.addForegroundWillDisplayListener((event) {
       final uid=FirebaseAuth.instance.currentUser?.uid;
       final data=event.notification.additionalData;
-      if(uid==null||!_mayaAuthorized(uid)||data==null||data['maya_notification']==null||
+      if(uid==null||!_mayaAuthorized(uid)||data==null||
           WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
+      final broadcast = data['announcement_id'];
+      if (broadcast is String && _mayaIsAnnouncementId(broadcast)) {
+        _MyAppState.instance?._seenNotices.add(broadcast);
+        FirebaseService._noticeRefresh.value++;
+        return;
+      }
+      if (data['maya_notification'] == null) return;
       event.preventDefault();
       unawaited(() async {
         try {
@@ -3981,8 +3999,12 @@ Future<void> main() async {
       }());
     });
     OneSignal.Notifications.addClickListener((event) {
-      _pendingMayaPushData = Map<String,dynamic>.from(event.notification.additionalData ?? {});
-      Timer(const Duration(milliseconds: 700), () => unawaited(_openPendingMayaPushInbox()));
+      final data = event.notification.additionalData;
+      if (data == null ||
+          (data['maya_broadcast'] == null && data['maya_notification'] == null)) return;
+      _pendingMayaPushData = Map<String, dynamic>.from(data);
+      WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_openPendingMayaPushInbox()));
+      WidgetsBinding.instance.ensureVisualUpdate();
     });
   } catch (e) {
     _mayaPushInit = "Initialization failed: ${e.runtimeType}";
@@ -4403,8 +4425,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (previousUid != null) _pendingMayaPushData = null;
     _noticeInbox.value = null;
     _mayaPushSyncedUid = null;
-    _mayaServerPushConfigured = null;
+    _mayaServerPushConfigured.value = null;
     _mayaPhoneAlerts.value = false;
+    _mayaPhonePushReady.value = false;
     _noticeSub?.cancel();
     _noticeSub = null;
     _seenNotices.clear();
@@ -4420,8 +4443,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       for (final row in rows) {
         final id = row['id']?.toString() ?? '';
         if (id.isEmpty || !_seenNotices.add(id)) continue;
-        if (_mayaIsAnnouncementId(id) && _mayaServerPushConfigured == true &&
-            _mayaPhoneAlerts.value && OneSignal.User.pushSubscription.optedIn == true) continue;
+        if (_mayaIsAnnouncementId(id) && _mayaServerPushConfigured.value == true &&
+            _mayaPhonePushReady.value) continue;
         if (row['read'] != true && ((row['time'] as num?)?.toInt() ?? 0) > _noticeStartedAt) fresh.add(row);
       }
       if (fresh.isNotEmpty && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
@@ -13496,8 +13519,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   void _measureSourcePlayback() {
+    final cinemaTitle = _cinemaSession?.detail?.title.uri;
     final rawHost = _cinema
-        ? _cinemaSession?.detail?.title.uri.host
+        ? cinemaTitle?.host
         : _openFile
             ? 'openfile.one'
             : TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl)
@@ -13510,6 +13534,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         active: _canMeasureCatalogWatch, speed: _playbackSpeed);
     if (_sourceWatchClock.seconds < 3) return;
     _reportedSourceHosts.add(host);
+    if (_cinema && cinemaTitle != null && _mayaAuthorized(_watchOwner)) {
+      MayaPlaybackSources.markPlayable(MayaCatalogDisplay.playbackKey(cinemaTitle));
+    }
     unawaited(_mayaReportPlaybackStart(_watchOwner, host));
   }
 

@@ -19,9 +19,8 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   int _rankingGeneration=0;
   Timer? _advanceTimer;
   MayaCinemaSession? _advanceSession;
-  DateTime? _lastAdvance;
   bool _advanceBusy=false;
-  final _recentAdvance=<Uri>{};
+  final _recentAdvance=<String, DateTime>{};
 
   bool get _canAdvance => mounted && widget.active &&
       WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed &&
@@ -33,34 +32,40 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   }
 
   Future<void> _advanceLatest() async {
-    if (!_canAdvance || _advanceBusy || _visibleItems.isEmpty) return;
-    final now=DateTime.now();
-    if (_lastAdvance!=null && now.difference(_lastAdvance!)<const Duration(minutes:2)) return;
+    final page = _page;
     final owner=MayaJaalAccount.cachedUid;
-    if(owner==null || owner.isEmpty)return;
-    final candidates=_visibleItems.take(3).where((t)=>!_recentAdvance.contains(t.uri)).toList();
-    if(candidates.isEmpty){_recentAdvance.clear();return;}
+    if (!_canAdvance || _advanceBusy || page == null || owner == null) return;
+    final now = DateTime.now();
+    _recentAdvance.removeWhere((_, at) => now.difference(at) >= const Duration(minutes: 10));
+    final candidates = MayaCatalogDisplay.home(
+      page,
+      catalogHosts: MayaCatalogRepository.shared.playbackHosts,
+      limit: 20,
+    ).where((title) {
+      final key = MayaCatalogDisplay.playbackKey(title.uri);
+      return !MayaPlaybackSources.isPlayable(key) && !_recentAdvance.containsKey(key);
+    });
+    if (candidates.isEmpty) return;
     final title=candidates.first;
-    _advanceBusy=true;
-    _lastAdvance=now;
-    _recentAdvance.add(title.uri);
-    if(_recentAdvance.length>12){_recentAdvance.clear();_recentAdvance.add(title.uri);}
+    _advanceBusy = true;
+    _recentAdvance[MayaCatalogDisplay.playbackKey(title.uri)] = now;
     try {
       final detail=await MayaCatalogRepository.shared.libraryDetail(title.uri);
-      final root=Uri.parse(MayaWatchProgress.family(detail.title.uri));
-      final audio=await MayaWatchProgress.audio(owner,root);
-      final progress=await MayaWatchProgress.last(owner,root);
       if(!_canAdvance || MayaJaalAccount.cachedUid!=owner)return;
-      final target=progress!=null&&!progress.completed?progress.source:MayaCinemaEpisodes.start(detail.title.uri,detail);
+      final target = MayaCinemaEpisodes.start(detail.title.uri, detail);
       if(!MayaCatalogSource.isWatchUri(target))return;
       final previous=_advanceSession;
       if(previous!=null && !previous.isClaimed && previous.source!=target)previous.dispose();
-      final session=MayaCinemaSession.prepare(target,audioLanguage:audio);
+      final session=MayaCinemaSession.prepare(target);
       _advanceSession=session;
-      // Only prepare/verify the initial stream. Never start playback or record a view.
       try { await session.media.timeout(const Duration(seconds:45)); }
       catch (_) { if(identical(_advanceSession,session) && _canAdvance && !session.isClaimed) {session.dispose();_advanceSession=null;} }
-    }catch(_){}finally{_advanceBusy=false;}
+    } catch (_) {
+      // The next published title can be checked independently.
+    } finally {
+      _advanceBusy = false;
+      if (_canAdvance) _scheduleAdvance();
+    }
   }
   void _applyShelf(MayaCatalogPage page) {
     if (!mounted || page.items.isEmpty) return;
@@ -76,6 +81,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
     final items = MayaCatalogDisplay.home(page,
       catalogHosts: MayaCatalogRepository.shared.playbackHosts,
       limit: 16,
+      verifiedOnly: true,
       startIndex: widget.startIndex,
       preference: _preferenceOwner == MayaJaalAccount.cachedUid ? _preference : null);
     setState(() => _visibleItems = items);
@@ -135,22 +141,23 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
     super.dispose();
   }
   @override Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-    if(_visibleItems.isNotEmpty) ...[
-      Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
-        Expanded(child:Text(widget.title??cinemaText('latest'),style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800))),
-        TextButton(onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaCatalogScreen())),child:const Text('View all')),
-      ])),
+    Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
+      Expanded(child:Text(widget.title??cinemaText('latest'),style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800))),
+      TextButton(onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaCatalogScreen())),child:const Text('View all')),
+    ])),
+    if(_visibleItems.isNotEmpty)
       SizedBox(height:214,child:ListView.separated(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16),
         itemCount:_visibleItems.length,separatorBuilder:(_,__)=>const SizedBox(width:12),itemBuilder:(context,index) {
           final title = _visibleItems[index];
-          return SizedBox(width:118,child:InkWell(borderRadius:BorderRadius.circular(13),
-            onTap:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaCatalogDetailScreen(source:title.uri,initialTitle:title))),
+          return SizedBox(key:ValueKey(title.uri),width:118,child:InkWell(borderRadius:BorderRadius.circular(13),
+            onTap:()=>_mayaOpenCatalogTitle(context, title),
             child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-              ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:118,height:161,child:MayaCinemaLoopPreview(source:title.uri,title:title.title,poster:title.poster))),
+              ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:118,height:161,child:_MayaPoster(
+                thumb:title.poster,title:title.title,isSmall:false,sourceUrl:title.uri.toString(),
+              ))),
               const SizedBox(height:7),Text(title.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
             ])));
         })),
-    ],
   ]);
 }
 
@@ -173,6 +180,7 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
   int _generation = 0;
   bool _foreground = true, _reducedMotion = false;
   double _drag = 0;
+  final _touches = <int>{};
   @override void initState() {
     super.initState(); WidgetsBinding.instance.addObserver(this);
     _updates = (widget.repository ?? MayaCatalogRepository.shared).updates.stream.listen((page) {
@@ -193,7 +201,7 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
     if (widget.active && !oldWidget.active) unawaited(_load());
   }
   void _sync() {
-    if (widget.active && _foreground && !_reducedMotion && _items.isNotEmpty) { if (!_turn.isAnimating) _turn.repeat(); }
+    if (widget.active && _foreground && !_reducedMotion && _items.isNotEmpty && _touches.isEmpty) { if (!_turn.isAnimating) _turn.repeat(); }
     else { _turn.stop(); }
   }
   Future<void> _load({bool force = false}) async {
@@ -207,12 +215,19 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
 
   void _apply(MayaCatalogPage page) {
     _page = page;
+    if (_touches.isNotEmpty) return;
     final items = MayaCatalogDisplay.home(page,
       catalogHosts: (widget.repository ?? MayaCatalogRepository.shared).playbackHosts,
       limit: 10,
-      requirePoster: true);
+      requirePoster: true,
+      verifiedOnly: true);
     setState(() => _items = items);
     _sync();
+  }
+  void _finishTouch(PointerEvent event) {
+    _touches.remove(event.pointer);
+    final page = _page;
+    if (_touches.isEmpty && page != null) _apply(page);
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed; _sync();
@@ -234,18 +249,23 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
         final transform = Matrix4.identity()..setEntry(3, 2, .0012)
           ..translate(math.sin(angle) * radius, math.cos(angle) * 38, depth * 22)
           ..rotateY(-math.sin(angle) * .34)..scale(scale);
-        cards.add((depth, Center(child: Transform(transform: transform, alignment: Alignment.center,
+        cards.add((depth, Center(key: ValueKey(item.uri), child: Transform(transform: transform, alignment: Alignment.center,
           child: Opacity(opacity: .30 + (depth + 1) * .22, child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onHorizontalDragUpdate: (details) => setState(() => _drag += details.delta.dx / (box.maxWidth * 2)),
-            onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => MayaCatalogDetailScreen(source: item.uri, initialTitle: item))),
+            onTap: () => _mayaOpenCatalogTitle(context, item),
             child: Semantics(button: true, label: item.title, child: Container(width: 58, height: 87,
               decoration: BoxDecoration(borderRadius: BorderRadius.circular(9), boxShadow: const [BoxShadow(color: Colors.black87, blurRadius: 10, offset: Offset(0, 5))]),
               clipBehavior: Clip.antiAlias, child: _CinemaImage(url: item.poster))),
           ))))));
       }
       cards.sort((a, b) => a.$1.compareTo(b.$1));
-      return Stack(clipBehavior: Clip.none, children: cards.map((c) => c.$2).toList());
+      return Listener(
+        onPointerDown: (event) { _touches.add(event.pointer); _sync(); },
+        onPointerUp: _finishTouch,
+        onPointerCancel: _finishTouch,
+        child: Stack(clipBehavior: Clip.hardEdge, children: cards.map((c) => c.$2).toList()),
+      );
     }));
 }
 
@@ -255,7 +275,7 @@ class MayaCinemaHero extends StatelessWidget {
   const MayaCinemaHero({super.key,this.active=true,this.repository});
   @override Widget build(BuildContext context)=>SizedBox(height:210,width:double.infinity,child:Stack(alignment:Alignment.center,children:[
     Positioned.fill(child:MayaCinemaOrbit(active:active,repository:repository)),
-    IgnorePointer(child:Center(child:Container(key:const ValueKey('home_orbit_logo'),width:110,height:110,
+    Center(child:AbsorbPointer(child:Container(key:const ValueKey('home_orbit_logo'),width:110,height:110,
       decoration:BoxDecoration(shape:BoxShape.circle,color:Colors.black.withOpacity(.55),border:Border.all(color:AppThemes.kGreen.withOpacity(.35))),
       child:Center(child:ClipRRect(borderRadius:BorderRadius.circular(18),child:Image.asset('assets/icon/logo.png',width:80,height:80,fit:BoxFit.cover,
         errorBuilder:(_,__,___)=>const Icon(Icons.movie_filter_rounded,size:55,color:AppThemes.kGreen))))))),

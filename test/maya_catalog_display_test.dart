@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_playback_sources.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'maya_catalog_test.dart' show cinemaListing,cinemaCard,cinemaResponse;
 
 void main(){
@@ -43,6 +44,29 @@ void main(){
       MayaPlaybackSources.replaceTotals(const {});
       MayaPlaybackSources.replaceDeviceTotals(const {});
     });
+
+    test(
+      'a leading provider still needs a playable title for its home card',
+      () {
+        SharedPreferences.setMockInitialValues({});
+        MayaPlaybackSources.setVerificationOwner('home-test');
+        addTearDown(() => MayaPlaybackSources.setVerificationOwner(null));
+        MayaPlaybackSources.replaceTotals({primary: 90, other: 12});
+        final movie = title(other, 'Playable Film');
+        final unverified = title(primary, 'New Film');
+        MayaPlaybackSources.markPlayable(MayaCatalogDisplay.playbackKey(movie.uri));
+        final page = MayaCatalogPage(items: [unverified, movie], page: 1);
+        expect(
+          MayaCatalogDisplay.home(page, catalogHosts: hosts, limit: 10, verifiedOnly: true),
+          [movie],
+        );
+        MayaPlaybackSources.markUnavailable(MayaCatalogDisplay.playbackKey(movie.uri));
+        expect(
+          MayaCatalogDisplay.home(page, catalogHosts: hosts, limit: 10, verifiedOnly: true),
+          isEmpty,
+        );
+      },
+    );
 
     test(
       'the leader gets seven of ten posters and eleven of sixteen cards',

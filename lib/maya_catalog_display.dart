@@ -22,6 +22,19 @@ class MayaCatalogDisplay {
   static String _host(MayaCatalogTitle title) =>
       MayaCatalogSource.siteHost(title.uri.host);
 
+  static String playbackKey(Uri uri) {
+    final host = MayaCatalogSource.siteHost(uri.host);
+    var path = uri.pathSegments.where((part) => part.isNotEmpty).toList();
+    if (path.length == 6 && path[2] == 'season' && path[4] == 'episode') {
+      path = path.take(2).toList();
+    } else if (host == '7reels.cc' && path.length == 3 && path.last == 'watch') {
+      path = path.take(2).toList();
+    } else if (host == 'nightflix.st' && path.length == 3 && path.first == 'watch') {
+      path = path.skip(1).toList();
+    }
+    return Uri(scheme: 'https', host: host, pathSegments: path).toString();
+  }
+
   static List<MayaCatalogTitle> distinct(
     Iterable<MayaCatalogTitle> titles, {
     String? primary,
@@ -46,13 +59,13 @@ class MayaCatalogDisplay {
     required Iterable<String> catalogHosts,
     required int limit,
     bool requirePoster = false,
+    bool verifiedOnly = false,
     int startIndex = 0,
     int Function(MayaCatalogTitle)? preference,
   }) {
-    final candidates =
-        requirePoster
-            ? page.items.where((title) => title.poster.isNotEmpty)
-            : page.items;
+    final candidates = page.items.where((title) =>
+        (!requirePoster || title.poster.isNotEmpty) &&
+        (!verifiedOnly || MayaPlaybackSources.isPlayable(playbackKey(title.uri))));
     final represented = candidates.map(_host).toSet();
     final refreshed = page.refreshedHosts;
     final primary = MayaPlaybackSources.primary(

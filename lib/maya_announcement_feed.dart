@@ -88,6 +88,8 @@ class MayaAnnouncementFeed {
         'https://github.com/MayaJaal1/MayaJaal-Downloads/releases/download/$tag/MayaJaal.apk') {
       return null;
     }
+    final publishedAt = result['publishedAt'];
+    final latest = now.millisecondsSinceEpoch;
     return {
       'id': 'maya_updates_build_$build',
       'type': 'update',
@@ -95,7 +97,9 @@ class MayaAnnouncementFeed {
       'titleHi': 'MayaJaal $version उपलब्ध है',
       'message': 'Build $build is ready. Open MayaJaal to update.',
       'messageHi': 'बिल्ड $build उपलब्ध है। MayaJaal खोलकर अपडेट करें।',
-      'time': now.millisecondsSinceEpoch,
+      'time': publishedAt is int && publishedAt > 0 && publishedAt <= latest
+          ? publishedAt
+          : latest,
       'data': {'maya_broadcast': 'update', 'release_build': '$build'},
     };
   }
