@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
+import 'package:mayajaal/maya_playback_sources.dart';
 import 'maya_catalog_test.dart' show cinemaListing,cinemaCard,cinemaResponse;
 
 void main(){
@@ -25,5 +26,80 @@ void main(){
     expect((await repo.watchPage().last).items.first.title,'Older Film');
     newer=true;clock=clock.add(const Duration(minutes:1));
     expect((await repo.watchPage(force:true).last).items.first.title,'New Film');
+  });
+
+  group('home distribution by verified playback starts', () {
+    const primary = 'nightflix.st';
+    const other = 'm1.multimovies.bar';
+    const hosts = [other, primary];
+    final rows = [
+      for (var n = 0; n < 12; n++)
+        title(other, 'Other Film $n', poster: 'other-$n'),
+      for (var n = 0; n < 12; n++)
+        title(primary, 'Preferred Film $n', poster: 'primary-$n'),
+      title(other, 'Preferred Film 0', poster: 'alternative-poster'),
+    ];
+    tearDown(() {
+      MayaPlaybackSources.replaceTotals(const {});
+      MayaPlaybackSources.replaceDeviceTotals(const {});
+    });
+
+    test(
+      'the leader gets seven of ten posters and eleven of sixteen cards',
+      () {
+        MayaPlaybackSources.replaceTotals({primary: 90, other: 12});
+        final page = MayaCatalogPage(items: rows, page: 1);
+        final orbit = MayaCatalogDisplay.home(
+          page,
+          catalogHosts: hosts,
+          limit: 10,
+          requirePoster: true,
+        );
+        final shelf = MayaCatalogDisplay.home(
+          page,
+          catalogHosts: hosts,
+          limit: 16,
+          startIndex: 8,
+        );
+        expect(orbit.where((t) => t.uri.host == primary).length, 7);
+        expect(shelf.where((t) => t.uri.host == primary).length, 11);
+        expect(shelf.first.uri.host, primary);
+        expect(
+          shelf.where((t) => t.title == 'Preferred Film 0').single.uri.host,
+          primary,
+        );
+      },
+    );
+
+    test(
+      'a refreshed catalog takes over when the leader has only cached titles',
+      () {
+        MayaPlaybackSources.replaceTotals({primary: 90, other: 12});
+        final page = MayaCatalogPage(
+          items: rows,
+          page: 1,
+          refreshedHosts: const {other},
+        );
+        final result = MayaCatalogDisplay.home(
+          page,
+          catalogHosts: hosts,
+          limit: 10,
+        );
+        expect(result.first.uri.host, other);
+        expect(result.where((t) => t.uri.host == other).length, 7);
+      },
+    );
+
+    test(
+      'device starts work without a network ranking and yield to official starts',
+      () {
+        MayaPlaybackSources.replaceDeviceTotals({primary: 6, other: 1});
+        expect(MayaPlaybackSources.primary(hosts), primary);
+        MayaPlaybackSources.replaceTotals({primary: 0, other: 0});
+        expect(MayaPlaybackSources.primary(hosts), primary);
+        MayaPlaybackSources.replaceTotals({primary: 30, other: 100});
+        expect(MayaPlaybackSources.primary(hosts), other);
+      },
+    );
   });
 }

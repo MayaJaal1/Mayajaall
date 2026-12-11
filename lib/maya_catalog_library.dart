@@ -136,7 +136,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
           final languages = {...alternative.title.languages, ...MayaContentLanguage.detect(alternative.language)};
           if (audioLanguage.isNotEmpty && languages.isNotEmpty && !languages.contains(audioLanguage)) continue;
           if (requireEpisodes && alternative.episodes.isEmpty) continue;
-          if (alternative.servers.isNotEmpty || alternative.downloads.isNotEmpty) {
+          if (alternative.browserPlayback || alternative.servers.isNotEmpty || alternative.downloads.isNotEmpty) {
             yield alternative;
             break;
           }

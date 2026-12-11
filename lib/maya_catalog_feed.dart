@@ -104,11 +104,13 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     }
     MayaCatalogPage current(List<MayaCatalogTitle> all) {
       final matches=all.where((t)=>_matches(t,kind,query,language)).toList();
-      final remoteIds=received.values.expand((p)=>p.items).map((t)=>t.uri.toString()).toSet();
+      final remote = received.values.expand((p) => p.items);
+      final remoteIds = remote.map((t) => t.uri.toString()).toSet();
       final stale=page==1 && query.isNotEmpty &&
         matches.any((t)=>!remoteIds.contains(t.uri.toString()));
       return MayaCatalogPage(items:matches,page:page,
-        nextPage:received.values.any((p)=>p.nextPage!=null)?page+1:null,stale:stale);
+        nextPage:received.values.any((p)=>p.nextPage!=null)?page+1:null,stale:stale,
+        refreshedHosts: {for (final title in remote) MayaCatalogSource.siteHost(title.uri.host)});
     }
     await Future.wait(List.generate(sources.length,(i) async {
       try {

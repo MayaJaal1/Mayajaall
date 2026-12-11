@@ -169,9 +169,23 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (_disposed) return;
 
       status.value = 'Checking another source for this title…';
-      await for (final alternate in repository.matchingDetails(original, source: source,
-          audioLanguage: audioLanguage, excludeHosts: tried).take(3)) {
-        if (_disposed || await trySource(alternate)) return;
+      final hosts = MayaPlaybackSources.preferred(repository.playbackHosts)
+          .where((host) => !tried.contains(host) &&
+              host != MayaCatalogSource.siteHost(original.title.uri.host));
+      // Discover matches together, then open decoders in preference order.
+      // A slow listing can no longer delay every other provider's lookup.
+      final alternatives = hosts.map((host) async {
+        try {
+          return await repository.matchingDetails(original,
+            source: source, audioLanguage: audioLanguage, onlyHost: host)
+              .first.timeout(const Duration(seconds: 16));
+        } catch (_) {
+          return null;
+        }
+      }).toList();
+      for (final lookup in alternatives) {
+        final alternate = await lookup;
+        if (_disposed || (alternate != null && await trySource(alternate))) return;
       }
       throw failure ?? const MayaCinemaSourceException('No playable source is available for this title.');
     } catch (error, stack) {

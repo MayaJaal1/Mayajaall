@@ -4392,6 +4392,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (_authorizedUid == uid) return;
     final previousUid = _authorizedUid;
     _authorizedUid = uid;
+    _mayaSetPlaybackAccount(uid);
     if (previousUid != null) _pendingMayaPushData = null;
     _noticeInbox.value = null;
     _mayaPushSyncedUid = null;
@@ -12979,7 +12980,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   final _catalogWatchClock = MayaRewardWatchClock();
   final _sourceWatchClock = MayaRewardWatchClock();
   final _reportedSourceHosts = <String>{};
-  bool _catalogRecoveryUsed = false;
+  final _failedCatalogHosts = <String>{};
+  int? _catalogRecoveryAttempt;
   int _pendingSeeks = 0;
 
   List<Map<String, dynamic>> _relatedVideos = [];
@@ -13630,6 +13632,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (!automatic) {
       _expiryRecoveryUsed = false;
       _preparationRetries = 0;
+      _failedCatalogHosts.clear();
     }
     final position = _cinema && !_isInitialized && _pendingStartPosition > Duration.zero
         ? _pendingStartPosition : _position;
@@ -13859,15 +13862,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   bool _recoverCatalogPlayback(int attempt, Duration position, bool autoplay) {
+    if (_catalogRecoveryAttempt == attempt && attempt == _playbackAttempt) return true;
     final failedHost = _cinemaSession?.detail?.title.uri.host;
-    if (_catalogRecoveryUsed || !_cinema || failedHost == null || !mounted ||
+    if (!_cinema || failedHost == null || !mounted ||
         attempt != _playbackAttempt || ModalRoute.of(context)?.isCurrent != true ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return false;
-    _catalogRecoveryUsed = true;
+    if (!_failedCatalogHosts.add(MayaCatalogSource.siteHost(failedHost)) ||
+        MayaCatalogRepository.shared.playbackHosts.every(_failedCatalogHosts.contains)) return false;
+    _catalogRecoveryAttempt = attempt;
     final source = Uri.parse(widget.sourcePageUrl);
     _cinemaSession?.dispose();
     _cinemaSession = MayaCinemaSession.prepare(source, audioLanguage: _chosenAudio ?? '',
-        skipHosts: {MayaCatalogSource.siteHost(failedHost)}, exclusive: true);
+        skipHosts: Set.of(_failedCatalogHosts), exclusive: true);
     _qualityUrl = null;
     _playbackHeaders = const {};
     _playbackFormat = '';

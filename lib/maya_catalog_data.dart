@@ -153,12 +153,14 @@ class MayaCatalogPage {
   final int page;
   final int? nextPage, total;
   final bool stale;
+  final Set<String>? refreshedHosts;
   const MayaCatalogPage({
     required this.items, required this.page, this.nextPage, this.total,
-    this.stale = false,
+    this.stale = false, this.refreshedHosts,
   });
   MayaCatalogPage asStale() => MayaCatalogPage(
     items: items, page: page, nextPage: nextPage, total: total, stale: true,
+    refreshedHosts: refreshedHosts,
   );
 }
 
