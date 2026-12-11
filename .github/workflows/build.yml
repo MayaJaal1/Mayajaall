@@ -718,6 +718,41 @@ jobs:
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
         sudo udevadm control --reload-rules
         sudo udevadm trigger --name-match=kvm
+    - name: Configure Maven Central mirror for Android builds
+      shell: bash
+      run: |
+        set -euo pipefail
+        gradle_init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+        mkdir -p "$gradle_init"
+        cat > "$gradle_init/maya-maven-central.gradle" <<'GRADLE'
+        import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+        def centralMirror = URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+        def mirrorCentral = { repositories ->
+            repositories.withType(MavenArtifactRepository).all { repository ->
+                if (repository.url?.host in ['repo.maven.apache.org', 'repo1.maven.org'] &&
+                    repository.url.path in ['/maven2', '/maven2/']) {
+                    repository.url = centralMirror
+                }
+            }
+        }
+
+        gradle.beforeSettings { settings ->
+            def plugins = settings.pluginManagement.repositories
+            if (settings.settingsDir.name == 'gradle' && settings.settingsDir.parentFile?.name == 'flutter_tools') {
+                // The Flutter composite build otherwise resolves Kotlin through the Plugin Portal redirect.
+                plugins.maven { url = centralMirror }
+                plugins.gradlePluginPortal()
+            }
+            mirrorCentral(plugins)
+            mirrorCentral(settings.buildscript.repositories)
+        }
+        gradle.settingsEvaluated { settings -> mirrorCentral(settings.dependencyResolutionManagement.repositories) }
+        gradle.beforeProject { project ->
+            mirrorCentral(project.buildscript.repositories)
+            mirrorCentral(project.repositories)
+        }
+        GRADLE
     - name: Prepare bounded Gradle download retry
       shell: bash
       run: |
