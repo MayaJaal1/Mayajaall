@@ -2969,10 +2969,78 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final ids=_editionRanges.keys.where((id)=>id!=keep).toList();
     for(final id in ids){final range=_editionRanges.remove(id);_editionUrls.remove(id);await range?.close();}
   }
+  // A granted item is resolved by a user-bound, short-lived server ticket.
+  // The returned envelope has media only, never fabricated chat/save permissions.
+  Future<Map<String,dynamic>?> _resolveGrantedPremiereMedia(String id,int generation) async {
+    if(!widget.premiereAds||id.isEmpty)return null;
+    final session=_td;
+    bool active()=>_valid&&generation==_videoOpenGeneration&&identical(session,_td)&&
+        session.auth=='authorizationStateReady'&&FirebaseAuth.instance.currentUser?.uid==widget.uid;
+    if(!active())throw StateError('Session closed');
+    final user=FirebaseAuth.instance.currentUser;
+    final token=await user?.getIdToken();
+    final me=await session.request('getMe',const {},const Duration(seconds:6));
+    if(!active()||token==null||me['id'] is! int)throw StateError('Session closed');
+    final response=await http.get(Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',
+      {'inlinePlayback':id,'telegramUserId':me['id'].toString()}),
+      headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:12));
+    if(!active())throw StateError('Session closed');
+    if(response.statusCode==404)return null;
+    if(response.statusCode!=200||response.bodyBytes.length>65536)throw StateError('Inline playback unavailable');
+    final grant=jsonDecode(response.body);
+    // Older deployed servers ignore the new query; retain their original path.
+    if(grant is Map&&grant['success']==true&&grant['ticket']==null&&grant['items'] is List)return null;
+    if(grant is! Map||grant['success']!=true||grant['ticket'] is! String||
+       !(grant['ticket'] as String).startsWith('mj1.')||(grant['ticket'] as String).length>256||
+       grant['size'] is! int||(grant['size'] as int)<=0||
+       grant['resultId']!='maya_premiere_media_v1')throw StateError('Inline playback unavailable');
+    final chat=await session.request('searchPublicChat',{'username':'TeraboxtoMayaJaalbot'},const Duration(seconds:8));
+    final type=chat['type'];
+    if(!active()||type is! Map||type['@type']!='chatTypePrivate'||type['user_id'] is! int)
+      throw StateError('Inline playback unavailable');
+    final botId=type['user_id'] as int;
+    final bot=await session.request('getUser',{'user_id':botId},const Duration(seconds:6));
+    final botType=bot['type'];
+    if(!active()||botType is! Map||botType['@type']!='userTypeBot'||botType['is_inline']!=true)
+      throw StateError('Inline playback unavailable');
+    final saved=await _savedMessagesChat();
+    if(!active()||saved==null)throw StateError('Session closed');
+    final reply=await session.request('getInlineQueryResults',{
+      'bot_user_id':botId,'chat_id':saved['id'],'query':grant['ticket'],'offset':'',
+    },const Duration(seconds:20));
+    if(!active())throw StateError('Session closed');
+    final results=reply['results'];
+    if(results is! List)throw StateError('Inline playback unavailable');
+    final matches=results.whereType<Map>().where((x)=>x['id']==grant['resultId']&&
+      const {'inlineQueryResultVideo','inlineQueryResultDocument'}.contains(x['@type'])).toList();
+    if(matches.length!=1)throw StateError('Inline playback unavailable');
+    final result=matches.single;
+    final document=result['@type']=='inlineQueryResultDocument';
+    final kind=document?'document':'video';
+    final media=result[kind];
+    if(media is! Map||(document&&_telegramDocumentVideoMime(media)==null))throw StateError('Unsupported media');
+    final file=media[kind];
+    if(file is! Map||file['id'] is! int||file['size']!=grant['size'])throw StateError('Media size unavailable');
+    return {'content':{'@type':document?'messageDocument':'messageVideo',kind:media}};
+  }
+
   Future<Uri> _resolvePremiereEdition(String id) async {
     if(!_valid||FirebaseAuth.instance.currentUser?.uid!=widget.uid||!_premiereEditions.any((x)=>x['id']==id))throw StateError('Edition unavailable');
     final cached=_editionUrls[id];if(cached!=null)return cached;
     final generation=_videoOpenGeneration;
+    final granted=await _resolveGrantedPremiereMedia(id,generation);
+    if(granted!=null){
+      final media=_videoMedia(granted);
+      if(media==null)throw StateError('Unsupported media');
+      final file=await _telegramPlaybackFile(granted);
+      if(!_valid||generation!=_videoOpenGeneration)throw StateError('Session closed');
+      final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,_telegramStreamMime(media));
+      try{
+        final url=await range.start();
+        if(!_valid||generation!=_videoOpenGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
+        _editionRanges[id]=range;_editionUrls[id]=url;_editionPosts[id]=granted;return url;
+      }catch(_){await range.close();rethrow;}
+    }
     final user=FirebaseAuth.instance.currentUser;
     final token=await user?.getIdToken();
     if(token==null||!_valid||generation!=_videoOpenGeneration)throw StateError('Session closed');
@@ -3224,12 +3292,14 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         if(!_valid||generation!=_videoOpenGeneration||_td.auth!='authorizationStateReady')return;
         _preparedMessageUrl=prepared.$1;_preparedEditions=prepared.$2;
       }
-      final info=selected==null?await _resolvePremiereMessage():null;
+      final granted=selected==null?await _resolveGrantedPremiereMedia(widget.premiereInitialId,generation):null;
+      final info=selected==null&&granted==null?await _resolvePremiereMessage():null;
       if (!_valid || generation != _videoOpenGeneration) return;
-      final message=selected??info?['message'];
+      final message=selected??granted??info?['message'];
       if(message is! Map)throw StateError('Message unavailable');
-      // Do not export protected or paid media through a custom HTTP bridge.
-      if(!await _telegramPlaybackPermitted(message))throw StateError('Protected media');
+      // Chat media retains its Telegram permission checks. A granted result
+      // instead comes from the explicitly authorized bot query, not a chat.
+      if(granted==null&&!await _telegramPlaybackPermitted(message))throw StateError('Protected media');
       if(!_valid||generation!=_videoOpenGeneration)return;
       final content=message['content'];
       if(content is! Map)throw StateError('Not a video');
@@ -3371,6 +3441,8 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         final String status;
         if(reason=='Telegram auto join disabled'){
           status='This video requires Telegram channel membership.';
+        }else if(reason=='Inline playback unavailable'){
+          status='Authorized playback could not be prepared. Retry video. (TG-09)';
         }else if(reason=='Telegram invite unavailable'){
           status='The publisher has not provided a usable channel invitation. (TG-08)';
         }else if(reason=='Telegram join unavailable'){
