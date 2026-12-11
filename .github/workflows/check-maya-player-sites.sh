@@ -3,7 +3,8 @@ set -euo pipefail
 
 results="$RUNNER_TEMP/maya-site-results.jsonl"
 : > "$results"
-while IFS= read -r site; do
+mapfile -t sites <<< "$AUDIT_CASES"
+for site in "${sites[@]}"; do
   [[ -n "$site" ]] || continue
   filter="report playback and audio for $site"
   if [[ "$site" == 'Ghostflix restriction' ]]; then
@@ -15,7 +16,7 @@ while IFS= read -r site; do
       integration_test/source_audit_test.dart -d emulator-5554 --reporter expanded \
       --plain-name "$filter" --timeout=3m \
       --dart-define=MAYA_EXTENDED_SITE_AUDIT=true \
-      --dart-define=MAYA_CINEMA_TEST_REV="$GITHUB_SHA" 2>&1 | tee "$log"; then
+      --dart-define=MAYA_CINEMA_TEST_REV="$GITHUB_SHA" </dev/null 2>&1 | tee "$log"; then
     echo "::warning::The Android test process ended with an error for $site."
   fi
   python3 - "$log" "$site" "$results" <<'PY'
@@ -41,7 +42,7 @@ PY
   adb -s emulator-5554 shell am force-stop com.mayajaal.online || true
   rm -f "$log"
   echo '::endgroup::'
-done <<< "$AUDIT_CASES"
+done
 
 {
   echo '### Android website playback results'
