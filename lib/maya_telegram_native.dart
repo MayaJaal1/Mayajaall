@@ -3144,11 +3144,29 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       if (media is! Map) throw StateError('Missing media');
       final name = (media['file_name'] ?? '').toString().toLowerCase();
       final declared = (media['mime_type'] ?? '').toString().toLowerCase();
-      final isMkv = name.endsWith('.mkv') &&
-        const {'video/x-matroska', 'application/x-matroska',
-          'video/mkv', 'application/octet-stream', ''}.contains(declared);
-      final isMp4 = !isDocument && declared == 'video/mp4';
-      if (!isMkv && !isMp4) throw StateError('Expected MP4 or MKV test media');
+      // Container candidates only: successful decoding depends on the actual
+      // codecs and the Android player/device. Do not accept arbitrary documents.
+      const videoContainers = <String,String>{
+        'mp4':'video/mp4', 'm4v':'video/mp4',
+        'mkv':'video/x-matroska', 'webm':'video/webm',
+        'mov':'video/quicktime', '3gp':'video/3gpp', '3g2':'video/3gpp2',
+        'ts':'video/mp2t', 'm2ts':'video/mp2t', 'mts':'video/mp2t',
+        'mpg':'video/mpeg', 'mpeg':'video/mpeg', 'vob':'video/mpeg',
+        'flv':'video/x-flv', 'f4v':'video/mp4',
+        'avi':'video/x-msvideo', 'wmv':'video/x-ms-wmv',
+        'asf':'video/x-ms-asf', 'ogv':'video/ogg',
+        'rm':'application/vnd.rn-realmedia', 'rmvb':'application/vnd.rn-realmedia',
+      };
+      final ext = name.contains('.') ? name.split('.').last : '';
+      final mime = videoContainers[ext] ??
+          (!isDocument && declared == 'video/mp4' ? 'video/mp4' : null);
+      final plausibleMime = declared.startsWith('video/') ||
+          const {'', 'application/octet-stream', 'application/x-matroska',
+            'application/ogg', 'application/vnd.rn-realmedia',
+            'application/x-mpegurl'}.contains(declared);
+      if (mime == null || !plausibleMime) {
+        throw StateError('Unsupported test video container');
+      }
       // Cached document results do not provide a duration; enforce the file cap.
       if (!isDocument && (media['duration'] is! int ||
           (media['duration'] as int) <= 0 ||
@@ -3162,7 +3180,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       }
       stage = 'Device-local stream';
       range = _TelegramRangeStream(session, file['id'] as int,
-          file['size'] as int, isMkv ? 'video/x-matroska' : 'video/mp4');
+          file['size'] as int, mime);
       final url = await range.start();
       if (!active() || !mounted) return;
       await Navigator.of(context).push<void>(MaterialPageRoute(
