@@ -2043,16 +2043,27 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
     appBar: AppBar(title: const MayaBrandTitle(section: 'Premiere'), actions: [
-      if (_ownerAvailable) PopupMenuButton<bool>(
+      if (_ownerAvailable) PopupMenuButton<String>(
         tooltip:'Catalog administration',
-        onSelected:(preview){
+        onSelected:(action){
+          if (action == 'permissions') {
+            final uid = _catalogUid;
+            if (uid != null && _mayaAuthorized(uid)) {
+              unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+                builder: (_) => _MayaPremierePermissionsPage(uid: uid),
+              )));
+            }
+            return;
+          }
+          final preview = action == 'private';
           if(_loading||preview==_ownerPreview)return;
           setState(()=>_ownerPreview=preview);
           unawaited(_load());
         },
         itemBuilder:(_)=>const [
-          PopupMenuItem(value:false,child:Text('Public Premiere')),
-          PopupMenuItem(value:true,child:Text('Private catalog preview')),
+          PopupMenuItem(value:'public',child:Text('Public Premiere')),
+          PopupMenuItem(value:'private',child:Text('Private catalog preview')),
+          PopupMenuItem(value:'permissions',child:Text('Playback permissions')),
         ]),
       IconButton(tooltip: 'Refresh catalog', icon: const Icon(Icons.refresh),
         onPressed: () => unawaited(_load())),
