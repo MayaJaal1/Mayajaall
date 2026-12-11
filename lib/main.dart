@@ -1999,8 +1999,10 @@ class SecurityGuard {
   ) async {
     try {
       final deviceId = await DeviceIdHelper.get();
+      if (FirebaseAuth.instance.currentUser?.uid != uid) return {'ok': false, 'warning': 'account_changed'};
       final ref = FirebaseDatabase.instance.ref('deviceBindings/$deviceId');
-      final snap = await ref.once();
+      final snap = await ref.once().timeout(const Duration(seconds: 8));
+      if (FirebaseAuth.instance.currentUser?.uid != uid) return {'ok': false, 'warning': 'account_changed'};
       final data = snap.snapshot.value as Map?;
 
       if (data == null) {
@@ -2193,26 +2195,36 @@ class SecurityGuard {
   }
 
   static Future<String?> fullGate(User user) async {
-    final userErr = await validateUser(user);
-    if (userErr != null) return userErr;
-
-    final device = await detectRootOrEmulator();
-    if (device['emulator'] == true) {
-      debugPrint(
-        '⚠️ Emulator detected (logged, not blocked): ${device['model']}',
-      );
+    // Refresh the account once, then validate the current identity and token
+    // once. Keep Firebase verification mandatory for protected screens.
+    try {
+      await user.reload().timeout(const Duration(seconds: 12));
+      final fresh = FirebaseAuth.instance.currentUser;
+      if (fresh == null || fresh.uid != user.uid) return 'Account changed. Sign in again.';
+      return await validateUser(fresh);
+    } on FirebaseAuthException catch (e) {
+      debugPrint('MayaAuth: profile refresh ${e.code}');
+      if (const {'user-disabled', 'user-not-found', 'user-token-expired', 'invalid-user-token'}.contains(e.code)) {
+        return 'Session rejected by Firebase (${e.code}). Sign in again.';
+      }
+      return 'Session verification unavailable (${e.code}). Check internet and retry.';
+    } catch (_) {
+      return 'Session verification unavailable. Check internet and retry. (AUTH-01)';
     }
-    if (device['rooted'] == true) {
-      debugPrint('⚠️ Rooted device detected (logged, not blocked)');
-    }
+  }
 
-    final sessOk = await validateSession(refreshProfile: true);
-    if (!sessOk) return 'Session could not be verified. Check internet and retry. If the session has expired, sign in again.';
-    // Device binding is best-effort in the existing implementation. Do not
-    // hold a valid restored session hostage to an RTDB network timeout.
-    unawaited(validateAndBindDevice(user.uid, user.email ?? '').timeout(
-      const Duration(seconds: 15), onTimeout: () => {'ok': true, 'warning': 'binding_timeout'}));
-    return null;
+  static Future<void> postLoginDeviceChecks(String uid, String email) async {
+    // Existing device detection is diagnostic only, not an access decision.
+    // Do this once, after the mandatory gate, rather than blocking startup.
+    if (!_mayaAuthorized(uid)) return;
+    try {
+      final device = await detectRootOrEmulator().timeout(const Duration(seconds: 5));
+      if (device['emulator'] == true) debugPrint('MayaAuth: emulator detected');
+      if (device['rooted'] == true) debugPrint('MayaAuth: rooted device detected');
+    } catch (_) {}
+    if (!_mayaAuthorized(uid)) return;
+    await validateAndBindDevice(uid, email).timeout(
+      const Duration(seconds: 15), onTimeout: () => {'ok': true, 'warning': 'binding_timeout'});
   }
 }
 
@@ -2518,7 +2530,7 @@ class MayaJaalAccount {
       );
     }
 
-    final googleAuth = await googleUser.authentication;
+    final googleAuth = await googleUser.authentication.timeout(const Duration(seconds: 20));
     final credential = GoogleAuthProvider.credential(
       idToken: googleAuth.idToken,
       accessToken: googleAuth.accessToken,
@@ -2532,20 +2544,15 @@ class MayaJaalAccount {
         message: 'No user returned.',
       );
 
-    final err = await SecurityGuard.validateUser(user);
-    if (err != null) {
-      // AuthGate blocks access until validation succeeds; preserve the session
-      // on transient errors instead of disconnecting the Google account.
-      if (!err.startsWith('Session validation temporarily unavailable') &&
-          !err.startsWith('Session token unavailable')) {
-        await FirebaseAuth.instance.signOut();
-        await googleSignIn.signOut();
-      }
-      throw FirebaseAuthException(code: 'invalid-credential', message: err);
+    // AuthGate is the sole owner of remote verification and profile creation.
+    // Retain the immediate local checks without a second remote token fetch.
+    if (!SecurityGuard.isGoogleProvider(user) ||
+        !SecurityGuard.isGmailOnly(user.email) ||
+        !SecurityGuard.isEmailVerified(user)) {
+      await FirebaseAuth.instance.signOut();
+      await googleSignIn.signOut();
+      throw FirebaseAuthException(code: 'invalid-credential', message: 'A verified Gmail account is required.');
     }
-
-    await SecurityGuard.validateAndBindDevice(user.uid, user.email ?? '');
-    await SecurityGuard.clearLoginAttempts();
     return result;
   }
 
@@ -4772,9 +4779,13 @@ class _AuthGateState extends State<AuthGate> {
         try {
           await MayaJaalAccount.ensureUserProfile(user)
               .timeout(const Duration(seconds: 15));
-        } catch (e) {
-          debugPrint('MayaAuth: user profile registration failed: $e');
-          error = 'Your account profile could not be registered. Check internet and retry.';
+        } on FirebaseException catch (e) {
+          debugPrint('MayaAuth: user profile registration ${e.code}');
+          error = 'Account profile unavailable (${e.code}). Please retry. (AUTH-02)';
+        } on TimeoutException {
+          error = 'Account profile server took too long. Please retry. (AUTH-03)';
+        } catch (_) {
+          error = 'Account profile could not be registered. Please retry. (AUTH-04)';
         }
       }
     } catch (e) {
@@ -4800,6 +4811,7 @@ class _AuthGateState extends State<AuthGate> {
     MayaJaalAccount.cachedName = user.displayName;
     MayaJaalAccount.cachedPhoto = user.photoURL;
     _MyAppState.instance?.setAuthorizedUid(user.uid);
+    unawaited(SecurityGuard.clearLoginAttempts());
     unawaited(MayaAuthSession.remember(user).catchError((Object _) {}));
     debugPrint('MayaAuth: session verified');
     setState(() { _checking = false; });
@@ -4808,10 +4820,17 @@ class _AuthGateState extends State<AuthGate> {
           FirebaseAuth.instance.currentUser?.uid != user.uid) return;
       _MyAppState.instance?._flushPendingLink();
       unawaited(_requestNotificationPermission(user.uid));
-      await MayaJaalAccount.syncUserToRTDB(user);
+      unawaited(SecurityGuard.postLoginDeviceChecks(user.uid, user.email ?? ''));
+      // Profile metadata and API-key loading are independent of first paint.
+      // Preserve their existing order, but don't let a stalled sync block the key.
+      try {
+        await MayaJaalAccount.syncUserToRTDB(user).timeout(const Duration(seconds: 12));
+      } catch (_) {}
       if (!mounted || generation != _generation ||
-          FirebaseAuth.instance.currentUser?.uid != user.uid) return;
-      await MayaJaalAccount.loadApiKey();
+          !_mayaAuthorized(user.uid)) return;
+      try {
+        await MayaJaalAccount.loadApiKey().timeout(const Duration(seconds: 12));
+      } catch (_) {}
     });
   }
 
@@ -4998,6 +5017,7 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Future<void> _handleGoogle() async {
+    if (_loading) return;
     SoundService.playClick();
     setState(() {
       _loading = true;
@@ -5014,9 +5034,14 @@ class _LoginScreenState extends State<LoginScreen>
       if (!mounted) return;
       widget.onLoginSuccess?.call();
     } on FirebaseAuthException catch (e) {
-      if (mounted) setState(() => _error = '❌ ${e.message ?? _fbError(e.code)}');
+      if (mounted) setState(() => _error = '❌ ${e.message ?? _fbError(e.code)} (${e.code})');
+    } on TimeoutException {
+      if (mounted) setState(() => _error = 'Google authentication timed out. Please retry. (AUTH-05)');
+    } on PlatformException catch (e) {
+      if (mounted) setState(() => _error = 'Google sign-in failed (${e.code}). Please retry.');
     } catch (e) {
-      if (mounted) setState(() => _error = '❌ $e');
+      debugPrint('MayaAuth: interactive sign-in ${e.runtimeType}');
+      if (mounted) setState(() => _error = 'Sign-in unavailable. Please retry. (AUTH-06)');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
