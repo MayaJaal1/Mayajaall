@@ -6,6 +6,7 @@ name: Build MayaJaal APK
     - fix/playback-v17
     - fix/playback-v18
     - telegram-native-playback
+    - qa/mayajaal-notifications-playback
   workflow_dispatch:
     inputs:
       update_mode:
