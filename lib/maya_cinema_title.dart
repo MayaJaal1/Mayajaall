@@ -58,8 +58,8 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       if (!mounted || !identical(session, _earlyPlayback) || session.isDisposed) return;
       final video = session.previewController?.videoPlayerController?.value;
       final size = video?.size;
-      final duration = (video?.duration ?? Duration.zero) > Duration.zero
-          ? video!.duration : media.duration;
+      final decoderDuration = video?.duration ?? Duration.zero;
+      final duration = decoderDuration > Duration.zero ? decoderDuration : media.duration;
       setState(() {
         _preparedFactsReady = true;
         _preparedSize = media.fileSizeBytes > 0
