@@ -89,7 +89,11 @@ class _UniversalPlayerState extends State<UniversalPlayer> with WidgetsBindingOb
     try {
       await controller.initialize().timeout(const Duration(seconds: 20));
       if (!mounted || !identical(_native, controller)) return false;
-      await controller.play();
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (!_canBackgroundPlayback || _backgroundPlayback ||
+          lifecycle == null || lifecycle == AppLifecycleState.resumed) {
+        await controller.play();
+      }
       return mounted && identical(_native, controller);
     } catch (_) {
       return false;
@@ -98,7 +102,7 @@ class _UniversalPlayerState extends State<UniversalPlayer> with WidgetsBindingOb
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.paused && state != AppLifecycleState.hidden) return;
+    if (!_canBackgroundPlayback || (state != AppLifecycleState.paused && state != AppLifecycleState.hidden)) return;
     if (_backgroundPlayback && _canBackgroundPlayback && !_useWeb) return;
     final controller = _native;
     if (controller != null && controller.value.isInitialized && controller.value.isPlaying) {
