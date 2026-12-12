@@ -9,6 +9,7 @@ name: Build MayaJaal APK
     - feat/system-foundation-2050
     - feat/system-foundation-2050-phase2
     - feat/system-foundation-2050-phase3
+    - feat/system-foundation-2050-phase4
   workflow_dispatch:
     inputs:
       update_mode:
