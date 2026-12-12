@@ -56,6 +56,13 @@ void main() {
     });
   });
 
+  testWidgets('device authentication bridge reports capability without prompting', (tester) async {
+    await tester.runAsync(() async {
+      const channel = MethodChannel('mayajaal/system');
+      expect(await channel.invokeMethod<bool>('deviceAuthAvailable'), isA<bool>());
+    });
+  });
+
   testWidgets('current MayaGram TDLib plugin can load its Android native library', (tester) async {
     await tester.runAsync(() async {
       await TdPlugin.initialize();
