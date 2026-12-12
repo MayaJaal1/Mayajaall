@@ -4,7 +4,7 @@ on:
     branches: [feature/future-media-foundation]
   pull_request:
     branches: [main]
-    paths: ['lib/maya_watch_progress.dart', 'lib/maya_catalog_feed.dart', 'lib/maya_direct_media_policy.dart', 'lib/maya_cinema_media.dart', 'lib/maya_cinema_session.dart', 'lib/maya_media_choices.dart', 'test/maya_media_choices_test.dart', 'test/maya_direct_media_policy_test.dart', 'lib/maya_ai.dart', 'lib/universal_player.dart', 'test/maya_watch_progress_test.dart', '.github/workflows/future-media-check.yml']
+    paths: ['lib/maya_watch_progress.dart', 'lib/maya_catalog_feed.dart', 'lib/maya_direct_media_policy.dart', 'lib/maya_cinema_media.dart', 'lib/maya_cinema_session.dart', 'lib/maya_authorized_provider.dart', 'test/maya_authorized_provider_test.dart', 'lib/maya_media_choices.dart', 'test/maya_media_choices_test.dart', 'test/maya_direct_media_policy_test.dart', 'lib/maya_ai.dart', 'lib/universal_player.dart', 'test/maya_watch_progress_test.dart', '.github/workflows/future-media-check.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,8 +19,8 @@ jobs:
           channel: stable
       - run: flutter pub get
       - run: |
-          for file in lib/maya_watch_progress.dart lib/maya_ai.dart lib/universal_player.dart lib/maya_catalog_data.dart lib/maya_direct_media_policy.dart lib/maya_cinema_media.dart lib/maya_cinema_session.dart lib/maya_media_choices.dart; do
+          for file in lib/maya_watch_progress.dart lib/maya_ai.dart lib/universal_player.dart lib/maya_catalog_data.dart lib/maya_direct_media_policy.dart lib/maya_cinema_media.dart lib/maya_cinema_session.dart lib/maya_media_choices.dart lib/maya_authorized_provider.dart; do
             dart analyze "$file" || exit 1
           done
       - run: dart analyze lib/maya_ai.dart lib/maya_subtitles.dart
-      - run: flutter test test/maya_watch_progress_test.dart test/maya_subtitles_test.dart test/maya_direct_media_policy_test.dart test/maya_media_choices_test.dart test/maya_cinema_probe_test.dart
+      - run: flutter test test/maya_watch_progress_test.dart test/maya_subtitles_test.dart test/maya_direct_media_policy_test.dart test/maya_media_choices_test.dart test/maya_cinema_probe_test.dart test/maya_authorized_provider_test.dart
