@@ -382,7 +382,7 @@ class _UniversalPlayerState extends State<UniversalPlayer> with WidgetsBindingOb
       body: Column(
         children: [
           Expanded(
-            child: _native != null && !_useWeb
+            child: _nativeReady != null && !_useWeb
                 ? _nativePlayer()
                 : embed == null
                 ? const Center(child: Text('Invalid HTTPS player URL'))
