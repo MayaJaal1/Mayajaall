@@ -4490,6 +4490,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     final previousUid = _authorizedUid;
     _authorizedUid = uid;
     _mayaSetPlaybackAccount(uid);
+    unawaited(MayaDownloads._refreshTransferNotice());
     if (previousUid != null) _pendingMayaPushData = null;
     _noticeInbox.value = null;
     _mayaPushSyncedUid = null;
@@ -16901,6 +16902,48 @@ class MayaPublicDownloads {
 
 class MayaDownloads {
   static final jobs = ValueNotifier<List<MayaDownload>>([]);
+  static Timer? _transferNoticeTimer;
+  static bool _transferNoticeBusy = false;
+  static const _transferBridge = MethodChannel('mayajaal/system');
+
+  static void _trackTransferNotice() {
+    if (!Platform.isAndroid) return;
+    _transferNoticeTimer ??= Timer.periodic(const Duration(seconds: 2),
+        (_) => unawaited(_refreshTransferNotice()));
+    unawaited(_refreshTransferNotice());
+  }
+
+  static Future<void> _refreshTransferNotice() async {
+    if (!Platform.isAndroid || _transferNoticeBusy) return;
+    _transferNoticeBusy = true;
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      final prefs = await SharedPreferences.getInstance();
+      final active = uid != null && _mayaAuthorized(uid) &&
+          prefs.getBool('maya_active_download_service_v1') != false
+          ? jobs.value.where((j) => j.uid == uid && !j.failed && !j.cancelled).toList()
+          : <MayaDownload>[];
+      if (active.isEmpty) {
+        await _transferBridge.invokeMethod<bool>('transferProgress', {'count': 0, 'progress': -1});
+        if (jobs.value.every((j) => j.failed || j.cancelled)) {
+          _transferNoticeTimer?.cancel();
+          _transferNoticeTimer = null;
+        }
+      } else {
+        final known = active.every((j) => j.progress != null && j.progress!.isFinite);
+        final progress = known
+            ? (active.fold<double>(0, (sum, j) => sum + j.progress!) / active.length * 100).round().clamp(0, 100).toInt()
+            : -1;
+        await _transferBridge.invokeMethod<bool>('transferProgress', {'count': active.length, 'progress': progress});
+      }
+    } catch (_) {
+      // Existing APK bases and restricted devices can continue ordinary downloads.
+      _transferNoticeTimer?.cancel();
+      _transferNoticeTimer = null;
+    } finally {
+      _transferNoticeBusy = false;
+    }
+  }
 
   static Future<Directory> directory(String uid) async {
     final root = await getApplicationSupportDirectory();
@@ -16972,6 +17015,7 @@ class MayaDownloads {
       if (mediaContext.isNotEmpty) unawaited(MayaCinemaTransfer.cancel(id));
     };
     jobs.value = [...jobs.value, job];
+    _trackTransferNotice();
     File? partial;
     IOSink? sink;
 
@@ -17084,6 +17128,7 @@ class MayaDownloads {
       } catch (_) {}
     } finally {
       client.close(force: true);
+      unawaited(_refreshTransferNotice());
     }
   }
 
