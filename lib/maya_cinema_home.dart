@@ -422,7 +422,7 @@ class _MayaDoomPageMotion extends StatelessWidget {
   @override Widget build(BuildContext context)=>ValueListenableBuilder<double>(
     valueListenable:_mayaDoomPageTime,child:child,
     builder:(_,t,content){
-      if(t<0||t>=.94)return content!;
+      if(t<0||t>=.94)return Transform(transform:Matrix4.identity(),alignment:Alignment.center,child:content);
       final impact=_mayaDoomBump(t,.105,.052)*.65+
         _mayaDoomBump(t,.425,.085)+_mayaDoomBump(t,.72,.065)*.65;
       final pressure=_mayaDoomPush(t);
