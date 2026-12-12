@@ -1,4 +1,8 @@
 import 'dart:convert';
+import 'dart:async';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_database/firebase_database.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'maya_catalog_data.dart';
 
@@ -24,6 +28,37 @@ class MayaWatchPoint {
 
 class MayaWatchProgress {
   static Future<void> _writes=Future<void>.value();
+  // Per-account, per-title sync. Never upload signed media URL query tokens.
+  static DatabaseReference? _cloud(String owner, String key) {
+    if (FirebaseAuth.instance.currentUser?.uid != owner) return null;
+    final id = crypto.sha256.convert(utf8.encode(key)).toString();
+    return FirebaseDatabase.instance.ref('users/$owner/watchProgressV2/$id');
+  }
+  static Future<MayaWatchPoint?> _syncedPoint(String owner, String key, MayaWatchPoint? local) async {
+    try {
+      final ref = _cloud(owner,key);
+      if(ref == null) return local;
+      final snap = await ref.get().timeout(const Duration(seconds:2));
+      if(FirebaseAuth.instance.currentUser?.uid != owner) return local;
+      final remote = MayaWatchPoint.parse(snap.value);
+      return remote != null && (local == null || remote.updated > local.updated) ? remote : local;
+    } catch (_) { return local; }
+  }
+  static Future<void> _publish(String owner, String key, MayaWatchPoint point) async {
+    try {
+      final ref = _cloud(owner,key);
+      if(ref == null || point.source.scheme != 'https' || point.source.userInfo.isNotEmpty) return;
+      final safe = MayaWatchPoint(source:Uri.parse(identity(point.source)),position:point.position,
+        duration:point.duration,audio:point.audio,updated:point.updated);
+      await ref.runTransaction((raw) {
+        if(FirebaseAuth.instance.currentUser?.uid != owner) return Transaction.abort();
+        final previous = MayaWatchPoint.parse(raw);
+        if(previous != null && previous.updated >= safe.updated) return Transaction.abort();
+        return Transaction.success(safe.toJson());
+      },applyLocally:false).timeout(const Duration(seconds:8));
+    } catch (_) { /* Local progress remains available. */ }
+  }
+
   static String identity(Uri source){
     source=MayaCatalogSource.canonicalUri(source);
     final parameters={for(final key in source.host=='7reels.cc'?['s','e']:['season','episode'])if(source.queryParameters.containsKey(key))key:source.queryParameters[key]!};
@@ -67,7 +102,10 @@ class MayaWatchProgress {
     }catch(_){}
     return {};
   }
-  static Future<MayaWatchPoint?> episode(String owner,Uri source) async=>MayaWatchPoint.parse((await _read(owner))['episode:${identity(source)}']);
+  static Future<MayaWatchPoint?> episode(String owner,Uri source) async {
+    final key='episode:${identity(source)}';
+    return _syncedPoint(owner,key,MayaWatchPoint.parse((await _read(owner))[key]));
+  }
   static String _root(Map<String,dynamic> data,Uri source){
     var root=family(source);final seen=<String>{root};
     for(var i=0;i<8;i++){
@@ -77,7 +115,8 @@ class MayaWatchProgress {
     return root;
   }
   static Future<MayaWatchPoint?> last(String owner,Uri source) async{
-    final data=await _read(owner);return MayaWatchPoint.parse(data['series:${_root(data,source)}']);
+    final data=await _read(owner);final key='series:${_root(data,source)}';
+    return _syncedPoint(owner,key,MayaWatchPoint.parse(data[key]));
   }
   static Future<String> audio(String owner,Uri source) async{
     final data=await _read(owner);return '${data['audio:${_root(data,source)}']??''}';
@@ -107,8 +146,15 @@ class MayaWatchProgress {
       if(data.containsKey('audio:$previous'))'audio:$canonical':data['audio:$previous'],
     };
   });
-  static Future<void> save(String owner,MayaWatchPoint point)=>_mutate(owner,(data)=>{
-    'episode:${identity(point.source)}':point.toJson(),'series:${_root(data,point.source)}':point.toJson(),
-    if(point.audio.isNotEmpty)'audio:${_root(data,point.source)}':point.audio,
-  });
+  static Future<void> save(String owner,MayaWatchPoint point) async {
+    var seriesKey = '';
+    final episodeKey='episode:${identity(point.source)}';
+    await _mutate(owner,(data) {
+      seriesKey='series:${_root(data,point.source)}';
+      return {episodeKey:point.toJson(),seriesKey:point.toJson(),
+        if(point.audio.isNotEmpty)'audio:${_root(data,point.source)}':point.audio};
+    });
+    unawaited(_publish(owner,episodeKey,point));
+    unawaited(_publish(owner,seriesKey,point));
+  }
 }
