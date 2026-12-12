@@ -62,6 +62,17 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
     return 'Not allowed / not available';
   }
 
+  Future<void> _openSystem(String page) async {
+    try {
+      final opened = await const MethodChannel('mayajaal/system')
+          .invokeMethod<bool>('openSettings', page);
+      if (opened == true) return;
+    } catch (_) {
+      // Existing OTA bases may not have the new native channel.
+    }
+    await openAppSettings();
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -112,11 +123,39 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
             onTap: () => showMayaPushDiagnostics(context),
           ),
           ListTile(
+            leading: const Icon(Icons.notifications_outlined),
+            title: const Text('Android notification settings'),
+            subtitle: const Text('Allow alerts, sounds and lock screen visibility'),
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('notifications'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.link),
+            title: const Text('Open by default'),
+            subtitle: const Text('Manage supported MayaJaal links'),
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('links'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.picture_in_picture_alt),
+            title: const Text('Picture-in-picture'),
+            subtitle: const Text('Manage Android floating video access'),
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('pip'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.system_update),
+            title: const Text('Install app updates'),
+            subtitle: const Text('Manage installation permission for website APK updates'),
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('updates'),
+          ),
+          ListTile(
             leading: const Icon(Icons.settings_outlined),
             title: const Text('Android app information'),
             subtitle: const Text('Battery, storage, data, links and special access'),
             trailing: const Icon(Icons.open_in_new),
-            onTap: () => openAppSettings(),
+            onTap: () => _openSystem('app'),
           ),
         ],
       ),
