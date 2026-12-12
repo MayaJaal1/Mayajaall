@@ -8,6 +8,7 @@ import 'maya_catalog_data.dart';
 import 'maya_catalog_player_script.dart';
 import 'maya_cinema_links.dart';
 import 'maya_cinema_media.dart';
+import 'maya_authorized_provider.dart';
 import 'maya_cinema_observer.dart';
 import 'maya_playback_sources.dart';
 
@@ -47,6 +48,15 @@ class MayaCinemaSession with WidgetsBindingObserver {
     }());
     return session;
   }
+  /// Used by licensed provider integrations once their documented API is
+  /// configured. The provider returns a fresh, authorized playback URL.
+  static Future<MayaCinemaSession> prepareAuthorizedProvider(
+    Uri source, MayaAuthorizedProvider provider, String assetId,
+  ) async {
+    final media = await provider.resolve(assetId);
+    return prepareAuthorizedDirect(source, media);
+  }
+
   static final _sessions = <String, MayaCinemaSession>{};
   static final _workingServers=<String,String>{};
   static final _serverTiming=<String,({int ms,DateTime at})>{};
