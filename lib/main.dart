@@ -13921,13 +13921,42 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     return uri;
   }
 
-  Future<void> _openPublisherPlayback() async {
+  bool _openingPublisherPlayback = false;
+
+  Future<void> _openPublisherPlayback({bool external = false}) async {
     final page = _publicPublisherPage;
-    if (page == null || !mounted || !_hasError) return;
+    if (page == null || !mounted || _openingPublisherPlayback || _pipRequested) return;
+    final preparing = _cinemaPreparation;
+    if (!_hasError && (preparing == null || preparing.isCompleted)) return;
+    setState(() => _openingPublisherPlayback = true);
+    if (preparing != null && !preparing.isCompleted) {
+      // The user chose to stop waiting. Invalidate outstanding native work
+      // before opening the normal publisher page.
+      ++_playbackAttempt;
+      _cinemaSession?.dispose();
+      _cinemaSession = null;
+      preparing.complete(null);
+      _cinemaPreparation = null;
+      _qualityUrl = null;
+      _playbackHeaders = const {};
+      _playbackFormat = '';
+      setState(() {
+        _hasError = true;
+        _streamError = 'Native preparation stopped. Retry or open the original source.';
+      });
+    }
     _catalogWatchClock.interrupt();
     _sourceWatchClock.reset();
-    // No external playback is counted as MayaJaal watch time.
-    await _mayaOpenOfficialLink(context, page);
+    try {
+      // Standard browser UI, no injected scripts, copied cookies, tokens
+      // or access-control workarounds. Publisher controls the playback.
+      if (!external && await launchUrl(page, mode: LaunchMode.inAppBrowserView)) return;
+      if (mounted) await _mayaOpenOfficialLink(context, page);
+    } catch (_) {
+      if (mounted) await _mayaOpenOfficialLink(context, page);
+    } finally {
+      if (mounted) setState(() => _openingPublisherPlayback = false);
+    }
   }
 
   Widget _buildUnifiedPlayback() {
@@ -13938,7 +13967,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       return ValueListenableBuilder<String>(
         valueListenable: session.status,
         builder: (_, status, __) => ColoredBox(
-          color: AppThemes.kBg, child: ProfessionalLoader(message: status)),
+          color: AppThemes.kBg,
+          child: Column(
+            children: [
+              Expanded(child: ProfessionalLoader(message: status)),
+              if (_publicPublisherPage != null && !_pipRequested)
+                TextButton.icon(
+                  onPressed: _openingPublisherPlayback ? null : () => _openPublisherPlayback(),
+                  icon: const Icon(Icons.open_in_new),
+                  label: const Text('Open original player'),
+                ),
+            ],
+          )),
       );
     }
     if (_hasError)
@@ -13959,10 +13999,16 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 children: [
                   TextButton.icon(onPressed: _retryVideo,
                     icon: const Icon(Icons.refresh), label: const Text('Retry')),
-                  if (_publicPublisherPage != null && !_pipRequested)
-                    TextButton.icon(onPressed: _openPublisherPlayback,
+                  if (_publicPublisherPage != null && !_pipRequested) ...[
+                    FilledButton.tonalIcon(
+                      onPressed: _openingPublisherPlayback ? null : () => _openPublisherPlayback(),
+                      icon: const Icon(Icons.public),
+                      label: const Text('Original player')),
+                    TextButton.icon(
+                      onPressed: _openingPublisherPlayback ? null : () => _openPublisherPlayback(external: true),
                       icon: const Icon(Icons.open_in_new),
-                      label: const Text('Open source in browser')),
+                      label: const Text('Browser')),
+                  ],
                 ],
               ),
             ],
