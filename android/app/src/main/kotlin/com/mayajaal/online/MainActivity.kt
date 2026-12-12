@@ -81,6 +81,19 @@ class MainActivity : FlutterActivity() {
                 } else if (call.method == "enableShortcuts") {
                     try { result.success(enableMayaShortcuts()) }
                     catch (_: Exception) { result.error("SHORTCUTS", "Launcher shortcuts unavailable", null) }
+                } else if (call.method == "transferProgress") {
+                    val count = call.argument<Int>("count") ?: 0
+                    val progress = call.argument<Int>("progress") ?: -1
+                    try {
+                        val transfer = Intent(this, MayaTransferService::class.java)
+                            .setAction(MayaTransferService.UPDATE)
+                            .putExtra("count", count)
+                            .putExtra("progress", progress)
+                        if (count <= 0) stopService(transfer)
+                        else if (Build.VERSION.SDK_INT >= 26) startForegroundService(transfer)
+                        else startService(transfer)
+                        result.success(true)
+                    } catch (_: Exception) { result.success(false) }
                 } else if (call.method == "deviceAuthAvailable") {
                     result.success(getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure)
                 } else if (call.method == "confirmDeviceAuth") {
@@ -427,6 +440,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        stopService(Intent(this, MayaTransferService::class.java))
         completePhoneHint(null)
         deviceAuthCancel?.cancel()
         completeDeviceAuth(false)
