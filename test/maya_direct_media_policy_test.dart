@@ -1,0 +1,43 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mayajaal/maya_direct_media_policy.dart';
+
+void main() {
+  test('approved HTTP MP4 or HLS upgrades without changing the media path', () {
+    for (final extension in ['mp4', 'm3u8']) {
+      final url = 'http://media.example.org:80/public/my%20video.$extension';
+      final result = MayaDirectMediaPolicy.candidates(url);
+      expect(result, [Uri.parse('https://media.example.org/public/my%20video.$extension')]);
+    }
+  });
+
+  test('only an exact configured media host can fall back to public HTTP MP4', () {
+    const hosts = {'media.example.org'};
+    final result = MayaDirectMediaPolicy.candidates(
+      'http://media.example.org/public/a.mp4', cleartextHosts: hosts);
+    expect(result.map((u) => u.scheme), ['https', 'http']);
+    expect(MayaDirectMediaPolicy.candidates(
+      'http://sub.media.example.org/public/a.mp4', cleartextHosts: hosts).length, 1);
+    expect(MayaDirectMediaPolicy.candidates(
+      'http://media.example.org/public/a.m3u8', cleartextHosts: hosts).length, 1);
+  });
+
+  test('reject cleartext credentials, query tokens, private literals and non-media URLs', () {
+    for (final input in [
+      'http://name:password@media.example.org/a.mp4',
+      'http://media.example.org/a.mp4?token=secret',
+      'http://media.example.org/a.mp4#fragment',
+      'http://127.0.0.1/a.mp4',
+      'http://media.local/a.mp4',
+      'http://media.example.org:8080/a.mp4',
+      'http://media.example.org/login',
+      'ftp://media.example.org/a.mp4',
+    ]) {
+      expect(MayaDirectMediaPolicy.candidates(input), isEmpty, reason: input);
+    }
+  });
+
+  test('existing approved HTTPS media query remains unchanged', () {
+    final url = Uri.parse('https://media.example.org/a.mp4?token=abc');
+    expect(MayaDirectMediaPolicy.candidates(url.toString()), [url]);
+  });
+}
