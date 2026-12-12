@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:http/http.dart' as http;
 import 'maya_cinema_media.dart';
 
 /// The caller must implement a documented publisher API and configure its
@@ -18,8 +20,28 @@ class MayaAuthorizedProvider {
     if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(assetId)) {
       throw const MayaCinemaSourceException('Invalid provider asset identifier.');
     }
-    final data = await fetchPlayback(assetId).timeout(const Duration(seconds: 12));
+    Map<String, dynamic> data;
+    try {
+      data = await fetchPlayback(assetId).timeout(const Duration(seconds: 12));
+    } on TimeoutException {
+      throw const MayaCinemaSourceException('Provider API timed out. Please retry.');
+    } catch (_) {
+      // Transport exceptions may include signed URLs or request credentials.
+      throw const MayaCinemaSourceException('Provider API could not prepare playback.');
+    }
     return validate(data);
+  }
+
+  /// Verify the response body, not merely the API's advertised file type.
+  /// Only configured CDN origins may be requested during this probe.
+  Future<MayaCinemaMedia> resolveVerified(String assetId, {http.Client? client}) async {
+    final media = await resolve(assetId);
+    final verified = await MayaCinemaProbe.verify(media,
+      client: client, allowedHosts: mediaHosts);
+    if (media.format != verified.format) {
+      throw const MayaCinemaSourceException('Provider returned an unexpected media format.');
+    }
+    return verified;
   }
 
   /// Internal normalized contract; not a claim about any external API schema.
