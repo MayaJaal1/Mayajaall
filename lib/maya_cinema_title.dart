@@ -260,6 +260,19 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
                 ],
               )),
             ])),
+            if (MayaCinemaMedia.publicHttps(title.uri))
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+                child: Row(children: [
+                  const Icon(Icons.language, size: 17, color: Colors.white54),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(
+                    'Catalog source: ${title.uri.host}',
+                    key: const ValueKey('cinema_catalog_source'),
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  )),
+                ]),
+              ),
             if (_loading) const Padding(
               padding: EdgeInsets.all(20), child: LinearProgressIndicator(minHeight: 2)),
             if (_error.isNotEmpty) _CinemaMessage(
