@@ -147,6 +147,26 @@ class MayaCatalogProviders {
     return MayaCatalogPage(items: found.values.toList(), page: page,
       nextPage: next == null ? null : page + 1);
   }
+  /// Published direct playback links can be upgraded to HTTPS without
+  /// relaxing the existing checks for page URLs, credentials or redirects.
+  static Uri? publishedPlaybackUri(String? raw, Uri base) {
+    final secure = publicMediaUri(raw, base);
+    if (secure != null || raw == null || raw.length > 8192 ||
+        raw.contains(RegExp(r'[\r\n\x00]'))) return secure;
+    try {
+      final legacy = base.resolve(raw);
+      if (legacy.scheme != 'http') return null;
+      final candidates = MayaDirectMediaPolicy.candidates(legacy.toString());
+      for (final candidate in candidates) {
+        if (candidate.scheme == 'https') {
+          return publicMediaUri(candidate.toString(), base);
+        }
+      }
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
   static Uri? publicMediaUri(String? raw, Uri base) {
     if (raw == null || raw.isEmpty || raw.contains(RegExp(r'[\r\n\x00]'))) return null;
     final uri = base.resolve(raw);
@@ -175,14 +195,16 @@ class MayaCatalogProviders {
     void addDownload(String label, Uri target) {
       if (!downloads.any((d) => d.uri == target)) downloads.add(MayaCatalogDownload(label, target));
     }
-    void addServer(Uri? target, {bool file = false}) {
+    void addServer(Uri? target, {bool file = false, bool playbackOnly = false}) {
       if (target == null || !seen.add(target.toString()) ||
           RegExp(r'youtube|youtu\.be|doubleclick|googletag|facebook|telegram|t\.me').hasMatch(target.host)) return;
       servers.add(MayaCatalogServer(servers.length, 'Source ${servers.length + 1}', target, direct: direct(target)));
-      if (file || (direct(target) && !target.path.endsWith('.m3u8'))) addDownload('Video ${downloads.length + 1}', target);
+      if (!playbackOnly && (file || (direct(target) && !target.path.endsWith('.m3u8')))) addDownload('Video ${downloads.length + 1}', target);
     }
     for (final node in doc.querySelectorAll('video[src],video source[src],iframe[src]:not(#trailerIframeUnique),[data-embed]')) {
-      addServer(publicMediaUri(node.attributes['src'] ?? node.attributes['data-embed'], uri));
+      final raw = node.attributes['src'] ?? node.attributes['data-embed'];
+      final target = publishedPlaybackUri(raw, uri);
+      addServer(target, playbackOnly: publicMediaUri(raw, uri) == null);
     }
     if(uri.host=='7reels.cc'&&servers.length==1&&servers.first.uri.host=='vidfast.vc'){final first=servers.first;servers[0]=MayaCatalogServer(1,first.name,first.uri,direct:first.direct);}
     final selectedEpisode = int.tryParse(uri.queryParameters['episode'] ?? uri.queryParameters['e'] ?? '');
