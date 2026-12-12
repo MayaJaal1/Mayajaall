@@ -115,14 +115,22 @@ String mayaPremiereArtworkKey(String title) =>
     .replaceFirst(RegExp(r'^[^\p{L}\p{N}\[(]+',unicode:true),'').trim();
   final technical=RegExp(r'(?<![\p{L}\p{N}])(?:[1-9]\d{2,3}p|[248]k|S\d{1,3}(?:[ ._-]*E(?:P)?\d{1,4})?|Season[ ._-]*\d+|Episodes?[ ._-]*\d+|Ep[ ._-]*\d+|\d{1,2}x\d{1,4}|WEB[ ._-]?(?:DL|Rip)|Blu[ ._-]*Ray|HDTC|HDTS|HDRip|DVDRip|x26[45]|HEVC)(?![\p{L}\p{N}])',unicode:true,caseSensitive:false).firstMatch(name);
   if(technical!=null&&technical.start>0)name=name.substring(0,technical.start);
+  // Release captions often append language pairs and audio codec tags before
+  // the first resolution marker. A bracketed release year followed by a
+  // recognizable media suffix is not part of the title.
+  final releaseLabel=RegExp(r'[\s._]*\(((?:19|20)\d{2})\)[\s._-]*(?=(?:[\[(]\s*)?(?:Hindi|English|Tamil|Telugu|Malayalam|Kannada|Japanese|Korean|Chinese|Bengali|Marathi|Punjabi|Gujarati|Dual[ ._-]*Audio|Multi[ ._-]*Audio|DD(?:P)?[ ._-]*[257]|AAC|DTS|Hollywood[ ._-]*Movie|Bollywood[ ._-]*Movie|ESub)\b)',caseSensitive:false).firstMatch(name);
   final explicit=row['year']?.toString().trim()??'';
+  if(releaseLabel!=null&&releaseLabel.start>0&&
+      (explicit.isEmpty||explicit==releaseLabel.group(1))){
+    name=name.substring(0,releaseLabel.start).trim()+' ('+releaseLabel.group(1)!+')';
+  }
   final hasYear=RegExp(r'^(?:19|20)\d{2}$').hasMatch(explicit);
   final years=RegExp(r'(?<!\d)((?:19|20)\d{2})(?!\d)').allMatches(name).toList();
   final release=years.isEmpty?null:years.last;
   // A title consisting of a year (e.g. 2012) is still a title.
   final before=release==null?'':name.substring(0,release.start).replaceAll(RegExp(r'[^\p{L}\p{N}]',unicode:true),'');
   final suffix=release!=null&&before.isNotEmpty&&(!hasYear||release.group(1)==explicit)
-    && RegExp(r'^[\s()._\[\]–—-]*(?:(?:Hindi|English|Tamil|Telugu|Malayalam|Kannada|Japanese|Korean|Chinese|Mandarin|Cantonese|Bengali|Marathi|Punjabi|Gujarati|Odia|Urdu|Bhojpuri|Assamese|Spanish|French|German|Russian|Arabic|Thai|Indonesian|Italian|Portuguese|Turkish|Vietnamese|Dual[ ._-]*Audio|Multi[ ._-]*Audio|Original|Dubbed|Clean|Line|Audio|Subbed|ESub|HC[ ._-]*ESub)(?:[\s()._\[\]–—-]*))*$',caseSensitive:false).hasMatch(name.substring(release.end));
+    && RegExp(r'^[\s()._\[\]+&–—-]*(?:(?:Hindi|English|Tamil|Telugu|Malayalam|Kannada|Japanese|Korean|Chinese|Mandarin|Cantonese|Bengali|Marathi|Punjabi|Gujarati|Odia|Urdu|Bhojpuri|Assamese|Spanish|French|German|Russian|Arabic|Thai|Indonesian|Italian|Portuguese|Turkish|Vietnamese|Dual[ ._-]*Audio|Multi[ ._-]*Audio|Original|Dubbed|Clean|Line|Audio|Subbed|ESub|HC[ ._-]*ESub)(?:[\s()._\[\]+&–—-]*))*$',caseSensitive:false).hasMatch(name.substring(release.end));
   final year=hasYear?explicit:suffix?release.group(1)!:'';
   if(suffix)name=name.substring(0,release.start);
   name=name.replaceAll(RegExp(r'[._]+'),' ')
@@ -134,7 +142,7 @@ String mayaPremiereArtworkKey(String title) =>
 String? mayaPremierePosterUrl(Iterable<Map<String,dynamic>> candidates, Map<String,dynamic> row) {
   final target=mayaPremiereArtworkQuery(row);
   final name=mayaPremiereArtworkKey(target.title);
-  if(name.length<3)return null;
+  if(name.length<2)return null;
   final matches=<({String year,String url})>[];
   for(final candidate in candidates){
     final query=mayaPremiereArtworkQuery(candidate);
