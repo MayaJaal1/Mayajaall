@@ -272,7 +272,7 @@ Future<bool> _mayaSyncPhonePush(
 
 void _mayaResumePhonePush(String uid) {
   unawaited(
-    _mayaSyncPhonePush(uid).then<void>(
+    _mayaSyncPhonePush(uid, askOnce: true).then<void>(
       (_) {},
       onError: (Object error) {
         _mayaPushLogin = 'Connection error: ' + error.runtimeType.toString();
