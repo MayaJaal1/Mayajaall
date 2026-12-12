@@ -2458,8 +2458,7 @@ class MayaJaalAccount {
     try {
       if (!SecurityGuard.isGmailOnly(user.email)) return;
       final ref = _rtdb.child('users/${user.uid}');
-      final snap = await ref.once();
-      final data = snap.snapshot.value as Map?;
+      if (FirebaseAuth.instance.currentUser?.uid != user.uid) return;
 
       final updates = <String, dynamic>{
         'email': (user.email ?? '').toLowerCase(),
@@ -2471,18 +2470,9 @@ class MayaJaalAccount {
         'deviceHash': await DeviceIdHelper.getHash(),
       };
 
-      if (data == null) {
-        updates['createdAt'] = DateTime.now().millisecondsSinceEpoch;
-        updates['subscribersCount'] = 0;
-        updates['dashboard'] = {
-          'totalLinks': 0,
-          'totalViews': 0,
-          'todayViews': 0,
-          'viewsByDay': {},
-          'linksByDay': {},
-        };
-      }
-
+      // Login sync updates identity metadata only. Never initialize or reset
+      // creator counters, dashboard, wallet, or histories from the client.
+      if (FirebaseAuth.instance.currentUser?.uid != user.uid) return;
       await ref.update(updates);
     } catch (e) {
       debugPrint('RTDB sync error: $e');
@@ -2716,13 +2706,17 @@ class MayaJaalAccount {
     }
   }
 
-  static Stream<Map<String, dynamic>> getDashboardStream() {
-    if (cachedUid == null) return const Stream.empty();
-    return _rtdb.child('users/$cachedUid/dashboard').onValue.map((event) {
-      final val = event.snapshot.value;
-      if (val == null || val is! Map) return <String, dynamic>{};
-      return Map<String, dynamic>.from(val);
-    });
+  static Stream<Map<String, dynamic>> getDashboardStream() async* {
+    final uid = cachedUid;
+    if (uid == null) return;
+    while (cachedUid == uid && FirebaseAuth.instance.currentUser?.uid == uid) {
+      // Use the same authenticated, UID-checked read as Creator Stats.
+      // Never write counters or balances from this display.
+      final data = await getDashboard();
+      if (cachedUid != uid || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      yield data;
+      await Future<void>.delayed(const Duration(seconds: 20));
+    }
   }
 
   static Future<List<Map<String, dynamic>>> getUserLinks({
@@ -5798,6 +5792,9 @@ class _LivePulseCardState extends State<LivePulseCard>
   final List<double> _viewHistory = [];
   final List<double> _linkHistory = [];
 
+  String? _statsUid;
+  Stream<Map<String, dynamic>>? _statsStream;
+  Map<String, dynamic> _lastStats = {};
   int _prevViews = -1;
   int _prevLinks = -1;
 
@@ -5834,14 +5831,25 @@ class _LivePulseCardState extends State<LivePulseCard>
     final uid = MayaJaalAccount.cachedUid;
     if (uid == null) return const SizedBox.shrink();
 
+    if (_statsUid != uid) {
+      _statsUid = uid;
+      _statsStream = MayaJaalAccount.getDashboardStream();
+      _lastStats = {};
+      _viewHistory.clear();
+      _linkHistory.clear();
+      _prevViews = -1;
+      _prevLinks = -1;
+    }
     return StreamBuilder<Map<String, dynamic>>(
-      stream: MayaJaalAccount.getDashboardStream(),
+      key: ValueKey(uid),
+      stream: _statsStream,
       builder: (context, snapshot) {
-        final data = snapshot.data ?? {};
-        final totalViews = int.tryParse('${data['totalViews'] ?? 0}') ?? 0;
-        final totalLinks = int.tryParse('${data['totalLinks'] ?? 0}') ?? 0;
-
-        if (snapshot.hasData) _pushTelemetry(totalViews, totalLinks);
+        final incoming = snapshot.data;
+        final fresh = incoming?['statsVerified'] == true;
+        if (fresh) _lastStats = incoming!;
+        final totalViews = int.tryParse('${_lastStats['totalViews']}');
+        final totalLinks = int.tryParse('${_lastStats['totalLinks']}');
+        if (fresh && totalViews != null && totalLinks != null) _pushTelemetry(totalViews, totalLinks);
 
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -5935,7 +5943,7 @@ class _LivePulseCardState extends State<LivePulseCard>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '$totalLinks',
+                        totalLinks?.toString() ?? '—',
                         style: const TextStyle(
                           color: AppThemes.kGreen,
                           fontSize: 18,
@@ -5956,7 +5964,7 @@ class _LivePulseCardState extends State<LivePulseCard>
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        '$totalViews',
+                        totalViews?.toString() ?? '—',
                         style: const TextStyle(
                           color: AppThemes.kNeonCyan,
                           fontSize: 18,
@@ -5976,7 +5984,12 @@ class _LivePulseCardState extends State<LivePulseCard>
                 ],
               ),
               const SizedBox(height: 10),
-              if (_viewHistory.length < 2)
+              if (!fresh)
+                Text(snapshot.connectionState == ConnectionState.waiting
+                  ? 'Loading account stats…'
+                  : _lastStats.isNotEmpty ? 'Last verified stats · reconnecting' : 'Account stats unavailable · retrying',
+                  style: const TextStyle(color: Color(0xFFA0B0A7), fontSize: 11))
+              else if (_viewHistory.length < 2)
                 const Text('Trend appears as verified activity changes.',
                   style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 11))
               else ClipRRect(
