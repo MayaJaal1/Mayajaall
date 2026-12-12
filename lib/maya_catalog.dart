@@ -2316,7 +2316,391 @@ class _PremierePublicArtworkCache {
     return Directory(root.path+'/maya_public_artwork_v1').create(recursive:true);
   }();
   static bool allowed(Uri? u)=>u!=null&&u.scheme=='https'&&u.port==443&&u.userInfo.isEmpty&&!u.hasQuery&&!u.hasFragment&&
-    ((u.host=='image.tmdb.org'&&RegExp(r'^/t/p/(?:w\d+|original)/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(u.path))||
+    ((const {'m.media-amazon.com','images-na.ssl-images-amazon.com'}.contains(u.host)&&RegExp(r'^/images/M/[A-Za-z0-9_@.,%+-]+\.(?:jpg|jpeg|png|webp)&&RegExp(r'^/t/p/(?:w\d+|original)/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(u.path))||
+    (u.host=='static.tvmaze.com'&&RegExp(r'^/uploads/images/[A-Za-z0-9_]+/\d+/\d+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(u.path)));
+  static String _name(String key)=>crypto.sha256.convert(utf8.encode(key)).toString();
+  static Future<File> _file(String key,String ext)async=>File((await _dir()).path+'/'+_name(key)+'.'+ext);
+  static Future<Uint8List?> _read(String key,String ext,Duration age,int max)async{
+    try{
+      final file=await _file(key,ext),st=await file.stat();
+      if(st.type!=FileSystemEntityType.file||st.size<=0||st.size>max||DateTime.now().difference(st.modified)>age)return null;
+      return await file.readAsBytes();
+    }catch(_){return null;}
+  }
+  static Future<void> _write(String key,String ext,Uint8List bytes) {
+    final next=_writes.then((_)async{
+      try{
+        final file=await _file(key,ext);
+        final tmp=File(file.path+'.tmp');
+        await tmp.writeAsBytes(bytes,flush:true);
+        await tmp.rename(file.path);
+        final files=<({File file,FileStat stat})>[];
+        var total=0;
+        await for(final entry in (await _dir()).list(followLinks:false)){
+          if(entry is! File||!(entry.path.endsWith('.img')||entry.path.endsWith('.url')))continue;
+          final st=await entry.stat();
+          total+=st.size;files.add((file:entry,stat:st));
+        }
+        files.sort((a,b)=>a.stat.modified.compareTo(b.stat.modified));
+        var count=files.length;
+        for(final entry in files){
+          if(total<=_limit&&count<=400)break;
+          if(entry.file.path==file.path)continue;
+          await entry.file.delete();total-=entry.stat.size;count--;
+        }
+      }catch(_){}
+    });
+    _writes=next;return next;
+  }
+  static Future<String?> lookup(String key)async{
+    final bytes=await _read(key,'url',const Duration(hours:24),2048);
+    if(bytes==null)return null;
+    try{final url=utf8.decode(bytes);return allowed(Uri.tryParse(url))?url:null;}catch(_){return null;}
+  }
+  static Future<void> remember(String key,String url)async{
+    if(allowed(Uri.tryParse(url)))await _write(key,'url',Uint8List.fromList(utf8.encode(url)));
+  }
+  static Uri? _imageUri(String url){
+    final original=Uri.tryParse(url);
+    if(original==null||!allowed(original))return null;
+    return original.host=='image.tmdb.org'?original.replace(path:original.path.replaceFirst(RegExp(r'/t/p/[^/]+/'),'/t/p/w500/')):original;
+  }
+  static Uint8List? peekImage(String url){
+    final uri=_imageUri(url);
+    return uri==null?null:_memory[uri.toString()];
+  }
+  static void _rememberImage(String key,Uint8List data){
+    final prior=_memory.remove(key);
+    if(prior!=null)_memoryBytes-=prior.length;
+    while(_memory.isNotEmpty&&(_memory.length>=40||_memoryBytes+data.length>_memoryLimit)){
+      _memoryBytes-=_memory.remove(_memory.keys.first)!.length;
+    }
+    if(data.length<=_memoryLimit){_memory[key]=data;_memoryBytes+=data.length;}
+  }
+  static Future<Uint8List?> image(String url){
+    final uri=_imageUri(url);
+    if(uri==null)return Future.value(null);
+    final key=uri.toString();
+    final cached=_memory[key];
+    if(cached!=null){_rememberImage(key,cached);return Future.value(cached);}
+    return _pending.putIfAbsent(key,()=>_load(uri,key).then((data){
+      if(data!=null)_rememberImage(key,data);
+      return data;
+    }).whenComplete((){_pending.remove(key);}));
+  }
+  static Future<Uint8List?> _load(Uri uri,String key)async{
+    final saved=await _read(key,'img',const Duration(days:14),_maxImage);
+    if(saved!=null&&MayaPremiereThumbnailLoader.isImage(saved))return saved;
+    final client=http.Client();
+    try{
+      final request=http.Request('GET',uri)..followRedirects=false;
+      final response=await client.send(request).timeout(const Duration(seconds:8));
+      if(response.statusCode!=200||(response.contentLength??0)>_maxImage)return null;
+      final bytes=<int>[];
+      await for(final chunk in response.stream.timeout(const Duration(seconds:8))){
+        if(bytes.length+chunk.length>_maxImage)return null;
+        bytes.addAll(chunk);
+      }
+      final data=Uint8List.fromList(bytes);
+      if(!MayaPremiereThumbnailLoader.isImage(data))return null;
+      unawaited(_write(key,'img',data));
+      return data;
+    }catch(_){return null;}finally{client.close();}
+  }
+}
+
+
+Map<String,dynamic> _premiereDisplayRow(Map row) {
+  // The server is the authority for category, including explicit hashtags.
+  // Never promote an unclassified video to a series/movie from its filename.
+  return Map<String,dynamic>.from(row);
+}
+
+Future<String?> _premiereOfficialArtwork(Map<String,dynamic> row) async {
+  final user=FirebaseAuth.instance.currentUser;
+  final id=row['id'];
+  if(user==null||row['draft']==true||id is! String||!RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(id))return null;
+  try {
+    final uri=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'artwork':id});
+    final response=await _mayaCatalogRequest(user,(token)=>http.get(uri,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:18))).timeout(const Duration(seconds:20));
+    if(FirebaseAuth.instance.currentUser?.uid!=user.uid||response.statusCode!=200||response.bodyBytes.length>4096)return null;
+    final data=jsonDecode(response.body);
+    final poster=data is Map&&data['success']==true&&data['poster'] is String?Uri.tryParse(data['poster'] as String):null;
+    return _PremierePublicArtworkCache.allowed(poster)?poster.toString():null;
+  }catch(_){return null;}
+}
+
+Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
+  final editorial=Uri.tryParse(row['editorialPoster']?.toString()??'');
+  if(_PremierePublicArtworkCache.allowed(editorial))return editorial.toString();
+  final query = mayaPremiereArtworkQuery(row);
+  final normalized = mayaPremiereArtworkKey(query.title);
+  if (normalized.length < 2) return null;
+  final key = 'v4|${row['category']}|$normalized|${query.year}|${row['premiereGroup']??row['id']}';
+  final now = DateTime.now();
+  final cached = _premierePosterLookups[key];
+  if (cached != null && now.difference(cached.$1) < const Duration(minutes: 20)) return cached.$2;
+  if (_premierePosterLookups.length >= 150) _premierePosterLookups.remove(_premierePosterLookups.keys.first);
+  final kind = switch (row['category']) {
+    'movies' => MayaCatalogKind.movies, 'series' || 'anime' => MayaCatalogKind.series, _ => MayaCatalogKind.all,
+  };
+  var diskHit=false;
+  final task = () async {
+    try {
+      if(row['draft']!=true){
+        final saved=await _PremierePublicArtworkCache.lookup(key);
+        if(saved!=null&&await _PremierePublicArtworkCache.image(saved)!=null){diskHit=true;return saved;}
+      }
+      final results=await Future.wait([mayaPremiereTvmazePoster(row),_premiereOfficialArtwork(row)]);
+      for(final url in results){
+        if(url!=null&&(row['draft']==true||await _PremierePublicArtworkCache.image(url)!=null))return url;
+      }
+      final candidates = <Map<String,dynamic>>[];
+      final rejected=<String>{};
+      Future<String?> verifiedMatch() async {
+        if(query.year.isEmpty&&mayaPremierePosterUrl(candidates,row)==null)return null;
+        final match=mayaPremierePosterUrl(candidates.where((candidate)=>!rejected.contains(candidate['poster'])),row);
+        if(match==null||row['draft']==true)return match;
+        if(await _PremierePublicArtworkCache.image(match)!=null)return match;
+        // Compare normalized TMDB paths, independent of size variants.
+        final parts=Uri.tryParse(match)?.pathSegments??const <String>[];
+        final path=parts.isEmpty?null:parts.last;
+        for(final candidate in candidates){
+          final url=candidate['poster']?.toString();
+          final segments=Uri.tryParse(url??'')?.pathSegments??const <String>[];
+          if(url!=null&&path!=null&&segments.isNotEmpty&&segments.last==path)rejected.add(url);
+        }
+        return null;
+      }
+      void collect(MayaCatalogPage page) {
+        candidates.addAll(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
+          .map((item)=> <String,dynamic>{'title':item.title,'year':item.year,'poster':item.poster}));
+      }
+      Future<String?> search(String term,MayaCatalogKind scope) async {
+        try {
+          await for(final page in MayaCatalogRepository.shared.watchPage(query:term,kind:scope)
+              .timeout(const Duration(seconds:15))) {
+            collect(page);
+            // A known year can be matched immediately, without waiting for
+            // unrelated slow providers. Unknown years need the complete set.
+            if(query.year.isNotEmpty){
+              final match=await verifiedMatch();
+              if(match!=null)return match;
+            }
+          }
+        } catch (_) {}
+        return await verifiedMatch();
+      }
+      final words=query.title.split(RegExp(r'\s+')).where((s)=>s.isNotEmpty).toList();
+      final terms=<String>{query.title,if(query.year.isNotEmpty) '${query.title} ${query.year}',
+        if(words.length>2) words.take(2).join(' ')};
+      for(final term in terms){
+        final match=await search(term,kind);
+        if(match!=null)return match;
+      }
+      if(kind!=MayaCatalogKind.all)return await search(query.title,MayaCatalogKind.all);
+    } catch (_) {}
+    return null;
+  }();
+  _premierePosterLookups[key] = (now, task);
+  unawaited(task.then((url) {
+    if(url==null && identical(_premierePosterLookups[key]?.$2,task)) _premierePosterLookups.remove(key);
+    if(url!=null&&!diskHit&&row['draft']!=true)unawaited(_PremierePublicArtworkCache.remember(key,url));
+  }));
+  return task;
+}
+
+
+class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
+  late Future<Uint8List?> _image;
+  late Future<String?> _poster;
+  late Future<Uint8List?> _artwork;
+  Timer? _retry;
+  int _attempt=0;
+  int _requestGeneration=0;
+  void _reload({bool reset=false}) {
+    _retry?.cancel();
+    if(reset)_attempt=0;
+    final generation=++_requestGeneration;
+    _image=_fetch();
+    _poster=_premiereMatchingPoster(widget.row);
+    _artwork=widget.ownerPreview?Future<Uint8List?>.value(null):_poster.then<Uint8List?>((url)=>url==null?Future<Uint8List?>.value(null):_PremierePublicArtworkCache.image(url));
+    final image=_image,poster=_poster,artwork=_artwork;
+    unawaited(() async {
+      final data=await image;
+      if(!mounted||generation!=_requestGeneration||data!=null)return;
+      // A resolved poster URL does not prove that the image was downloaded.
+      // Retry transient image failures even when metadata lookup succeeded.
+      final available=widget.ownerPreview?(await poster)!=null:(await artwork)!=null;
+      if(!mounted||generation!=_requestGeneration||available||_attempt>=2)return;
+      _retry=Timer(Duration(seconds: _attempt==0?8:30),(){
+        if(!mounted||generation!=_requestGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)return;
+        setState((){_attempt++;_reload();});
+      });
+    }());
+  }
+  @override
+  void dispose(){_retry?.cancel();_requestGeneration++;super.dispose();}
+  @override
+  void initState() {
+    super.initState();
+    _reload(reset:true);
+  }
+  @override
+  void didUpdateWidget(covariant _MayaOwnerCatalogThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.uid != widget.uid || oldWidget.id != widget.id ||
+        oldWidget.version != widget.version || oldWidget.ownerPreview != widget.ownerPreview || oldWidget.row['category'] != widget.row['category'] ||
+        oldWidget.row['thumbnailAvailable'] != widget.row['thumbnailAvailable'] ||
+        oldWidget.row['editorialPoster'] != widget.row['editorialPoster'] ||
+        mayaPremiereArtworkQuery(oldWidget.row) != mayaPremiereArtworkQuery(widget.row)) {
+      _reload(reset:true);
+    }
+  }
+  Future<Uint8List?> _fetch() {
+    // Try authenticated thumbnail even when catalog metadata is stale.
+    final uid=widget.uid;
+    return _mayaPremiereThumbnails.load(
+      uid:uid,id:widget.id,version:widget.version,ownerPreview:widget.ownerPreview,
+      currentUid:()=>FirebaseAuth.instance.currentUser?.uid,
+      token:(refresh) async {
+        final user=FirebaseAuth.instance.currentUser;
+        return user?.uid==uid ? await user!.getIdToken(refresh) : null;
+      });
+  }
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: widget.width, height: widget.height,
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: FutureBuilder<String?>(key:ValueKey(jsonEncode([widget.uid,widget.id,widget.version,widget.ownerPreview,widget.row['editorialPoster'],mayaPremiereArtworkQuery(widget.row).toString()])),future: _poster, builder: (context, poster) {
+        if(FirebaseAuth.instance.currentUser?.uid != widget.uid) {
+          return const Center(child: Icon(Icons.movie_outlined));
+        }
+        Widget placeholder()=>ColoredBox(
+          color:AppThemes.kCardBg,
+          child:Center(child:Padding(padding:const EdgeInsets.all(6),child:Column(
+            mainAxisSize:MainAxisSize.min,
+            children:[
+              Icon(Icons.movie_outlined,color:AppThemes.kGreen,size:widget.height<90?18:28),
+              const SizedBox(height:4),
+              Text(widget.row['title']?.toString()??'Video',textAlign:TextAlign.center,
+                maxLines:widget.height<90?1:3,overflow:TextOverflow.ellipsis,
+                style:TextStyle(color:Colors.white70,fontSize:widget.height<90?9:12,fontWeight:FontWeight.w600)),
+            ],
+          ))),
+        );
+        Widget fallback() => FutureBuilder<Uint8List?>(future:_image,initialData:_mayaPremiereThumbnails.peek(uid:widget.uid,id:widget.id,version:widget.version,ownerPreview:widget.ownerPreview),builder:(context,snapshot){
+          if(FirebaseAuth.instance.currentUser?.uid != widget.uid)return const SizedBox.shrink();
+          final data=snapshot.data;
+          if(data==null)return placeholder();
+          return Image.memory(data,fit:widget.fit,cacheWidth:500,gaplessPlayback:true,
+            errorBuilder:(_,__,___)=>placeholder());
+        });
+        final online=poster.data;
+        // Internet artwork wins even when Telegram supplies valid thumbnail bytes.
+        if(online!=null){
+          final image=widget.ownerPreview?Image.network(online,fit:widget.fit,gaplessPlayback:false,
+            errorBuilder:(_,__,___){
+              final smaller=online.replaceFirst('/t/p/w780/','/t/p/w500/');
+              if(smaller==online)return fallback();
+              return Image.network(smaller,fit:widget.fit,gaplessPlayback:false,
+                errorBuilder:(_,__,___)=>fallback());
+            }):FutureBuilder<Uint8List?>(key:ValueKey(_artwork),future:_artwork,initialData:_PremierePublicArtworkCache.peekImage(online),builder:(context,art){
+              if(FirebaseAuth.instance.currentUser?.uid!=widget.uid)return const SizedBox.shrink();
+              final bytes=art.data;
+              if(bytes==null)return fallback();
+              return Image.memory(bytes,fit:widget.fit,cacheWidth:500,gaplessPlayback:true,
+                frameBuilder:(_,child,frame,synchronous)=>frame==null&&!synchronous?fallback():child,
+                errorBuilder:(_,__,___)=>fallback());
+            });
+          if(Uri.tryParse(online)?.host=='static.tvmaze.com'){
+            return Stack(fit:StackFit.expand,children:[image,Positioned(left:4,bottom:4,child:InkWell(
+              onTap:()=>launchUrl(Uri.https('www.tvmaze.com',mayaPremiereTvmazeId(widget.row)==null?'/':'/shows/${mayaPremiereTvmazeId(widget.row)}'),mode:LaunchMode.externalApplication),
+              child:const ColoredBox(color:Colors.black87,child:Padding(padding:EdgeInsets.all(3),child:Text('TVmaze',style:TextStyle(fontSize:8,color:Colors.white70))))))]);
+          }
+          return image;
+        }
+        return fallback();
+      }),
+    ),
+  );
+}
+
+class _MayaPremiereSearchResults extends StatefulWidget{
+  final String query;
+  const _MayaPremiereSearchResults({super.key,required this.query});
+  @override State<_MayaPremiereSearchResults> createState()=>_MayaPremiereSearchResultsState();
+}
+class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
+  final FirebaseAuth? _auth = Firebase.apps.isEmpty ? null : FirebaseAuth.instance;
+  late final String? _uid = _auth?.currentUser?.uid;
+  late Future<List<Map<String,dynamic>>> _results=_fetch();
+  Timer? _refresh;
+  @override void initState(){
+    super.initState();
+    _premiereDeletions.addListener(_changed);
+    _refresh=Timer.periodic(const Duration(seconds:30),(_){if(mounted)setState(()=>_results=_fetch());});
+  }
+  void _changed(){if(mounted)setState((){});}
+  @override void dispose(){_refresh?.cancel();_premiereDeletions.removeListener(_changed);super.dispose();}
+  Future<List<Map<String,dynamic>>> _fetch()async{
+    final user=_auth?.currentUser;
+    final token=await user?.getIdToken();
+    if(token==null||user?.uid!=_uid)return [];
+    await _loadPremiereDeletions(user!.uid);
+    final uri=Uri.https('www.mayajaal.online','/api/telegram-cinema/catalog',{'q':widget.query,'category':'all','page':'1','ready':'1','sort':'release','grouped':'1'});
+    final response=await http.get(uri,headers:{'Authorization':'Bearer $token','Accept':'application/json'}).timeout(const Duration(seconds:15));
+    if(_auth?.currentUser?.uid!=_uid||response.statusCode!=200||response.bodyBytes.length>512*1024)return [];
+    final data=jsonDecode(response.body);
+    if(data is! Map||data['success']!=true||data['ownerPreview']==true||data['items'] is! List)return [];
+    final ids=<String>{};
+    return mayaPremiereGroupRows((data['items'] as List).whereType<Map>().where((r)=>!_premiereRowDeleted(_uid,r)&&r['draft']!=true&&r['playbackAvailable']==true&&r['id'] is String&&r['title'] is String&&ids.add(r['id'] as String)).map(_premiereDisplayRow));
+  }
+  @override Widget build(BuildContext context)=>FutureBuilder<List<Map<String,dynamic>>>(future:_results,builder:(ctx,snapshot){
+    if(_uid==null||_auth?.currentUser?.uid!=_uid)return const SizedBox.shrink();
+    final rows=(snapshot.data??[]).where((row)=>!_premiereRowDeleted(_uid,row)).toList();
+    if(rows.isEmpty)return const SizedBox.shrink();
+    return Padding(padding:const EdgeInsets.fromLTRB(12,8,12,12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Row(children:[const Expanded(child:_MayaPremiereWordmark(fontSize:16)),TextButton(onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>_MayaTelegramCinemaCatalog(initialQuery:widget.query))),child:const Text('View all'))]),
+      for(final category in const [('movies','Movies'),('series','Web Series'),('anime','Anime'),('video','Videos')])
+        if(rows.any((r)=>r['category']==category.$1))...[
+          Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(category.$2,style:const TextStyle(color:Colors.white70,fontWeight:FontWeight.w600))),
+          SizedBox(height:category.$1=='video'?145:260,child:ListView(scrollDirection:Axis.horizontal,children:[
+            for(final row in rows.where((r)=>r['category']==category.$1))
+              Padding(padding:const EdgeInsets.only(right:10),child:SizedBox(width:125,child:InkWell(onTap:()=>_mayaOpenVerifiedPremiere(context,row,_uid!),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(children:[
+                  _MayaOwnerCatalogThumb(uid:_uid!,id:row['id'] as String,row:row,version:row['thumbnailVersion']?.toString()??'0',ownerPreview:false,width:125,height:category.$1=='video'?72:187.5,fit:BoxFit.contain),
+                  const Positioned(right:5,bottom:5,child:Icon(Icons.play_circle_fill,color:Colors.white,size:22)),
+                ])),
+                const SizedBox(height:5),
+                Text(row['title'] as String,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w600)),
+              ])))),
+          ])),
+        ],
+      const MayaAdSlot(key:ValueKey('premiere_search_banner')),
+    ]));
+  });
+}
+
+
+class _MayaPremiereWordmark extends StatelessWidget {
+  const _MayaPremiereWordmark({required this.fontSize});
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) => Text.rich(
+    const TextSpan(children: [
+      TextSpan(text: 'Maya'),
+      TextSpan(text: 'Jaal', style: TextStyle(color: AppThemes.kGreen)),
+      TextSpan(text: ' Premiere'),
+    ]),
+    maxLines: 1, overflow: TextOverflow.ellipsis,
+    style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w800, letterSpacing: -.2),
+  );
+}
+,caseSensitive:false).hasMatch(u.path))||
+    (u.host=='image.tmdb.org'&&RegExp(r'^/t/p/(?:w\d+|original)/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(u.path))||
     (u.host=='static.tvmaze.com'&&RegExp(r'^/uploads/images/[A-Za-z0-9_]+/\d+/\d+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(u.path)));
   static String _name(String key)=>crypto.sha256.convert(utf8.encode(key)).toString();
   static Future<File> _file(String key,String ext)async=>File((await _dir()).path+'/'+_name(key)+'.'+ext);
