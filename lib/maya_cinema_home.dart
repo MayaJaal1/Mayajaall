@@ -78,11 +78,13 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   void _rebuildShelf() {
     final page = _page;
     if (!mounted || page == null) return;
-    final items = MayaCatalogDisplay.home(page,
+    final verified = MayaCatalogDisplay.home(page,
       catalogHosts: MayaCatalogRepository.shared.playbackHosts,
-      limit: 16,
-      verifiedOnly: true,
-      startIndex: widget.startIndex,
+      limit: 16, verifiedOnly: true, startIndex: widget.startIndex,
+      preference: _preferenceOwner == MayaJaalAccount.cachedUid ? _preference : null);
+    final items = verified.isNotEmpty ? verified : MayaCatalogDisplay.home(page,
+      catalogHosts: MayaCatalogRepository.shared.playbackHosts,
+      limit: 16, startIndex: widget.startIndex,
       preference: _preferenceOwner == MayaJaalAccount.cachedUid ? _preference : null);
     setState(() => _visibleItems = items);
   }
@@ -146,7 +148,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
       TextButton(onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaCatalogScreen())),child:const Text('View all')),
     ])),
     if(_visibleItems.isNotEmpty)
-      SizedBox(height:214,child:ListView.separated(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16),
+      SizedBox(height:230,child:ListView.separated(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16),
         itemCount:_visibleItems.length,separatorBuilder:(_,__)=>const SizedBox(width:12),itemBuilder:(context,index) {
           final title = _visibleItems[index];
           return SizedBox(key:ValueKey(title.uri),width:118,child:InkWell(borderRadius:BorderRadius.circular(13),
@@ -156,6 +158,8 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
                 thumb:title.poster,title:title.title,isSmall:false,sourceUrl:title.uri.toString(),
               ))),
               const SizedBox(height:7),Text(title.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
+              if (!MayaPlaybackSources.isPlayable(MayaCatalogDisplay.playbackKey(title.uri)))
+                const Text('Check availability',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:10,color:Colors.white54)),
             ])));
         })),
   ]);
@@ -216,11 +220,11 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
   void _apply(MayaCatalogPage page) {
     _page = page;
     if (_touches.isNotEmpty) return;
-    final items = MayaCatalogDisplay.home(page,
-      catalogHosts: (widget.repository ?? MayaCatalogRepository.shared).playbackHosts,
-      limit: 10,
-      requirePoster: true,
-      verifiedOnly: true);
+    final hosts = (widget.repository ?? MayaCatalogRepository.shared).playbackHosts;
+    final verified = MayaCatalogDisplay.home(page,
+      catalogHosts: hosts, limit: 10, requirePoster: true, verifiedOnly: true);
+    final items = verified.isNotEmpty ? verified : MayaCatalogDisplay.home(page,
+      catalogHosts: hosts, limit: 10, requirePoster: true);
     setState(() => _items = items);
     _sync();
   }
