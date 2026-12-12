@@ -62,6 +62,7 @@ part 'maya_app_place.dart';
 part 'maya_cinema_episode_ui.dart';
 part 'maya_channel_post.dart';
 part 'maya_notifications.dart';
+part 'maya_system_center.dart';
 part 'maya_playback_reports.dart';
 
 
@@ -3550,6 +3551,31 @@ class _MayaPushDiagnosticsState extends State<_MayaPushDiagnostics> {
       if(mounted)setState(()=>_message='Retry failed: ${e.runtimeType}');
     } finally {if(mounted)setState(()=>_busy=false);await _refresh();}
   }
+  Future<void> _sendTest() async {
+    final user=FirebaseAuth.instance.currentUser;
+    if(user==null||!_mayaAuthorized(user.uid)||_busy)return;
+    setState((){_busy=true;_message='Sending a private test…';});
+    try {
+      final response=await _mayaCatalogRequest(user,(token)=>http.post(
+        Uri.parse('$kBackendBaseUrl/api/app-notifications/test'),
+        headers:{'Authorization':'Bearer $token','Accept':'application/json'},
+      ).timeout(const Duration(seconds:20)));
+      if(!mounted||!_mayaAuthorized(user.uid))return;
+      String message;
+      switch(response.statusCode){
+        case 200: message='Accepted by the push provider. Check your notification shade; this is not proof of delivery.';break;
+        case 409: message='No subscribed device found. Allow notifications and retry registration.';break;
+        case 429: message='Please wait two minutes between tests.';break;
+        case 401: message='Sign in again before testing.';break;
+        case 404: message='Test endpoint is not deployed on the server yet.';break;
+        case 502: message='Push provider rejected the test. Contact support.';break;
+        default: message='Push service unavailable or not configured.';
+      }
+      setState(()=>_message=message);
+    } catch (_) {
+      if(mounted)setState(()=>_message='Could not contact the push test service.');
+    } finally {if(mounted)setState(()=>_busy=false);}
+  }
   @override
   void dispose(){_timer?.cancel();super.dispose();}
   @override
@@ -3566,6 +3592,7 @@ class _MayaPushDiagnosticsState extends State<_MayaPushDiagnostics> {
         ListTile(dense:true,contentPadding:EdgeInsets.zero,title:Text(item.key),subtitle:Text(item.value,style:const TextStyle(color:_mayaMint))),
       if(_message.isNotEmpty) Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Text(_message)),
       FilledButton.icon(onPressed:_busy?null:_retry,icon:const Icon(Icons.sync),label:Text(_busy?'Connecting…':'Allow & retry connection')),
+      OutlinedButton.icon(onPressed:_busy?null:_sendTest,icon:const Icon(Icons.send_outlined),label:const Text('Send test notification')),
       TextButton(onPressed:_refresh,child:const Text('Refresh status')),
       TextButton(onPressed:()=>openAppSettings(),child:const Text('Android notification settings')),
     ]),
@@ -3966,6 +3993,16 @@ Future<void> main() async {
       catch (e) { debugPrint('Maya push template pause: ${e.runtimeType}'); }
     }());
     _mayaPushInit = 'Initialization requested';
+    OneSignal.Notifications.addPermissionObserver((granted) {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid != null && _mayaAuthorized(uid)) {
+        if (!granted) {
+          _mayaPhoneAlerts.value = false;
+          _mayaUpdatePhonePushState(uid);
+        }
+        _mayaResumePhonePush(uid);
+      }
+    });
     OneSignal.User.pushSubscription.addObserver((_) {
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid != null) _mayaUpdatePhonePushState(uid);
@@ -11758,6 +11795,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 26),
         children: [
           const _MayaToolCard(child: Row(children: [Icon(Icons.settings_outlined, color: AppThemes.kGreen, size: 30), SizedBox(width: 12), Expanded(child: Text('Personalize MayaJaal', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)))])),
+          ListTile(
+            leading: const Icon(Icons.tune, color: AppThemes.kGreen),
+            title: const Text('System & permissions'),
+            subtitle: const Text('Notifications, access and device connection'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => const _MayaSystemCenter(),
+            )),
+          ),
+          const Divider(color: AppThemes.kBorder, height: 18),
           ListTile(
             leading: const Icon(
               Icons.volume_up,
