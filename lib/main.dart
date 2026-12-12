@@ -12481,6 +12481,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   late final String _watchOwner=MayaJaalAccount.cachedUid??'guest';
   String? _chosenAudio;
   DateTime _watchSavedAt=DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _cloudWatchSavedAt=DateTime.fromMillisecondsSinceEpoch(0);
   bool? _audioPresent;
   bool _audioRecoveryTried=false;
   Future<void> _saveWatchProgress({bool force=false}) async {
@@ -12491,6 +12492,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final source=Uri.tryParse(widget.sourcePageUrl);if(source==null)return;
     final point=MayaWatchPoint(source:source,position:_position,duration:_duration,audio:_chosenAudio??'',updated:now.millisecondsSinceEpoch);
     try{await MayaWatchProgress.save(_watchOwner,point);}catch(_){}
+    if (force || now.difference(_cloudWatchSavedAt) >= const Duration(seconds:30)) {
+      _cloudWatchSavedAt = now;
+      unawaited(_MayaCloudWatchProgress.save(_watchOwner,point));
+    }
   }
   String get _displayQuality {
     final size=_directPlayer?.value.size??_betterPlayerController?.videoPlayerController?.value.size;
@@ -12972,7 +12977,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (!mounted) return;
     if(widget.privateTelegram){if(mounted&&_playbackAttempt==0)await _initVideo();return;}
     final source=Uri.tryParse(widget.sourcePageUrl);
-    final point=source==null?null:await MayaWatchProgress.episode(_watchOwner,source);
+    var point=source==null?null:await MayaWatchProgress.episode(_watchOwner,source);
+    if (source != null && mounted) {
+      final remote = await _MayaCloudWatchProgress.read(_watchOwner,source);
+      if (remote != null && (point == null || remote.updated > point.updated)) {
+        point = remote;
+        try { await MayaWatchProgress.save(_watchOwner,remote); } catch (_) {}
+      }
+    }
+    if (!mounted) return;
     if(_chosenAudio==null && source!=null)_chosenAudio=await MayaWatchProgress.audio(_watchOwner,source);
     var resume=point?.resume??Duration.zero;
     if(point==null && _cinema){
@@ -17686,6 +17699,55 @@ class _MayaDownloadPosterState extends State<_MayaDownloadPoster> {
         const Center(child: Icon(Icons.headphones_rounded, color: _mayaMint)),
       ],
     );
+  }
+}
+
+/// Opt-in account synchronization for catalog titles. Stream URLs, tokens,
+/// private Telegram content and local files never enter this API.
+class _MayaCloudWatchProgress {
+  static String key(String uid) => 'maya_cloud_watch_progress_v1_$uid';
+  static String? _identity(Uri source) {
+    if (!MayaCatalogSource.isWatchUri(source)) return null;
+    return crypto.sha256.convert(utf8.encode(MayaWatchProgress.identity(source))).toString();
+  }
+  static Future<User?> _user(String uid) async {
+    final user=FirebaseAuth.instance.currentUser;
+    if (user==null || user.uid!=uid || !_mayaAuthorized(uid)) return null;
+    final prefs=await SharedPreferences.getInstance();
+    return prefs.getBool(key(uid))==true && _mayaAuthorized(uid) ? user : null;
+  }
+  static Future<MayaWatchPoint?> read(String uid,Uri source) async {
+    try {
+      final id=_identity(source);
+      if(id==null) return null;
+      final user=await _user(uid);
+      if(user==null)return null;
+      final response=await _mayaCatalogRequest(user,(token)=>http.get(
+        Uri.parse('$kBackendBaseUrl/api/account/watch-progress/$id'),
+        headers:{'Authorization':'Bearer $token','Accept':'application/json'},
+      )).timeout(const Duration(seconds:2));
+      if(response.statusCode!=200 || response.bodyBytes.length>4096 || !_mayaAuthorized(uid))return null;
+      final raw=jsonDecode(response.body);
+      final point=raw is Map?raw['point']:null;
+      if(point is! Map)return null;
+      return MayaWatchPoint.parse({...point,'source':source.toString()});
+    }catch(_){return null;}
+  }
+  static Future<void> save(String uid,MayaWatchPoint point) async {
+    try{
+      final id=_identity(point.source);
+      if(id==null || point.duration<=Duration.zero)return;
+      final user=await _user(uid);
+      if(user==null)return;
+      final duration=point.duration.inMilliseconds;
+      await _mayaCatalogRequest(user,(token)=>http.post(
+        Uri.parse('$kBackendBaseUrl/api/account/watch-progress/$id'),
+        headers:{'Authorization':'Bearer $token','Content-Type':'application/json'},
+        body:jsonEncode({'position':point.position.inMilliseconds.clamp(0,duration).toInt(),
+          'duration':duration,'audio':String.fromCharCodes(point.audio.runes.take(32)),
+          'updated':point.updated}),
+      )).timeout(const Duration(seconds:5));
+    }catch(_){}
   }
 }
 
