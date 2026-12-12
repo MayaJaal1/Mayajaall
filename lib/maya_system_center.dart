@@ -66,6 +66,8 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
   bool _savingWallet = false;
   bool _startupProtected = false;
   bool _savingStartup = false;
+  bool _cloudProgress = false;
+  bool _savingCloudProgress = false;
   Map<String, dynamic> _health = {};
   int _generation = 0;
 
@@ -113,6 +115,7 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
     bool activeDownloadService = true;
     bool walletProtected = false;
     bool startupProtected = false;
+    bool cloudProgress = false;
     bool walletAvailable = false;
     final uid = FirebaseAuth.instance.currentUser?.uid;
     try {
@@ -123,6 +126,7 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       if (uid != null) {
         walletProtected = prefs.getBool(_MayaWalletAccess.key(uid)) ?? false;
         startupProtected = prefs.getBool(_MayaStartupProtection.key(uid)) ?? false;
+        cloudProgress = prefs.getBool(_MayaCloudWatchProgress.key(uid)) ?? false;
       }
     } catch (_) {}
     try {
@@ -135,6 +139,7 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       _activeDownloadService = activeDownloadService;
       _walletProtected = walletProtected;
       _startupProtected = startupProtected;
+      _cloudProgress = cloudProgress;
       _walletAvailable = walletAvailable;
       _states..clear()..addAll(result);
       _health = health;
@@ -214,6 +219,25 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
         const SnackBar(content: Text('Could not save network preference.')));
     } finally {
       if (mounted) setState(() => _savingNetwork = false);
+    }
+  }
+
+  Future<void> _setCloudProgress(bool value) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || !_mayaAuthorized(uid) || _savingCloudProgress) return;
+    setState(() => _savingCloudProgress = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!_mayaAuthorized(uid)) return;
+      if (!await prefs.setBool(_MayaCloudWatchProgress.key(uid), value)) {
+        throw StateError('Preference not saved');
+      }
+      if (mounted) setState(() => _cloudProgress = value);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save watch progress preference.')));
+    } finally {
+      if (mounted) setState(() => _savingCloudProgress = false);
     }
   }
 
@@ -473,6 +497,18 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
           ),
           const Divider(),
           Text('Media playback', style: Theme.of(context).textTheme.titleLarge),
+          SwitchListTile(
+            secondary: const Icon(Icons.devices),
+            title: const Text('Sync watch position between devices'),
+            subtitle: const Text('Opt in on each device. Stores the playback position, duration, language and catalog identifier on the server. Does not sync private Telegram or local files.'),
+            value: _cloudProgress,
+            onChanged: _savingCloudProgress ? null : _setCloudProgress,
+          ),
+          const ListTile(
+            leading: Icon(Icons.download_outlined),
+            title: Text('Resume interrupted direct downloads'),
+            subtitle: Text('Select the same direct HTTPS file again within seven days. Resume requires a matching server validator and byte-range support. Other sources start from the beginning.'),
+          ),
           const ListTile(
             leading: Icon(Icons.headphones),
             title: Text('Offline background audio'),
