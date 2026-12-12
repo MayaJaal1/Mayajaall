@@ -6205,7 +6205,7 @@ class _HomeScreenState extends State<HomeScreen>
         child: SingleChildScrollView(
           key:PageStorageKey('maya_home_$_homeOwner'),controller:_homeScroll,
           child: Column(
-            children: [
+            children: <Widget>[
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -6536,7 +6536,9 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 ),
               ),
-            ],
+            ].asMap().entries.map((entry)=>_MayaDoomPageMotion(
+              index:entry.key,child:entry.value,
+            )).toList(),
           ),
         ),
       ),
