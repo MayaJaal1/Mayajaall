@@ -1,5 +1,62 @@
 part of 'main.dart';
 
+ 
+/// Opt-in catalog watch progress, keyed by a digest rather than raw media URLs.
+class _MayaCloudWatchProgress {
+  static String key(String uid) => 'maya_cloud_watch_progress_v1_$uid';
+  static String? _identity(Uri source) {
+    if (!MayaCatalogSource.isWatchUri(source)) return null;
+    return crypto.sha256.convert(utf8.encode(MayaWatchProgress.identity(source))).toString();
+  }
+
+  static Future<User?> _user(String uid) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || user.uid != uid || !_mayaAuthorized(uid)) return null;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(key(uid)) == true && _mayaAuthorized(uid) ? user : null;
+  }
+
+  static Future<MayaWatchPoint?> read(String uid, Uri source) async {
+    try {
+      final id = _identity(source);
+      if (id == null) return null;
+      final user = await _user(uid);
+      if (user == null) return null;
+      final response = await _mayaCatalogRequest(user, (token) => http.get(
+        Uri.parse('$kBackendBaseUrl/api/account/watch-progress/$id'),
+        headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'},
+      )).timeout(const Duration(seconds: 2));
+      if (response.statusCode != 200 || response.bodyBytes.length > 4096 ||
+          !_mayaAuthorized(uid)) return null;
+      final raw = jsonDecode(response.body);
+      final point = raw is Map ? raw['point'] : null;
+      if (point is! Map) return null;
+      return MayaWatchPoint.parse({...point, 'source': source.toString()});
+    } catch (_) { return null; }
+  }
+
+  static Future<void> save(String uid, MayaWatchPoint point) async {
+    try {
+      final id = _identity(point.source);
+      if (id == null || point.duration <= Duration.zero) return;
+      final user = await _user(uid);
+      if (user == null) return;
+      final duration = point.duration.inMilliseconds;
+      await _mayaCatalogRequest(user, (token) => http.post(
+        Uri.parse('$kBackendBaseUrl/api/account/watch-progress/$id'),
+        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'position': point.position.inMilliseconds.clamp(0, duration).toInt(),
+          'duration': duration,
+          'audio': String.fromCharCodes(point.audio.runes.take(32)),
+          'updated': point.updated,
+        }),
+      )).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+}
+
+
 /// Local device verification at financial navigation entry points. Server
 /// authorization and browser login are unchanged and remain mandatory.
 class _MayaWalletAccess {
