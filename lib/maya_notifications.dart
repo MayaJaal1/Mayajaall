@@ -4,15 +4,27 @@ final _mayaPhoneAlerts = ValueNotifier<bool>(false);
 bool _mayaPhonePushReady = false;
 bool? _mayaServerPushConfigured;
 String? _mayaPushSyncedUid;
+Future<void>? _mayaPushInitialization;
+
+Future<void> _mayaEnsurePushInitialized() {
+  return _mayaPushInitialization ??= Future<void>.sync(
+    () => OneSignal.initialize(oneSignalAppId),
+  ).catchError((Object error, StackTrace stack) {
+    _mayaPushInitialization = null;
+    Error.throwWithStackTrace(error, stack);
+  });
+}
+
+bool _mayaHasPushSubscription() {
+  final subscription = OneSignal.User.pushSubscription;
+  return subscription.optedIn == true &&
+      (subscription.id?.isNotEmpty ?? false) &&
+      (subscription.token?.isNotEmpty ?? false);
+}
 
 void _mayaUpdatePhonePushState(String uid) {
   if (!_mayaAuthorized(uid)) return;
-  final subscription = OneSignal.User.pushSubscription;
-  _mayaPhonePushReady =
-      _mayaPhoneAlerts.value &&
-      subscription.optedIn == true &&
-      (subscription.id?.isNotEmpty ?? false) &&
-      (subscription.token?.isNotEmpty ?? false);
+  _mayaPhonePushReady = _mayaPhoneAlerts.value && _mayaHasPushSubscription();
 }
 
 bool _mayaIsAnnouncementId(String value) => RegExp(
@@ -226,6 +238,13 @@ Future<bool> _mayaSyncPhonePush(
   final key = 'maya_push_choice_v2_$uid';
   if (choice != null) await prefs.setBool(key, choice);
   final wantsPush = prefs.getBool(key) != false;
+  await _mayaEnsurePushInitialized();
+  if (!_mayaAuthorized(uid)) return false;
+  final needsAccountLink = await OneSignal.User.getExternalId() != uid;
+  if (!_mayaAuthorized(uid)) return false;
+  if (needsAccountLink) await OneSignal.login(uid);
+  if (!_mayaAuthorized(uid)) return false;
+
   var granted = (await Permission.notification.status).isGranted;
   const askedKey = 'maya_native_push_requested_v3';
   if (wantsPush &&
@@ -236,15 +255,15 @@ Future<bool> _mayaSyncPhonePush(
     await prefs.setBool(askedKey, true);
   }
   if (!_mayaAuthorized(uid)) return false;
-  if (await OneSignal.User.getExternalId() != uid) {
-    if (!_mayaAuthorized(uid)) return false;
-    await OneSignal.login(uid);
-  }
-  if (!_mayaAuthorized(uid)) return false;
   final enabled = wantsPush && granted;
   final subscription = OneSignal.User.pushSubscription;
-  if (enabled && subscription.optedIn != true) await subscription.optIn();
-  if (!wantsPush && subscription.optedIn != false) await subscription.optOut();
+  if (enabled &&
+      (choice == true || needsAccountLink || !_mayaHasPushSubscription())) {
+    await subscription.optIn();
+  } else if (!wantsPush &&
+      (choice == false || needsAccountLink || subscription.optedIn != false)) {
+    await subscription.optOut();
+  }
   if (!_mayaAuthorized(uid)) return false;
   _mayaPhoneAlerts.value = enabled;
   _mayaUpdatePhonePushState(uid);
