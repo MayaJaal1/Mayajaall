@@ -23,6 +23,25 @@ class _MayaWalletAccess {
   }
 }
 
+/// Additional local verification on session validation, not a passkey or
+/// continuous foreground lock. Google/Firebase remains the identity authority.
+class _MayaStartupProtection {
+  static String key(String uid) => 'maya_startup_device_auth_v1_$uid';
+  static Future<bool> verify(String uid) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(key(uid)) != true) return true;
+      if (!Platform.isAndroid || FirebaseAuth.instance.currentUser?.uid != uid) return false;
+      final accepted = await _PermissionQueue.run(() async {
+        if (FirebaseAuth.instance.currentUser?.uid != uid ||
+            WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return false;
+        return await _MayaWalletAccess.channel.invokeMethod<bool>('confirmDeviceAuth') == true;
+      });
+      return accepted && FirebaseAuth.instance.currentUser?.uid == uid;
+    } catch (_) { return false; }
+  }
+}
+
 /// Read-only overview of real OS permissions. Requests are made only from
 /// the corresponding feature (or the explicitly selected notification action).
 class _MayaSystemCenter extends StatefulWidget {
@@ -45,6 +64,8 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
   bool _walletProtected = false;
   bool _walletAvailable = false;
   bool _savingWallet = false;
+  bool _startupProtected = false;
+  bool _savingStartup = false;
   Map<String, dynamic> _health = {};
   int _generation = 0;
 
@@ -91,6 +112,7 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
     bool wifiOnly = false;
     bool activeDownloadService = true;
     bool walletProtected = false;
+    bool startupProtected = false;
     bool walletAvailable = false;
     final uid = FirebaseAuth.instance.currentUser?.uid;
     try {
@@ -98,7 +120,10 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       autoExport = prefs.getBool('maya_download_auto_export_v1') ?? true;
       wifiOnly = prefs.getBool('maya_download_unmetered_start_v1') ?? false;
       activeDownloadService = prefs.getBool('maya_active_download_service_v1') ?? true;
-      if (uid != null) walletProtected = prefs.getBool(_MayaWalletAccess.key(uid)) ?? false;
+      if (uid != null) {
+        walletProtected = prefs.getBool(_MayaWalletAccess.key(uid)) ?? false;
+        startupProtected = prefs.getBool(_MayaStartupProtection.key(uid)) ?? false;
+      }
     } catch (_) {}
     try {
       walletAvailable = await _MayaWalletAccess.channel.invokeMethod<bool>('deviceAuthAvailable') ?? false;
@@ -109,6 +134,7 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       _wifiOnly = wifiOnly;
       _activeDownloadService = activeDownloadService;
       _walletProtected = walletProtected;
+      _startupProtected = startupProtected;
       _walletAvailable = walletAvailable;
       _states..clear()..addAll(result);
       _health = health;
@@ -188,6 +214,26 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
         const SnackBar(content: Text('Could not save network preference.')));
     } finally {
       if (mounted) setState(() => _savingNetwork = false);
+    }
+  }
+
+  Future<void> _setStartupProtection(bool value) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || !_mayaAuthorized(uid) || _savingStartup) return;
+    setState(() => _savingStartup = true);
+    try {
+      if (!await _MayaWalletAccess.confirm(uid, always: true)) return;
+      final prefs = await SharedPreferences.getInstance();
+      if (!_mayaAuthorized(uid)) return;
+      if (!await prefs.setBool(_MayaStartupProtection.key(uid), value)) {
+        throw StateError('Preference not saved');
+      }
+      if (mounted) setState(() => _startupProtected = value);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save startup protection.')));
+    } finally {
+      if (mounted) setState(() => _savingStartup = false);
     }
   }
 
@@ -443,6 +489,13 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
           ),
           const Divider(),
           Text('Account protection', style: Theme.of(context).textTheme.titleLarge),
+          SwitchListTile(
+            secondary: const Icon(Icons.lock_outline),
+            title: const Text('Verify identity when starting MayaJaal'),
+            subtitle: const Text('Requires Android biometric or screen lock when the account session is restored. Keep a device screen lock configured.'),
+            value: _startupProtected,
+            onChanged: _savingStartup || !_walletAvailable ? null : _setStartupProtection,
+          ),
           SwitchListTile(
             secondary: const Icon(Icons.fingerprint),
             title: const Text('Verify identity before opening wallet'),
