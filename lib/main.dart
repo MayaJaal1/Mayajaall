@@ -5719,7 +5719,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
           final uri = mayaSecureMediaUri(match.group(0)!);
           final url = uri?.toString() ?? '';
           if (uri != null &&
-              (_isSocialLink(url) || _fileExtension(uri) != null)) {
+              (_isSocialLink(url) || _fileExtension(uri) != null || _mayaHlsLink(uri))) {
             _openedShare=true;
             Navigator.of(context).push<void>(
               MaterialPageRoute(
@@ -6310,7 +6310,7 @@ class _HomeScreenState extends State<HomeScreen>
     Navigator.push(context, MaterialPageRoute(
       builder: (_) => uri == null
           ? MayaCatalogScreen(initialQuery: input)
-          : (_isSocialLink(uri.toString()) || _fileExtension(uri) != null)
+          : (_isSocialLink(uri.toString()) || _fileExtension(uri) != null || _mayaHlsLink(uri))
               ? MayaSocialMediaScreen(source: uri)
               : _mayaLinkScreen(uri.toString()),
     ));
@@ -9679,7 +9679,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => _mayaLinkScreen(uri.toString())),
       );
-    } else if (_isSocialLink(uri.toString()) || _fileExtension(uri) != null) {
+    } else if (_isSocialLink(uri.toString()) || _fileExtension(uri) != null || _mayaHlsLink(uri)) {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => MayaSocialMediaScreen(source: uri)),
       );
@@ -17791,7 +17791,8 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
     }
     final ext = _fileExtension(widget.source);
     final image = const ['.jpg', '.png', '.webp', '.gif'].contains(ext);
-    final video = const ['.mp4', '.webm', '.mkv', '.mov'].contains(ext);
+    final hls = _mayaHlsLink(widget.source);
+    final video = hls || const ['.mp4', '.webm', '.mkv', '.mov'].contains(ext);
     return MayaResolvedMedia(
       title:
           widget.source.pathSegments.isEmpty
@@ -17802,7 +17803,7 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
       stream: video ? widget.source : null,
       variants: video ? [MayaPlaybackVariant('Original', widget.source)] : [],
       downloads: [
-        MayaMediaOption(
+        if (!hls) MayaMediaOption(
           'Original file',
           download: widget.source,
           kind: image ? 'image' : (video ? 'video' : 'file'),
@@ -18314,6 +18315,8 @@ const _fileTypes = {
       '.docx',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
 };
+
+bool _mayaHlsLink(Uri url) => url.path.toLowerCase().endsWith('.m3u8');
 
 String? _fileExtension(Uri url) {
   final path = url.path.toLowerCase();
