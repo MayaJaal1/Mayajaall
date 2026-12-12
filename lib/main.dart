@@ -4904,6 +4904,23 @@ class _AuthGateState extends State<AuthGate> {
       });
       return;
     }
+    // Device verification is a local, opt-in additional gate; Google/Firebase
+    // verification above remains the identity authority.
+    final deviceAccepted = await _MayaStartupProtection.verify(user.uid);
+    if (!mounted || generation != _generation ||
+        FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+    if (!deviceAccepted) {
+      setState(() {
+        _blockingError = 'Device verification required. Unlock your Android device and retry. (AUTH-DEVICE)';
+        _checking = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && generation == _generation) {
+          navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        }
+      });
+      return;
+    }
     MayaJaalAccount.cachedUid = user.uid;
     MayaJaalAccount.cachedEmail = user.email;
     MayaJaalAccount.cachedName = user.displayName;
