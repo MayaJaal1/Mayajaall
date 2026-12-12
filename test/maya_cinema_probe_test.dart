@@ -153,7 +153,7 @@ void main() {
     },
   );
 
-  test('redirect loops stop after five requests', () async {
+  test('redirect loops stop immediately when the same URL repeats', () async {
     var calls = 0;
     await expectLater(
       MayaCinemaProbe.verify(
@@ -165,7 +165,7 @@ void main() {
       ),
       throwsA(isA<MayaCinemaSourceException>()),
     );
-    expect(calls, 5);
+    expect(calls, 1);
   });
 
   test(
