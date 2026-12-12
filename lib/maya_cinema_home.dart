@@ -260,7 +260,7 @@ class _MayaDoomRiftState extends State<_MayaDoomRift> with SingleTickerProviderS
        MediaQuery.of(context).disableAnimations || now.isBefore(_start) || !now.isBefore(_end))return;
     _played=true;
     _visible=true;
-    _motion.forward(from:0).whenCompleteOrCancel((){
+    _motion.forward(from:0).then((_){
       if(mounted)setState(()=>_visible=false);
     });
   }
