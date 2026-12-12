@@ -95,7 +95,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   static MayaCinemaSession prepare(Uri source, {bool force = false, MayaCatalogRepository? repository,
       Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage='', bool exclusive=false, Set<String> skipHosts=const {}}) {
     if (exclusive || skipHosts.isNotEmpty) {
-      final session=MayaCinemaSession._(source,repository ?? MayaCatalogRepository.shared,debugDocuments,debugMinimumDuration,audioLanguage:audioLanguage,skipHosts:skipHosts);
+      final session=MayaCinemaSession._(source,repository ?? MayaCatalogRepository.shared,debugDocuments,debugMinimumDuration,audioLanguage:audioLanguage,skipHosts:skipHosts,refreshDetails:force);
       WidgetsBinding.instance.addObserver(session);
       unawaited(session._start());
       return session;
@@ -105,13 +105,14 @@ class MayaCinemaSession with WidgetsBindingObserver {
     if (!force && cached != null && !cached._disposed && !cached._claimed && !cached._failed && DateTime.now().difference(cached.created) < const Duration(minutes: 2)) return cached;
     cached?.dispose();
     while (_sessions.length >= 3) { _sessions.remove(_sessions.keys.first)?.dispose(); }
-    final session = MayaCinemaSession._(source, repository ?? MayaCatalogRepository.shared, debugDocuments, debugMinimumDuration,audioLanguage:audioLanguage);
+    final session = MayaCinemaSession._(source, repository ?? MayaCatalogRepository.shared, debugDocuments, debugMinimumDuration,audioLanguage:audioLanguage,refreshDetails:force);
     _sessions[key] = session;
     WidgetsBinding.instance.addObserver(session);
     unawaited(session._start());
     return session;
   }
-  MayaCinemaSession._(this.source, this.repository, this._debugDocuments, this._debugMinimum,{this.audioLanguage='', this.skipHosts=const {}});
+  MayaCinemaSession._(this.source, this.repository, this._debugDocuments, this._debugMinimum,{this.audioLanguage='', this.skipHosts=const {},this.refreshDetails=false});
+  final bool refreshDetails;
   final String audioLanguage;
   final Set<String> skipHosts;
   String get cacheKey=>source.toString()+'|audio='+audioLanguage;
@@ -155,7 +156,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       MayaCatalogDetail original;
       var hasOriginal = true;
       try {
-        original = await repository.libraryDetail(source);
+        original = await repository.libraryDetail(source,force:refreshDetails);
       } catch (_) {
         final remembered = await repository.rememberedDetail(source);
         if (remembered == null) rethrow;
@@ -176,6 +177,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
           return !_disposed;
         } catch (error) {
           failure = error;
+          if (!_disposed) MayaCatalogRepository.diagnostics?.call(host,
+              error is TimeoutException ? 'playback timeout' : 'playback source unavailable');
           if (!_disposed && _canUpdateVerification) {
             MayaPlaybackSources.markUnavailable(MayaCatalogDisplay.playbackKey(candidate.title.uri));
           }
@@ -215,7 +218,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
         final alternate = await lookup;
         if (_disposed || (alternate != null && await trySource(alternate))) return;
       }
-      throw failure ?? const MayaCinemaSourceException('No playable source is available for this title.');
+      if (failure is MayaCinemaSourceException) throw failure!;
+      if (failure is TimeoutException) throw const MayaCinemaSourceException('Video source timed out. Please retry.');
+      throw const MayaCinemaSourceException('No authorized playable stream is available for this title. Please retry or contact the source provider.');
     } catch (error, stack) {
       if (!_disposed) _fail(error, stack);
     } finally {
