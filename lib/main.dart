@@ -16933,6 +16933,35 @@ class MayaDownloads {
     Map<String, String> headers = const {},
     String verifiedFormat = '',
   }) async {
+    if (Platform.isAndroid) {
+      bool unmeteredOnly = false;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        unmeteredOnly = prefs.getBool('maya_download_unmetered_v1') ?? false;
+      } catch (_) {}
+      if (unmeteredOnly) {
+        bool allowed = false;
+        try {
+          final health = await const MethodChannel('mayajaal/system')
+              .invokeMapMethod<String, dynamic>('deviceHealth');
+          allowed = health?['metered'] == false &&
+              health?['internetValidated'] == true;
+        } catch (_) {}
+        if (!allowed) {
+          if (FirebaseAuth.instance.currentUser?.uid == uid) {
+            final context = navigatorKey.currentContext;
+            if (context != null && context.mounted) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                const SnackBar(content: Text(
+                  'Download not started. Connect to an unmetered network or change your download settings.',
+                )),
+              );
+            }
+          }
+          return;
+        }
+      }
+    }
     final id = DateTime.now().microsecondsSinceEpoch.toString();
     // Preserve Hindi and other Unicode titles; remove path/control characters.
     final safeTitle = title.replaceAll(RegExp(r'[\x00-\x1f\x7f/\\:*?"<>|]'), '_').trim();
