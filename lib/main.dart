@@ -7137,7 +7137,9 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       color: AppThemes.kNeonCyan,
                       title: 'Web Dashboard',
                       subtitle: 'Earnings, wallet & account controls',
-                      onTap: () {
+                      onTap: () async {
+                        final uid = FirebaseAuth.instance.currentUser?.uid;
+                        if (uid == null || !await _MayaWalletAccess.confirm(uid) || !context.mounted) return;
                         Navigator.pop(context);
                         _launchURL(
                           'https://www.mayajaal.online/dashboard.html',
@@ -7311,6 +7313,7 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                               !current.providerData.any((p) => p.providerId == 'google.com')) {
                             return;
                           }
+                          if (!await _MayaWalletAccess.confirm(current.uid) || !context.mounted) return;
                           // Use the system browser for Firebase Google verification.
                           // The payout API still independently verifies administrator access.
                           try {
@@ -16512,6 +16515,8 @@ class _StatsScreenState extends State<StatsScreen>
                     icon: const Icon(Icons.account_balance_wallet_outlined),
                     label: const Text('Wallet & transaction history'),
                     onPressed: () async {
+                      final uid = FirebaseAuth.instance.currentUser?.uid;
+                      if (uid == null || !await _MayaWalletAccess.confirm(uid) || !mounted) return;
                       try {
                         if (await launchUrl(Uri.parse('$kBackendBaseUrl/withdrawal.html'), mode: LaunchMode.externalApplication)) return;
                       } catch (_) {}
@@ -16927,6 +16932,30 @@ class MayaDownloads {
     Map<String, String> headers = const {},
     String verifiedFormat = '',
   }) async {
+    if (Platform.isAndroid) {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        if (preferences.getBool('maya_download_unmetered_start_v1') == true) {
+          final health = await const MethodChannel('mayajaal/system')
+              .invokeMapMethod<String, dynamic>('deviceHealth');
+          if (health?['metered'] != false || health?['internetValidated'] != true) {
+            final context = navigatorKey.currentContext;
+            if (context != null && context.mounted) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+                content: Text('Connect to unmetered internet to start this download.')));
+            }
+            return;
+          }
+        }
+      } catch (_) {
+        final context = navigatorKey.currentContext;
+        if (context != null && context.mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+            content: Text('Could not check download network settings. Try again.')));
+        }
+        return;
+      }
+    }
     final id = DateTime.now().microsecondsSinceEpoch.toString();
     // Preserve Hindi and other Unicode titles; remove path/control characters.
     final safeTitle = title.replaceAll(RegExp(r'[\x00-\x1f\x7f/\\:*?"<>|]'), '_').trim();
