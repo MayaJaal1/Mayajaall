@@ -426,6 +426,22 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
             onChanged: _savingExport ? null : _setAutoExport,
           ),
           const Divider(),
+          Text('Media playback', style: Theme.of(context).textTheme.titleLarge),
+          const ListTile(
+            leading: Icon(Icons.headphones),
+            title: Text('Offline background audio'),
+            subtitle: Text('Open a completed video in Downloads and select Listen in background. Android media controls support play, pause and stop.'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.stop_circle_outlined),
+            title: const Text('Stop offline audio'),
+            onTap: () async {
+              await _MayaOfflineAudio.stop();
+              if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Stop requested.')));
+            },
+          ),
+          const Divider(),
           Text('Account protection', style: Theme.of(context).textTheme.titleLarge),
           SwitchListTile(
             secondary: const Icon(Icons.fingerprint),
