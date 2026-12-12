@@ -63,6 +63,15 @@ void main() {
     });
   });
 
+  testWidgets('transfer bridge can stop an idle foreground service safely', (tester) async {
+    await tester.runAsync(() async {
+      const channel = MethodChannel('mayajaal/system');
+      expect(await channel.invokeMethod<bool>('transferProgress', {
+        'count': 0, 'progress': -1,
+      }), isTrue);
+    });
+  });
+
   testWidgets('current MayaGram TDLib plugin can load its Android native library', (tester) async {
     await tester.runAsync(() async {
       await TdPlugin.initialize();
