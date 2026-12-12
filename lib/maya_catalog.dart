@@ -2438,7 +2438,7 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
   final query = mayaPremiereArtworkQuery(row);
   final normalized = mayaPremiereArtworkKey(query.title);
   if (normalized.length < 3) return null;
-  final key = 'v3|${row['category']}|$normalized|${query.year}|${row['premiereGroup']??row['id']}';
+  final key = 'v4|${row['category']}|$normalized|${query.year}|${row['premiereGroup']??row['id']}';
   final now = DateTime.now();
   final cached = _premierePosterLookups[key];
   if (cached != null && now.difference(cached.$1) < const Duration(minutes: 20)) return cached.$2;
@@ -2451,13 +2451,29 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
     try {
       if(row['draft']!=true){
         final saved=await _PremierePublicArtworkCache.lookup(key);
-        if(saved!=null){diskHit=true;return saved;}
+        if(saved!=null&&await _PremierePublicArtworkCache.image(saved)!=null){diskHit=true;return saved;}
       }
       final results=await Future.wait([mayaPremiereTvmazePoster(row),_premiereOfficialArtwork(row)]);
       for(final url in results){
         if(url!=null&&(row['draft']==true||await _PremierePublicArtworkCache.image(url)!=null))return url;
       }
       final candidates = <Map<String,dynamic>>[];
+      final rejected=<String>{};
+      Future<String?> verifiedMatch() async {
+        if(query.year.isEmpty&&mayaPremierePosterUrl(candidates,row)==null)return null;
+        final match=mayaPremierePosterUrl(candidates.where((candidate)=>!rejected.contains(candidate['poster'])),row);
+        if(match==null||row['draft']==true)return match;
+        if(await _PremierePublicArtworkCache.image(match)!=null)return match;
+        // Compare normalized TMDB paths, independent of size variants.
+        final parts=Uri.tryParse(match)?.pathSegments??const <String>[];
+        final path=parts.isEmpty?null:parts.last;
+        for(final candidate in candidates){
+          final url=candidate['poster']?.toString();
+          final segments=Uri.tryParse(url??'')?.pathSegments??const <String>[];
+          if(url!=null&&path!=null&&segments.isNotEmpty&&segments.last==path)rejected.add(url);
+        }
+        return null;
+      }
       void collect(MayaCatalogPage page) {
         candidates.addAll(page.items.where((item)=>kind==MayaCatalogKind.all||item.kind==kind)
           .map((item)=> <String,dynamic>{'title':item.title,'year':item.year,'poster':item.poster}));
@@ -2469,11 +2485,13 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
             collect(page);
             // A known year can be matched immediately, without waiting for
             // unrelated slow providers. Unknown years need the complete set.
-            final match=mayaPremierePosterUrl(candidates,row);
-            if(query.year.isNotEmpty&&match!=null)return match;
+            if(query.year.isNotEmpty){
+              final match=await verifiedMatch();
+              if(match!=null)return match;
+            }
           }
         } catch (_) {}
-        return mayaPremierePosterUrl(candidates,row);
+        return await verifiedMatch();
       }
       final words=query.title.split(RegExp(r'\s+')).where((s)=>s.isNotEmpty).toList();
       final terms=<String>{query.title,if(query.year.isNotEmpty) '${query.title} ${query.year}',
