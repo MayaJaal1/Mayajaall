@@ -227,12 +227,17 @@ Future<bool> _mayaSyncPhonePush(
   if (choice != null) await prefs.setBool(key, choice);
   final wantsPush = prefs.getBool(key) != false;
   var granted = (await Permission.notification.status).isGranted;
-  const askedKey = 'maya_native_push_requested_v3';
+  // One controlled migration attempt for installations that missed the old prompt.
+  // Explicitly disabled alerts are respected. Only a user-initiated action may
+  // invoke OneSignal's Android settings fallback.
+  const askedKey = 'maya_native_push_requested_v4';
   if (wantsPush &&
       !granted &&
       _mayaAuthorized(uid) &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
       (choice == true || (askOnce && prefs.getBool(askedKey) != true))) {
-    granted = await OneSignal.Notifications.requestPermission(false);
+    await OneSignal.Notifications.requestPermission(choice == true);
+    granted = (await Permission.notification.status).isGranted;
     await prefs.setBool(askedKey, true);
   }
   if (!_mayaAuthorized(uid)) return false;
@@ -245,13 +250,13 @@ Future<bool> _mayaSyncPhonePush(
   final enabled = wantsPush && granted;
   final subscription = OneSignal.User.pushSubscription;
   if (enabled && subscription.optedIn != true) await subscription.optIn();
-  if (!wantsPush && subscription.optedIn != false) await subscription.optOut();
+  if (!enabled && subscription.optedIn == true) await subscription.optOut();
   if (!_mayaAuthorized(uid)) return false;
   _mayaPhoneAlerts.value = enabled;
   _mayaUpdatePhonePushState(uid);
-  if (choice != null || (enabled && _mayaPushSyncedUid != uid)) {
+  if (choice != null || _mayaPushSyncedUid != uid) {
     try {
-      final push = choice ?? enabled;
+      final push = wantsPush;
       final result = await MayaChannelsApi.request(
         '/account/notification-preferences',
         method: 'PATCH',
