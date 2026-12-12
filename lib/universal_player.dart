@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'maya_direct_media_policy.dart';
 
 import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
@@ -42,23 +43,33 @@ class _UniversalPlayerState extends State<UniversalPlayer> with WidgetsBindingOb
   bool get _canBackgroundPlayback => Platform.isAndroid &&
       _httpsUrl(widget.approvedPlaybackUrl) != null && _nativeUri != null;
 
-  Uri? get _nativeUri {
-    final uri = _httpsUrl(widget.approvedPlaybackUrl ?? widget.embedUrl);
-    if (uri == null) return null;
+  List<Uri> get _nativeCandidates {
+    final approved = widget.approvedPlaybackUrl;
+    if (approved != null) return MayaDirectMediaPolicy.candidates(approved);
+    final uri = _httpsUrl(widget.embedUrl);
+    if (uri == null) return const [];
     final path = uri.path.toLowerCase();
-    return path.endsWith('.mp4') || path.endsWith('.m3u8') ? uri : null;
+    return path.endsWith('.mp4') || path.endsWith('.m3u8') ? [uri] : const [];
   }
+
+  Uri? get _nativeUri {
+    final candidates = _nativeCandidates;
+    return candidates.isEmpty ? null : candidates.first;
+  }
+
+  VideoPlayerController _newNativeController(Uri uri) =>
+      VideoPlayerController.networkUrl(uri,
+        videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: _canBackgroundPlayback));
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final uri = _nativeUri;
-    if (uri != null) {
-      final controller = VideoPlayerController.networkUrl(uri,
-        videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: _canBackgroundPlayback));
+    final candidates = _nativeCandidates;
+    if (candidates.isNotEmpty) {
+      final controller = _newNativeController(candidates.first);
       _native = controller;
-      _nativeReady = _prepareNative(controller);
+      _nativeReady = _prepareCandidates(candidates, controller);
     } else if (_httpsUrl(widget.embedUrl) != null) {
       _webReady = _prepareWeb();
     }
@@ -84,6 +95,23 @@ class _UniversalPlayerState extends State<UniversalPlayer> with WidgetsBindingOb
       return WebViewWidget(controller: controller);
     },
   );
+
+  Future<bool> _prepareCandidates(List<Uri> candidates, VideoPlayerController first) async {
+    var controller = first;
+    for (var index = 0; index < candidates.length; index++) {
+      if (await _prepareNative(controller)) return true;
+      if (!mounted || !identical(_native, controller) || _useWeb ||
+          index + 1 >= candidates.length) return false;
+      // Dispose the failed HTTPS decoder before attempting an explicitly
+      // allowlisted public MP4. Never reuse credentials or request headers.
+      _native = null;
+      try { await controller.dispose(); } catch (_) {}
+      if (!mounted || _useWeb) return false;
+      controller = _newNativeController(candidates[index + 1]);
+      _native = controller;
+    }
+    return false;
+  }
 
   Future<bool> _prepareNative(VideoPlayerController controller) async {
     try {
@@ -123,20 +151,23 @@ class _UniversalPlayerState extends State<UniversalPlayer> with WidgetsBindingOb
   }
 
   Widget _nativePlayer() {
-    final controller = _native!;
     return FutureBuilder<bool>(
       future: _nativeReady,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const Center(child: CircularProgressIndicator());
         }
-        if (snapshot.data != true) {
+        if (snapshot.data != true || _native == null) {
+          if (_httpsUrl(widget.embedUrl) == null) {
+            return const Center(child: Text('Secure video unavailable. Ask the publisher for an approved HTTPS media link.'));
+          }
           return Center(child: TextButton.icon(
             onPressed: _openWebFallback,
             icon: const Icon(Icons.refresh),
             label: const Text('Open web player'),
           ));
         }
+        final controller = _native!;
         return ValueListenableBuilder<VideoPlayerValue>(
           valueListenable: controller,
           builder: (context, value, child) {
