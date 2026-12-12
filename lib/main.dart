@@ -13908,6 +13908,28 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         icon: Icon(icon, color: Colors.white),
       );
 
+  // A normal, user-initiated browser visit to the already selected public
+  // title page. Do not pass stream URLs, session headers or private tokens.
+  Uri? get _publicPublisherPage {
+    if (!_cinema || widget.privateTelegram || _channelVideo) return null;
+    final uri = Uri.tryParse(widget.sourcePageUrl);
+    if (uri == null || !MayaCinemaMedia.publicHttps(uri) || uri.hasFragment) return null;
+    if (uri.queryParametersAll.entries.any((entry) =>
+        !const {'season','episode','s','e'}.contains(entry.key) ||
+        entry.value.length != 1 ||
+        (int.tryParse(entry.value.single) ?? 0) <= 0)) return null;
+    return uri;
+  }
+
+  Future<void> _openPublisherPlayback() async {
+    final page = _publicPublisherPage;
+    if (page == null || !mounted || !_hasError) return;
+    _catalogWatchClock.interrupt();
+    _sourceWatchClock.reset();
+    // No external playback is counted as MayaJaal watch time.
+    await _mayaOpenOfficialLink(context, page);
+  }
+
   Widget _buildUnifiedPlayback() {
     final preparation = _cinemaPreparation;
     if (_cinema && preparation != null && !preparation.isCompleted) {
@@ -13921,16 +13943,30 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     if (_hasError)
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.error_outline, color: Colors.redAccent, size: 36),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(_streamError, textAlign: TextAlign.center),
-            ),
-            TextButton(onPressed: _retryVideo, child: const Text('Retry')),
-          ],
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline, color: Colors.redAccent, size: 30),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text(_streamError, textAlign: TextAlign.center),
+              ),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                children: [
+                  TextButton.icon(onPressed: _retryVideo,
+                    icon: const Icon(Icons.refresh), label: const Text('Retry')),
+                  if (_publicPublisherPage != null && !_pipRequested)
+                    TextButton.icon(onPressed: _openPublisherPlayback,
+                      icon: const Icon(Icons.open_in_new),
+                      label: const Text('Open source in browser')),
+                ],
+              ),
+            ],
+          ),
         ),
       );
     if (!_isInitialized)
