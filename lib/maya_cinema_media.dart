@@ -198,12 +198,14 @@ class MayaCinemaProbe {
   static Future<MayaCinemaMedia> verify(
     MayaCinemaMedia media, {
     http.Client? client,
+    Set<String>? allowedHosts,
   }) async {
     final transport = client ?? http.Client();
     try {
       return await _verify(
         media,
         transport,
+        allowedHosts: allowedHosts,
       ).timeout(const Duration(seconds: 8));
     } on TimeoutException {
       throw const MayaCinemaSourceException(
@@ -216,8 +218,9 @@ class MayaCinemaProbe {
 
   static Future<MayaCinemaMedia> _verify(
     MayaCinemaMedia media,
-    http.Client client,
-  ) async {
+    http.Client client, {
+    Set<String>? allowedHosts,
+  }) async {
     final secure = MayaCinemaMedia.secureDirectUri(media.url);
     if (secure == null ||
         (media.url.scheme == 'http' && media.headers.isNotEmpty)) {
@@ -228,7 +231,8 @@ class MayaCinemaProbe {
     var uri = secure;
     final visited = <Uri>{};
     for (var redirect = 0; redirect < 5; redirect++) {
-      if (!MayaCinemaMedia.publicHttps(uri) || !visited.add(uri)) {
+      if (!MayaCinemaMedia.publicHttps(uri) || !visited.add(uri) ||
+          (allowedHosts != null && !allowedHosts.contains(uri.host.toLowerCase()))) {
         throw const MayaCinemaSourceException(
           'This source did not provide a supported video address.',
         );
