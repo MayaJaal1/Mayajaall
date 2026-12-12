@@ -1,4 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mayajaal/maya_cinema_media.dart';
+import 'package:mayajaal/maya_media_choices.dart';
 import 'package:mayajaal/maya_direct_media_policy.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 
@@ -56,5 +60,40 @@ void main() {
       'http://media.example.org/login', page), isNull);
     expect(MayaCatalogProviders.publishedPlaybackUri(
       'http://media.example.org/a.mp4?token=secret', page), isNull);
+  });
+
+  test('direct media probe upgrades legacy URL before network access', () async {
+    final requests = <Uri>[];
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      return http.Response.bytes([0,0,0,12,102,116,121,112,0,0,0,0],200,
+        headers: {'content-type':'video/mp4'});
+    });
+    final result = await MayaCinemaProbe.verify(MayaCinemaMedia(
+      url: Uri.parse('http://media.example.org/a.mp4')), client:client);
+    expect(result.url, Uri.parse('https://media.example.org/a.mp4'));
+    expect(result.format,'mp4');
+    expect(requests.every((url)=>url.scheme=='https'),isTrue);
+    client.close();
+  });
+
+  test('metadata probe upgrades a same-host media redirect and rejects cross-host HTTP', () async {
+    final requests = <Uri>[];
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      if(request.url.path=='/start')return http.Response('',302,
+        headers:{'location':'http://media.example.org/a.mp4'});
+      return http.Response('x',206,headers:{
+        'content-range':'bytes 0-0/5000','content-type':'video/mp4'});
+    });
+    final result = await MayaMediaFileFacts.load(
+      Uri.parse('https://media.example.org/start'),client:client);
+    expect(result.bytes,5000);
+    expect(requests.map((url)=>url.scheme),['https','https']);
+    expect(MayaCinemaMedia.secureMediaRedirect(requests.first,
+      'http://other.example.org/a.mp4'),isNull);
+    expect(MayaCinemaMedia.secureMediaRedirect(requests.first,
+      'http://media.example.org/a.mp4?token=x'),isNull);
+    client.close();
   });
 }
