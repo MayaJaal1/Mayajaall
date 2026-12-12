@@ -13921,6 +13921,35 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     return uri;
   }
 
+  Widget _catalogSourceFacts() {
+    final catalog = Uri.tryParse(widget.sourcePageUrl);
+    final resolved = _cinemaSession?.detail?.title.uri;
+    final source = MayaCinemaMedia.publicHttps(catalog) ? catalog!.host : '';
+    final actual = _isInitialized && !_hasError &&
+        MayaCinemaMedia.publicHttps(resolved) ? resolved!.host : '';
+    final state = _hasError ? 'Playback failed' :
+        !_isInitialized ? 'Preparing' : _playing ? 'Playing' : 'Player ready / paused';
+    final engine = !_isInitialized || _hasError ? '' :
+        _directPlayerReady ? 'Native decoder' : 'BetterPlayer';
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (source.isNotEmpty) Text('Catalog source: $source',
+              key: const ValueKey('player_catalog_source'),
+              style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          if (actual.isNotEmpty && actual != source)
+            Text('Resolved catalog source: $actual',
+                style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          Text(engine.isEmpty ? state : '$engine · $state',
+              key: const ValueKey('player_source_status'),
+              style: const TextStyle(color: Colors.white54, fontSize: 12)),
+        ],
+      ),
+    );
+  }
+
   bool _openingPublisherPlayback = false;
 
   Future<void> _openPublisherPlayback({bool external = false}) async {
@@ -15313,6 +15342,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ],
                 ),
+                if (_cinema && !widget.privateTelegram && !_channelVideo)
+                  _catalogSourceFacts(),
                 if (_videoSize.isNotEmpty || _videoAge.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
