@@ -2422,6 +2422,14 @@ class MayaJaalAccount {
       throw StateError('Account changed');
     }
     final ref = _rtdb.child('users/${user.uid}');
+    // A populated profile may include large history, notifications and
+    // dashboard trees. Confirm existence using its small email field first.
+    final email = await ref.child('email').get();
+    if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
+      throw StateError('Account changed');
+    }
+    if (email.exists) return;
+    // Preserve legacy profiles that do not yet have an email field.
     final snapshot = await ref.get();
     if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
       throw StateError('Account changed');
@@ -4664,7 +4672,7 @@ class _AuthGateState extends State<AuthGate> {
           FirebaseAuth.instance.currentUser?.uid == user.uid) {
         try {
           await MayaJaalAccount.ensureUserProfile(user)
-              .timeout(const Duration(seconds: 15));
+              .timeout(const Duration(seconds: 30));
         } on FirebaseException catch (e) {
           debugPrint('MayaAuth: user profile registration ${e.code}');
           error = 'Account profile unavailable (${e.code}). Please retry. (AUTH-02)';
@@ -4756,6 +4764,8 @@ class _SecurityBlockScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final temporary = error.contains('(AUTH-03)') || error.contains('(AUTH-01)') || error.contains('temporarily unavailable');
+    final accent = temporary ? AppThemes.kGreen : AppThemes.kRed;
     return Scaffold(
       backgroundColor: AppThemes.kBg,
       body: Stack(
@@ -4773,25 +4783,25 @@ class _SecurityBlockScreen extends StatelessWidget {
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: Colors.black,
-                      border: Border.all(color: AppThemes.kRed, width: 2),
+                      border: Border.all(color: accent, width: 2),
                       boxShadow: [
                         BoxShadow(
-                          color: AppThemes.kRed.withOpacity(0.4),
+                          color: accent.withOpacity(0.4),
                           blurRadius: 25,
                         ),
                       ],
                     ),
-                    child: const Icon(
-                      Icons.gpp_bad,
-                      color: AppThemes.kRed,
+                    child: Icon(
+                      temporary ? Icons.cloud_off : Icons.gpp_bad,
+                      color: accent,
                       size: 44,
                     ),
                   ),
                   const SizedBox(height: 20),
-                  const Text(
-                    'SECURITY BLOCK',
+                  Text(
+                    temporary ? 'CONNECTION UNAVAILABLE' : 'SECURITY BLOCK',
                     style: TextStyle(
-                      color: AppThemes.kRed,
+                      color: accent,
                       fontSize: 18,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 2,
@@ -4826,7 +4836,7 @@ class _SecurityBlockScreen extends StatelessWidget {
                         ),
                       ),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppThemes.kRed,
+                        backgroundColor: accent,
                         foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(23),
