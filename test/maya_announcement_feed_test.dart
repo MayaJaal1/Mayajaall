@@ -5,6 +5,25 @@ void main() {
   final now = DateTime.utc(2026, 12, 10, 12);
   final group = List.filled(64, 'a').join();
 
+  test('inbox items expire after 24 hours even when unread', () {
+    final cutoff = now.subtract(const Duration(hours: 24)).millisecondsSinceEpoch;
+    expect(MayaAnnouncementFeed.isRecent({'time': cutoff + 1}, now), isTrue);
+    expect(MayaAnnouncementFeed.isRecent({'time': cutoff}, now), isFalse);
+    expect(MayaAnnouncementFeed.isRecent({'time': null}, now), isFalse);
+  });
+
+  test('opening the inbox clears its unread count for existing alerts', () {
+    final openedAt = now.millisecondsSinceEpoch;
+    final previous = {'time': openedAt, 'read': false, 'id': 'existing'};
+    final newer = {'time': openedAt + 1, 'read': false, 'id': 'new'};
+    final read = {'time': openedAt + 2, 'read': true, 'id': 'read-on-server'};
+    final notices = MayaAnnouncementFeed.applyInboxReadThrough(
+      [previous, newer, read], openedAt,
+    );
+    expect(notices.where((notice) => notice['read'] == false).single['id'], 'new');
+    expect(previous['read'], isFalse);
+  });
+
   test(
     'the existing Premiere feed produces one tappable notice per playable title',
     () {

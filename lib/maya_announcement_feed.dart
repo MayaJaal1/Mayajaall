@@ -1,4 +1,5 @@
 class MayaAnnouncementFeed {
+  static const lifetime = Duration(hours: 24);
   static final _groupId = RegExp(r'^[a-f0-9]{64}$');
   static final _thumbnailId = RegExp(r'^[A-Za-z0-9_-]{1,100}$');
   static final _versionName = RegExp(r'^\d+\.\d+\.\d+$');
@@ -9,14 +10,34 @@ class MayaAnnouncementFeed {
     'anime': ('anime', 'ऐनिमे'),
   };
 
+  static int timeOf(Map<String, dynamic> notice) {
+    final time = notice['time'];
+    return time is num && time.isFinite ? time.toInt() : 0;
+  }
+
+  static bool isRecent(Map<String, dynamic> notice, DateTime now) {
+    final time = timeOf(notice);
+    return time > 0 && time > now.subtract(lifetime).millisecondsSinceEpoch;
+  }
+
+  static List<Map<String, dynamic>> applyInboxReadThrough(
+    List<Map<String, dynamic>> notices,
+    int seenThrough,
+  ) => [
+    for (final notice in notices)
+      if (notice['read'] != true && timeOf(notice) <= seenThrough)
+        {...notice, 'read': true}
+      else
+        notice,
+  ];
+
   static List<Map<String, dynamic>> premiere(
     Map<String, dynamic> result,
     DateTime now,
   ) {
     if (result['success'] != true || result['items'] is! List) return [];
     final latest = now.millisecondsSinceEpoch;
-    final earliest =
-        now.subtract(const Duration(days: 14)).millisecondsSinceEpoch;
+    final earliest = now.subtract(lifetime).millisecondsSinceEpoch;
     final notices = <String, Map<String, dynamic>>{};
     for (final row in (result['items'] as List).whereType<Map>()) {
       final group = row['premiereGroup'], category = row['category'];
@@ -31,7 +52,7 @@ class MayaAnnouncementFeed {
           title is! String ||
           title.trim().isEmpty ||
           time is! int ||
-          time < earliest ||
+          time <= earliest ||
           time > latest)
         continue;
       final id = 'maya_premiere_$group';
@@ -90,6 +111,11 @@ class MayaAnnouncementFeed {
     }
     final publishedAt = result['publishedAt'];
     final latest = now.millisecondsSinceEpoch;
+    if (publishedAt is int &&
+        publishedAt > 0 &&
+        publishedAt <= now.subtract(lifetime).millisecondsSinceEpoch) {
+      return null;
+    }
     return {
       'id': 'maya_updates_build_$build',
       'type': 'update',
