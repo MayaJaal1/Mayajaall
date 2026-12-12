@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_direct_media_policy.dart';
+import 'package:mayajaal/maya_catalog_data.dart';
 
 void main() {
   test('approved HTTP MP4 or HLS upgrades without changing the media path', () {
@@ -39,5 +40,21 @@ void main() {
   test('existing approved HTTPS media query remains unchanged', () {
     final url = Uri.parse('https://media.example.org/a.mp4?token=abc');
     expect(MayaDirectMediaPolicy.candidates(url.toString()), [url]);
+  });
+
+  test('catalog playback accepts public direct HTTP links only via HTTPS upgrade', () {
+    final page = Uri.parse('https://publisher.example.org/movie/demo');
+    expect(MayaCatalogProviders.publishedPlaybackUri(
+      'http://media.example.org/public/a.mp4', page),
+      Uri.parse('https://media.example.org/public/a.mp4'));
+    expect(MayaCatalogProviders.publishedPlaybackUri(
+      'http://media.example.org/public/a.m3u8', page),
+      Uri.parse('https://media.example.org/public/a.m3u8'));
+    expect(MayaCatalogProviders.publicMediaUri(
+      'http://media.example.org/public/a.mp4', page), isNull);
+    expect(MayaCatalogProviders.publishedPlaybackUri(
+      'http://media.example.org/login', page), isNull);
+    expect(MayaCatalogProviders.publishedPlaybackUri(
+      'http://media.example.org/a.mp4?token=secret', page), isNull);
   });
 }
