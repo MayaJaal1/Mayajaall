@@ -15602,6 +15602,46 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 class UserSearchDelegate extends SearchDelegate {
   UserSearchDelegate() : super(searchFieldLabel: 'Movies, series or people');
 
+  bool _voiceBusy = false;
+  Future<void> _voiceSearch(BuildContext context) async {
+    if (_voiceBusy || !Platform.isAndroid) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || !_mayaAuthorized(uid)) return;
+    final locale = await showDialog<String>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: const Text('Voice search language'),
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text('Android speech recognition may process your voice online. Only speak when you are ready.'),
+          ),
+          SimpleDialogOption(onPressed: () => Navigator.pop(dialog, 'hi'), child: const Text('हिंदी')),
+          SimpleDialogOption(onPressed: () => Navigator.pop(dialog, 'en'), child: const Text('English')),
+        ],
+      ),
+    );
+    if (locale == null || !context.mounted || !_mayaAuthorized(uid) || _voiceBusy) return;
+    _voiceBusy = true;
+    try {
+      final words = await _PermissionQueue.run(() async {
+        if (!_mayaAuthorized(uid)) return null;
+        return const MethodChannel('mayajaal/system')
+            .invokeMethod<String>('recognizeSpeech', locale);
+      });
+      if (context.mounted && _mayaAuthorized(uid) && words != null && words.trim().isNotEmpty) {
+        query = String.fromCharCodes(words.trim().runes.take(150));
+        showResults(context);
+      }
+    } catch (_) {
+      if (context.mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Voice input is unavailable. You can type your search.')));
+    } finally {
+      _voiceBusy = false;
+    }
+  }
+
+
   @override
   ThemeData appBarTheme(BuildContext context) {
     return Theme.of(context).copyWith(
@@ -15618,6 +15658,12 @@ class UserSearchDelegate extends SearchDelegate {
 
   @override
   List<Widget>? buildActions(BuildContext context) => [
+    if (Platform.isAndroid)
+      IconButton(
+        tooltip: 'Voice search',
+        icon: const Icon(Icons.mic_none, color: AppThemes.kGreen),
+        onPressed: () => _voiceSearch(context),
+      ),
     IconButton(
       icon: const Icon(Icons.clear, color: AppThemes.kGreen, size: 20),
       onPressed: () => query = '',
