@@ -2316,7 +2316,8 @@ class _PremierePublicArtworkCache {
     return Directory(root.path+'/maya_public_artwork_v1').create(recursive:true);
   }();
   static bool allowed(Uri? u)=>u!=null&&u.scheme=='https'&&u.port==443&&u.userInfo.isEmpty&&!u.hasQuery&&!u.hasFragment&&
-    ((const {'m.media-amazon.com','images-na.ssl-images-amazon.com'}.contains(u.host)&&RegExp(r'^/images/M/[A-Za-z0-9_@.,%+-]+\.(?:jpg|jpeg|png|webp)&&RegExp(r'^/t/p/(?:w\d+|original)/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(u.path))||
+    ((const {'m.media-amazon.com','images-na.ssl-images-amazon.com'}.contains(u.host)&&RegExp(r'^/images/M/[A-Za-z0-9_@.,%+-]+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(u.path))||
+    (u.host=='image.tmdb.org'&&RegExp(r'^/t/p/(?:w\d+|original)/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(u.path))||
     (u.host=='static.tvmaze.com'&&RegExp(r'^/uploads/images/[A-Za-z0-9_]+/\d+/\d+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(u.path)));
   static String _name(String key)=>crypto.sha256.convert(utf8.encode(key)).toString();
   static Future<File> _file(String key,String ext)async=>File((await _dir()).path+'/'+_name(key)+'.'+ext);
