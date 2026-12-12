@@ -1283,7 +1283,7 @@ class TeraBoxResolver {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        final videoUrl = Uri.tryParse(data['stream_url']?.toString() ?? '');
+        final videoUrl = mayaSecureMediaUri(data['stream_url']?.toString() ?? '');
         if (data['success'] == true &&
             videoUrl != null &&
             videoUrl.scheme == 'https' &&
@@ -5715,9 +5715,9 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
           'takeSharedText',
         );
         if (!mounted || shared == null) return;
-        for (final match in RegExp(r'https://[^\s<>]+').allMatches(shared)) {
-          final url = match.group(0)!;
-          final uri = _mediaLink(url);
+        for (final match in RegExp(r'https?://[^\s<>]+', caseSensitive: false).allMatches(shared)) {
+          final uri = mayaSecureMediaUri(match.group(0)!);
+          final url = uri?.toString() ?? '';
           if (uri != null &&
               (_isSocialLink(url) || _fileExtension(uri) != null)) {
             _openedShare=true;
@@ -6304,15 +6304,15 @@ class _HomeScreenState extends State<HomeScreen>
       ));
       return;
     }
-    final uri = _mediaLink(input);
+    final uri = mayaSecureMediaUri(input);
     _linkController.clear();
     _linkFocus.unfocus();
     Navigator.push(context, MaterialPageRoute(
       builder: (_) => uri == null
           ? MayaCatalogScreen(initialQuery: input)
-          : (_isSocialLink(input) || _fileExtension(uri) != null)
+          : (_isSocialLink(uri.toString()) || _fileExtension(uri) != null)
               ? MayaSocialMediaScreen(source: uri)
-              : _mayaLinkScreen(input),
+              : _mayaLinkScreen(uri.toString()),
     ));
   }
 
@@ -8274,10 +8274,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               kBackendBaseUrl,
             );
           }
-          final mediaUri = Uri.tryParse(newUrl);
-          if (mediaUri == null || mediaUri.scheme != 'https' || mediaUri.host.isEmpty || mediaUri.userInfo.isNotEmpty) {
-            newUrl = '';
-          }
+          final mediaUri = mayaSecureMediaUri(newUrl);
+          newUrl = mediaUri?.toString() ?? '';
 
           final resolvedTitle = [
                 data['title'],
@@ -9671,9 +9669,9 @@ class _MayaChannelPageState extends State<MayaChannelPage>
   }
 
   Future<void> _openLink(String text) async {
-    final match = RegExp(r'https://[^\s<>]+').firstMatch(text);
+    final match = RegExp(r'https?://[^\s<>]+', caseSensitive: false).firstMatch(text);
     if (match == null) return;
-    final uri = _mediaLink(
+    final uri = mayaSecureMediaUri(
       match.group(0)!.replaceFirst(RegExp(r'[.,;!?)]+$'), ''),
     );
     if (uri == null) return;
@@ -13494,7 +13492,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         'Video API did not return playback information',
       );
     }
-    final url = _mediaLink(
+    final url = mayaSecureMediaUri(
       (data['streamUrl'] ?? data['url'] ?? data['video_url'] ?? '').toString(),
     );
     if (url == null)
@@ -13771,7 +13769,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       // reuse a stale stream or bypass provider access restrictions.
       final result = await TeraBoxResolver.resolve(widget.sourcePageUrl, refresh: true);
       if (!mounted || attempt != _playbackAttempt) return;
-      final fresh = Uri.tryParse(result['videoUrl'] ?? '');
+      final fresh = mayaSecureMediaUri(result['videoUrl'] ?? '');
       if (result['success'] != 'true' || fresh == null ||
           fresh.scheme != 'https' || fresh.host.isEmpty || fresh.userInfo.isNotEmpty) {
         setState(() {
@@ -13830,7 +13828,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       );
     }
 
-    final stream = Uri.parse(realVideoUrl);
+    final stream = mayaSecureMediaUri(realVideoUrl);
+    if (stream == null) {
+      setState(() {
+        _hasError = true;
+        _streamError = 'Invalid or insecure media URL.';
+      });
+      return;
+    }
+    realVideoUrl = stream.toString();
     final isTeraBox = TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl);
     final isHls = _playbackFormat.toLowerCase() == 'hls' || stream.path.toLowerCase().endsWith('.m3u8') ||
       (isTeraBox && _playbackFormat.isEmpty && !stream.path.toLowerCase().endsWith('.mp4'));
@@ -14892,7 +14898,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl)) {
       final result = await TeraBoxResolver.resolve(widget.sourcePageUrl);
       if (!mounted) return;
-      final direct = Uri.tryParse(result['downloadUrl'] ?? '');
+      final direct = mayaSecureMediaUri(result['downloadUrl'] ?? '');
       if (result['success'] != 'true' || direct == null ||
           direct.scheme != 'https' || direct.host.isEmpty ||
           direct.userInfo.isNotEmpty || direct.port != 443 ||
@@ -14910,7 +14916,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaDownloadsScreen()));
       return;
     }
-    final url = _mediaLink(_qualityUrl ?? widget.videoUrl);
+    final url = mayaSecureMediaUri(_qualityUrl ?? widget.videoUrl);
     if (url == null || url.path.endsWith('.m3u8') || (_openFile && !const {'mp4', 'mkv', 'webm'}.contains(_playbackFormat))) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -16935,7 +16941,7 @@ class MayaDownloads {
     if (Platform.isAndroid) {
       try {
         final preferences = await SharedPreferences.getInstance();
-        if (preferences.getBool('maya_download_unmetered_start_v1') == true) {
+        if ((preferences.getBool('maya_download_unmetered_start_v1') ?? preferences.getBool('maya_download_unmetered_v1')) == true) {
           final health = await const MethodChannel('mayajaal/system')
               .invokeMapMethod<String, dynamic>('deviceHealth');
           if (health?['metered'] != false || health?['internetValidated'] != true) {
@@ -17685,7 +17691,7 @@ class MayaResolvedMedia {
     }
     final raw = jsonDecode(response.body);
     if (raw is! Map) throw const FormatException('Invalid media response');
-    final stream = _mediaLink('${raw['stream_url'] ?? raw['streamUrl'] ?? ''}');
+    final stream = mayaSecureMediaUri('${raw['stream_url'] ?? raw['streamUrl'] ?? ''}');
     final sourceDuration =
         raw['is_live'] == true
             ? Duration.zero
@@ -17698,7 +17704,7 @@ class MayaResolvedMedia {
     for (final row
         in raw['formats'] is List ? raw['formats'] as List : const []) {
       if (row is! Map) continue;
-      final url = _mediaLink('${row['stream_url'] ?? ''}');
+      final url = mayaSecureMediaUri('${row['stream_url'] ?? ''}');
       final label = '${row['label'] ?? 'Original'}';
       if (url != null)
         variants.add(
