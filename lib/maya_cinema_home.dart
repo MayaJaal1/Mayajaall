@@ -245,6 +245,7 @@ class _MayaDoomRiftState extends State<_MayaDoomRift> with WidgetsBindingObserve
   static final _start=DateTime.utc(2026,12,12);
   static final _end=DateTime.utc(2027,1,12);
   static const _art=NetworkImage('https://www.mayajaal.online/assets/doom-rift-character.webp');
+  static const _fullBodyArt=NetworkImage('https://www.mayajaal.online/assets/doom-fullbody-reference.webp');
   static bool _played=false;
   bool _loading=false;
   OverlayEntry? _entry;
@@ -273,13 +274,22 @@ class _MayaDoomRiftState extends State<_MayaDoomRift> with WidgetsBindingObserve
     _loading=true;
     var failed=false;
     try {
-      await precacheImage(_art,context,onError:(Object _,StackTrace? __){failed=true;})
-        .timeout(const Duration(seconds:5));
+      ImageProvider art=_fullBodyArt;
+      try {
+        await precacheImage(art,context,onError:(Object _,StackTrace? __){failed=true;})
+          .timeout(const Duration(seconds:3));
+      } catch (_) {failed=true;}
+      if(!_eligible)return;
+      if(failed){
+        failed=false;art=_art;
+        await precacheImage(art,context,onError:(Object _,StackTrace? __){failed=true;})
+          .timeout(const Duration(seconds:5));
+      }
       if(failed||!_eligible)return;
       final overlay=Overlay.maybeOf(context,rootOverlay:true);
       if(overlay==null)return;
       _played=true;
-      _entry=OverlayEntry(builder:(_)=>Positioned.fill(child:_MayaRiftStage(image:_art,onDone:_remove)));
+      _entry=OverlayEntry(builder:(_)=>Positioned.fill(child:_MayaRiftStage(image:art,onDone:_remove,fullBody:art==_fullBodyArt)));
       overlay.insert(_entry!);
     }catch(_){}finally{_loading=false;}
   }
@@ -292,7 +302,8 @@ class _MayaDoomRiftState extends State<_MayaDoomRift> with WidgetsBindingObserve
 }
 
 class _MayaRiftStage extends StatefulWidget {
-  const _MayaRiftStage({required this.image,required this.onDone});
+  const _MayaRiftStage({required this.image,required this.onDone,required this.fullBody});
+  final bool fullBody;
   final ImageProvider image;
   final VoidCallback onDone;
   @override State<_MayaRiftStage> createState()=>_MayaRiftStageState();
@@ -334,18 +345,19 @@ class _MayaRiftStageState extends State<_MayaRiftStage> with SingleTickerProvide
         (1-Curves.easeInCubic.transform(((t-.80)/.20).clamp(0.0,1.0).toDouble()));
       return LayoutBuilder(builder:(_,box){
         final size=Size(box.maxWidth,box.maxHeight);
-        final width=math.min(size.width*1.03,size.height*.68);
-        final height=width*1050/697;
-        final rect=Rect.fromCenter(center:Offset(size.width*.55,size.height*.43),width:width,height:height);
+        final ratio=widget.fullBody?1308/736:1050/697;
+        final width=math.min(size.width*(widget.fullBody?1.06:1.03),size.height*(widget.fullBody?1.05/ratio:.68));
+        final height=width*ratio;
+        final rect=Rect.fromCenter(center:Offset(size.width*(widget.fullBody ? .50 : .55),size.height*(widget.fullBody ? .51 : .43)),width:width,height:height);
         return Stack(fit:StackFit.expand,children:[
-          CustomPaint(painter:_MayaRiftEdges(rect,amount,t,false)),
-          ClipPath(clipper:_MayaRiftClip(rect,amount),child:Stack(fit:StackFit.expand,children:[
+          CustomPaint(painter:_MayaRiftEdges(rect,amount,t,false,fullBody:widget.fullBody)),
+          ClipPath(clipper:_MayaRiftClip(rect,amount,fullBody:widget.fullBody),child:Stack(fit:StackFit.expand,children:[
             const ColoredBox(color:Color(0xff031006)),
             Positioned.fromRect(rect:rect,child:_texture==null
               ? Image(image:widget.image,fit:BoxFit.fill,filterQuality:FilterQuality.high,errorBuilder:(_,__,___)=>const SizedBox.shrink())
               : CustomPaint(painter:_MayaDoomMeshPainter(_texture!.image,t,push))),
           ])),
-          CustomPaint(painter:_MayaRiftEdges(rect,amount,t,true)),
+          CustomPaint(painter:_MayaRiftEdges(rect,amount,t,true,fullBody:widget.fullBody)),
         ]);
       });
     }),
@@ -375,6 +387,14 @@ class _MayaDoomMeshPainter extends CustomPainter {
   static double _depth(double u,double v)=>.13*_g(u,v,.48,.44,.32,.38)
     +.24*_g(u,v,.36,.59,.13,.16)+.09*_g(u,v,.55,.67,.18,.20)
     +.04*_g(u,v,.45,.82,.27,.14);
+  static double _bodyDepth(double u,double v)=>.18*_g(u,v,.50,.22,.15,.13)+.13*_g(u,v,.51,.44,.24,.24)+.22*_g(u,v,.25,.38,.15,.12)+.22*_g(u,v,.87,.29,.12,.13);
+  static final _bodySurface=<({double u,double v,double z,double dx,double dy})>[
+    for(var j=0;j<=_rows;j++)for(var i=0;i<=_cols;i++)(
+      u:i/_cols,v:j/_rows,z:_bodyDepth(i/_cols,j/_rows),
+      dx:_bodyDepth(i/_cols+.008,j/_rows)-_bodyDepth(i/_cols-.008,j/_rows),
+      dy:_bodyDepth(i/_cols,j/_rows+.008)-_bodyDepth(i/_cols,j/_rows-.008),
+    ),
+  ];
   static final _surface=<({double u,double v,double z,double dx,double dy})>[
     for(var j=0;j<=_rows;j++)
       for(var i=0;i<=_cols;i++)(
@@ -396,10 +416,18 @@ class _MayaDoomMeshPainter extends CustomPainter {
     final light=t*12;
     final lx=math.sin(light)*.65,ly=.35,lz=.80,ln=math.sqrt(lx*lx+ly*ly+lz*lz);
     final points=<Offset>[],uv=<Offset>[],colors=<Color>[];
-    for(final vertex in _surface){
-      final u=vertex.u,v=vertex.v,z=vertex.z,hood=1-_smooth((v-.25)/.23);
-      final x=(u-.44)*1.33+hood*.022*math.sin(light*1.7+v*9);
-      final y=(.55-v)*2+hood*.012*math.cos(light+u*5);
+    final body=image.height/image.width>1.7;
+    for(final vertex in body?_bodySurface:_surface){
+      final u=vertex.u,v=vertex.v,hood=1-_smooth((v-.25)/.23);
+      var z=vertex.z;
+      var x=(u-.44)*1.33+hood*.022*math.sin(light*1.7+v*9);
+      var y=(.55-v)*2+hood*.012*math.cos(light+u*5);
+      if(body){
+        final l=_g(u,v,.25,.38,.16,.17),r=_g(u,v,.87,.29,.15,.16),force=math.max(0.0,lean);
+        x+=(-l*.13+r*.13)*force;
+        y+=(l*.07+r*.10)*force+(l-r)*.025*math.sin(light*1.8);
+        z+=(l+r)*.16*force;
+      }
       final qx=cy*x+sy*z,qz=-sy*x+cy*z;
       final py=cp*y-sp*qz,pz=sp*y+cp*qz;
       final perspective=1/math.max(.72,1-(pz-z)*.68-lean*.18);
@@ -424,9 +452,13 @@ class _MayaDoomMeshPainter extends CustomPainter {
 const _mayaRiftRows=<List<double>>[
  [0,.46,.47],[.033,.445,.524],[.067,.42,.598],[.1,.4,.659],[.133,.38,.713],[.167,.36,.763],[.2,.341,.803],[.233,.326,.842],[.267,.311,.871],[.3,.298,.897],[.333,.286,.923],[.367,.274,.948],[.4,.261,.967],[.433,.248,.986],[.467,.241,.984],[.5,.234,.947],[.533,.228,.905],[.567,.22,.872],[.6,.211,.841],[.633,.202,.808],[.667,.188,.775],[.7,.171,.743],[.733,.155,.713],[.767,.141,.664],[.8,.126,.604],[.833,.113,.56],[.867,.102,.524],[.9,.075,.471],[.933,.04,.275],[.967,.024,.155],[1,.01,.07],
 ];
-List<Offset> _mayaRiftSide(Rect rect,double a,bool right,{bool outer=false}){
-  return List.generate(_mayaRiftRows.length,(i){
-    final row=_mayaRiftRows[i],middle=(row[1]+row[2])/2;
+const _mayaDoomBodyRows=<List<double>>[
+ [.055,.47,.53],[.10,.38,.62],[.17,.28,.73],[.23,.19,.84],[.29,.08,.98],[.35,.035,.99],[.42,.025,.965],[.50,.065,.94],[.57,.12,.86],[.65,.18,.80],[.74,.22,.78],[.84,.26,.75],[.93,.32,.69],[.99,.47,.54],
+];
+List<Offset> _mayaRiftSide(Rect rect,double a,bool right,{bool outer=false,bool fullBody=false}){
+  final rows=fullBody?_mayaDoomBodyRows:_mayaRiftRows;
+  return List.generate(rows.length,(i){
+    final row=rows[i],middle=(row[1]+row[2])/2;
     final side=right?1.0:-1.0;
     final jag=math.sin(i*2.71)*.008;
     final x=rect.left+rect.width*(middle+(row[right?2:1]-middle)*a-side*jag*a);
@@ -435,26 +467,26 @@ List<Offset> _mayaRiftSide(Rect rect,double a,bool right,{bool outer=false}){
       y+(outer?math.sin(i*1.8)*3*a:0));
   });
 }
-Path _mayaRiftShape(Rect rect,double a)=>Path()..addPolygon([
-  ..._mayaRiftSide(rect,a,false),..._mayaRiftSide(rect,a,true).reversed
+Path _mayaRiftShape(Rect rect,double a,{bool fullBody=false})=>Path()..addPolygon([
+  ..._mayaRiftSide(rect,a,false,fullBody:fullBody),..._mayaRiftSide(rect,a,true,fullBody:fullBody).reversed
 ],true);
 class _MayaRiftClip extends CustomClipper<Path>{
-  _MayaRiftClip(this.rect,this.amount);
-  final Rect rect;final double amount;
-  @override Path getClip(Size size)=>_mayaRiftShape(rect,amount);
-  @override bool shouldReclip(covariant _MayaRiftClip oldClipper)=>oldClipper.amount!=amount||oldClipper.rect!=rect;
+  _MayaRiftClip(this.rect,this.amount,{this.fullBody=false});
+  final Rect rect;final double amount;final bool fullBody;
+  @override Path getClip(Size size)=>_mayaRiftShape(rect,amount,fullBody:fullBody);
+  @override bool shouldReclip(covariant _MayaRiftClip oldClipper)=>oldClipper.amount!=amount||oldClipper.rect!=rect||oldClipper.fullBody!=fullBody;
 }
 class _MayaRiftEdges extends CustomPainter{
-  _MayaRiftEdges(this.rect,this.amount,this.t,this.front);
-  final Rect rect;final double amount,t;final bool front;
+  _MayaRiftEdges(this.rect,this.amount,this.t,this.front,{this.fullBody=false});
+  final Rect rect;final double amount,t;final bool front,fullBody;
   @override void paint(Canvas canvas,Size size){
     if(amount<.01)return;
-    final p=_mayaRiftShape(rect,amount);
+    final p=_mayaRiftShape(rect,amount,fullBody:fullBody);
     if(!front){
       canvas.drawPath(p.shift(const Offset(0,5)),Paint()..color=Colors.black.withOpacity(.88)..maskFilter=const MaskFilter.blur(BlurStyle.normal,14));
       canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=20..color=const Color(0xff64ff2f).withOpacity(.34*amount)..maskFilter=const MaskFilter.blur(BlurStyle.normal,14));
       for(final right in [false,true]){
-        final fold=Path()..addPolygon([..._mayaRiftSide(rect,amount,right),..._mayaRiftSide(rect,amount,right,outer:true).reversed],true);
+        final fold=Path()..addPolygon([..._mayaRiftSide(rect,amount,right,fullBody:fullBody),..._mayaRiftSide(rect,amount,right,outer:true,fullBody:fullBody).reversed],true);
         final bounds=fold.getBounds();
         if(!bounds.isEmpty)canvas.drawPath(fold,Paint()..shader=LinearGradient(
           begin:right?Alignment.centerLeft:Alignment.centerRight,
@@ -467,7 +499,7 @@ class _MayaRiftEdges extends CustomPainter{
     canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=8..color=const Color(0xff112817));
     canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=3.2..color=const Color(0xff43a92a));
     canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=.8..color=const Color(0xffb7ff73));
-    final left=_mayaRiftSide(rect,amount,false),right=_mayaRiftSide(rect,amount,true);
+    final left=_mayaRiftSide(rect,amount,false,fullBody:fullBody),right=_mayaRiftSide(rect,amount,true,fullBody:fullBody);
     for(var i=0;i<30;i++){
       final progress=(t*1.25+i*.137)%1.0,side=i.isEven?1.0:-1.0;
       final edge=(i.isEven?right:left)[(i*7)%left.length];
@@ -486,7 +518,7 @@ class _MayaRiftEdges extends CustomPainter{
       canvas.drawPath(chip,Paint()..style=PaintingStyle.stroke..strokeWidth=.5..color=const Color(0xff57813e).withOpacity(alpha));
     }
   }
-  @override bool shouldRepaint(covariant _MayaRiftEdges old)=>old.amount!=amount||old.t!=t||old.rect!=rect||old.front!=front;
+  @override bool shouldRepaint(covariant _MayaRiftEdges old)=>old.amount!=amount||old.t!=t||old.rect!=rect||old.front!=front||old.fullBody!=fullBody;
 }
 
 
