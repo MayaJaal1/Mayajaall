@@ -89,9 +89,16 @@ class MainActivity : FlutterActivity() {
                             .setAction(MayaTransferService.UPDATE)
                             .putExtra("count", count)
                             .putExtra("progress", progress)
-                        if (count <= 0) stopService(transfer)
-                        else if (Build.VERSION.SDK_INT >= 26) startForegroundService(transfer)
-                        else startService(transfer)
+                        val running = MayaTransferService.active
+                        if (running != null) running.updateProgress(count, progress)
+                        else if (count > 0) {
+                            if (!hasWindowFocus()) {
+                                result.success(false)
+                                return@setMethodCallHandler
+                            }
+                            if (Build.VERSION.SDK_INT >= 26) startForegroundService(transfer)
+                            else startService(transfer)
+                        }
                         result.success(true)
                     } catch (_: Exception) { result.success(false) }
                 } else if (call.method == "deviceAuthAvailable") {
