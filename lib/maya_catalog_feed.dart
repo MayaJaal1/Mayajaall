@@ -82,10 +82,15 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   }
   Future<void> _runFeed(String key,Uri uri,MayaCatalogKind kind,String query,int page,String language) async {
     final received=<int,MayaCatalogPage>{};
-    final sources=<Future<MayaCatalogPage> Function()>[
-      ()=>_get(uri).then((html)=>MayaCatalogParser.page(html,_redirectedUri(uri))),
-      if(additionalSources) ...MayaCatalogProviders.all.where((p)=>page==1 || !p.rendered)
-        .map((provider)=>()=>_providerPage(provider,kind,query,page)),
+    final providers=additionalSources
+        ? MayaCatalogProviders.all.where((p)=>page==1 || !p.rendered).toList()
+        : <MayaCatalogProvider>[];
+    final sources=<({String host,Duration timeout,Future<MayaCatalogPage> Function() load})>[
+      (host:uri.host,timeout:const Duration(seconds:40),
+        load:()=>_get(uri).then((html)=>MayaCatalogParser.page(html,_redirectedUri(uri)))),
+      for(final provider in providers)
+        (host:provider.host,timeout:Duration(seconds:provider.rendered?60:40),
+          load:()=>_providerPage(provider,kind,query,page)),
     ];
     List<MayaCatalogTitle> merge() {
       final result=<MayaCatalogTitle>[];final seen=<String>{};
@@ -114,7 +119,9 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     }
     await Future.wait(List.generate(sources.length,(i) async {
       try {
-        received[i]=await sources[i]().timeout(const Duration(seconds:11));
+        final source=sources[i];
+        received[i]=await source.load().timeout(source.timeout);
+        MayaCatalogRepository.diagnostics?.call(source.host,'catalog loaded: ${received[i]!.items.length} titles');
         final rows=merge();_rememberFeed(rows,latest:query.isEmpty && page==1);
         final snapshot=current(rows);
         if(snapshot.items.isNotEmpty){
@@ -122,7 +129,11 @@ extension _MayaFastCatalog on MayaCatalogRepository {
           _feedEvents.add(_MayaFeedEvent(key,page:snapshot));
           if(page==1 && query.isEmpty && kind==MayaCatalogKind.all && language.isEmpty) updates.add(snapshot);
         }
-      }catch(_){}
+      }on TimeoutException {
+        MayaCatalogRepository.diagnostics?.call(sources[i].host,'catalog timed out');
+      }catch(_) {
+        MayaCatalogRepository.diagnostics?.call(sources[i].host,'catalog unavailable or response not recognized');
+      }
     }));
     if(received.isEmpty) {
       _feedEvents.add(_MayaFeedEvent(key,error:const MayaCatalogException('The library could not connect. Saved results are still available.')));
