@@ -46,6 +46,7 @@
     <!-- DOWNLOAD SERVICES -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
 
     <!-- APPLICATION -->
     <application
@@ -110,6 +111,7 @@
             </intent-filter>
 
         </activity>
+        <service android:name=".MayaOfflineAudioService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="mediaPlayback"/>
         <service android:name=".MayaTransferService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <service android:name=".MayaSystemTile" android:exported="true"
             android:label="MayaJaal" android:icon="@mipmap/ic_launcher"
