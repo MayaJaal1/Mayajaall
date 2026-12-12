@@ -63,13 +63,15 @@ class MayaCatalogDisplay {
     int startIndex = 0,
     int Function(MayaCatalogTitle)? preference,
   }) {
+    final hosts = catalogHosts.toSet();
     final candidates = page.items.where((title) =>
+        hosts.contains(_host(title)) &&
         (!requirePoster || title.poster.isNotEmpty) &&
         (!verifiedOnly || MayaPlaybackSources.isPlayable(playbackKey(title.uri))));
     final represented = candidates.map(_host).toSet();
     final refreshed = page.refreshedHosts;
     final primary = MayaPlaybackSources.primary(
-      catalogHosts.where(
+      hosts.where(
         (host) =>
             represented.contains(host) &&
             (refreshed == null ||

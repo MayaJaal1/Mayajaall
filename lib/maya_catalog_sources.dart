@@ -315,12 +315,24 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     final kind = uri.queryParameters['type'] == 'tv' ? MayaCatalogKind.series : uri.queryParameters['type'] == 'movie' ? MayaCatalogKind.movies : MayaCatalogKind.all;
     final query = uri.queryParameters['q'] ?? '';
     final page = int.tryParse(uri.queryParameters['page'] ?? '') ?? 1;
-    final tasks = <Future<MayaCatalogPage?>>[
-      _get(uri).then((source) => MayaCatalogParser.page(source, _redirectedUri(uri))).then<MayaCatalogPage?>((p) => p).catchError((_) => null),
-      ...MayaCatalogProviders.all.where((s) => page == 1 || !const {'net11.cc','ghostflix.st','nightflix.st'}.contains(s.host))
-        .map((provider) => _providerPage(provider, kind, query, page).then<MayaCatalogPage?>((p) => p).catchError((_) => null)),
-    ];
-    final results = (await Future.wait(tasks)).whereType<MayaCatalogPage>().toList();
+    final additional = discoveryProviders.where((source) =>
+        page == 1 || !const {'net11.cc','ghostflix.st','nightflix.st'}.contains(source.host));
+    if (additional.isEmpty) return _readPrimaryPage(uri);
+    Future<MayaCatalogPage?> optionalPage(Future<MayaCatalogPage> request) async {
+      try {
+        return await request.timeout(const Duration(seconds: 8));
+      } catch (_) {
+        return null;
+      }
+    }
+    final primary = _readPrimaryPage(uri);
+    final otherPages = Future.wait(additional.map((source) =>
+        optionalPage(_providerPage(source, kind, query, page))));
+    // When browsing further, retry a failed main page instead of silently
+    // advancing past its titles because a secondary catalog answered.
+    final primaryPage = requirePlaybackEvidence && page > 1
+        ? await primary : await optionalPage(primary);
+    final results = [primaryPage, ...await otherPages].whereType<MayaCatalogPage>().toList();
     if (results.isEmpty) throw const MayaCatalogException('The library is unavailable. Pull down to retry.');
     final mixed = <MayaCatalogTitle>[];
     final ids = <String>{};
@@ -346,7 +358,8 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
       } catch (_) {}
     }
     return MayaCatalogPage(items: mixed, page: page,
-      nextPage: results.any((p) => p.nextPage != null) ? page + 1 : null,
+      nextPage: primaryPage?.nextPage ?? (results.any((p) => p.nextPage != null) ? page + 1 : null),
+      refreshedHosts: {for (final title in mixed) MayaCatalogSource.siteHost(title.uri.host)},
       stale: results.every((p) => p.stale));
   }
   Future<MayaCatalogPage> _languagePage(MayaCatalogPage page, String language) async {
@@ -365,9 +378,9 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     for (final item in page.items) {
       if(item.languages.contains(code)){found.add(item);continue;}
       final languages=verified[item.uri.toString()];
-      if(languages?.contains(code)==true)found.add(MayaCatalogTitle(uri:item.uri,title:item.title,poster:item.poster,
-        year:item.year,rating:item.rating,kind:item.kind,languages:languages!));
+      if(languages?.contains(code)==true)found.add(item.withMetadata(languages: languages!));
     }
-    return MayaCatalogPage(items: found, page: page.page, nextPage: page.nextPage, total: null, stale: page.stale);
+    return MayaCatalogPage(items: found, page: page.page, nextPage: page.nextPage, stale: page.stale,
+      refreshedHosts: page.refreshedHosts);
   }
 }

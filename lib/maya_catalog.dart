@@ -107,7 +107,10 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
           ),
         ),
       ),
-      _CinemaFilters(value: _kind, onChanged: (kind) => setState(() => _kind = kind)),
+      _CinemaFilters(value: _kind, onChanged: (kind) {
+        setState(() => _kind = kind);
+        rememberPlace();
+      }),
       _CinemaNetworks(value: _provider, onChanged: (value) {
         setState(() => _provider = value); rememberPlace();
       }),
@@ -154,21 +157,31 @@ class _CinemaFilters extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-    child: Row(children: MayaCatalogKind.values.map((kind) => Expanded(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 3),
-        child: ChoiceChip(
-          label: Center(child: Text(kind == MayaCatalogKind.all ? kind.label : cinemaText(kind == MayaCatalogKind.movies ? 'movies' : 'series'), maxLines: 1)),
-          selected: value == kind, showCheckmark: false,
-          selectedColor: _cinemaAccent(context).withOpacity(.17),
-          labelStyle: TextStyle(
-            color: value == kind ? _cinemaAccent(context) : Colors.white70,
-            fontSize: 12, fontWeight: FontWeight.w600,
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(children: [
+        for (final kind in MayaCatalogKind.values)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 3),
+            child: ChoiceChip(
+              label: Text(switch (kind) {
+                MayaCatalogKind.movies => cinemaText('movies'),
+                MayaCatalogKind.series => cinemaText('series'),
+                _ => kind.label,
+              }),
+              selected: value == kind,
+              showCheckmark: false,
+              selectedColor: _cinemaAccent(context).withOpacity(.17),
+              labelStyle: TextStyle(
+                color: value == kind ? _cinemaAccent(context) : Colors.white70,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+              onSelected: (_) => onChanged(kind),
+            ),
           ),
-          onSelected: (_) => onChanged(kind),
-        ),
-      ),
-    )).toList()),
+      ]),
+    ),
   );
 }
 
@@ -197,6 +210,8 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
   bool _loadedMore = false;
   String _error = '';
   Timer? _refresh;
+  StreamSubscription<void>? _providerUpdates;
+  Set<String> _visibleHosts = {};
   StreamSubscription<MayaCatalogPage>? _feed;
   Completer<void>? _feedDone;
   DateTime _checked = DateTime.fromMillisecondsSinceEpoch(0);
@@ -205,6 +220,15 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_nearEnd);
+    _visibleHosts = _repo.discoveryHosts;
+    _providerUpdates = MayaPlaybackSources.changes.listen((_) {
+      if (!mounted || !_repo.requirePlaybackEvidence) return;
+      final hosts = _repo.discoveryHosts;
+      if (_visibleHosts.length == hosts.length && _visibleHosts.containsAll(hosts)) return;
+      _visibleHosts = hosts;
+      setState(() => _items.removeWhere((item) => !_isVisible(item)));
+      unawaited(_load(force: true, quiet: true));
+    });
     _load();
     _refresh = Timer.periodic(const Duration(minutes: 2), (_) {
       if (mounted && (ModalRoute.of(context)?.isCurrent ?? false) &&
@@ -219,6 +243,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
     super.didUpdateWidget(oldWidget);
     if (oldWidget.kind != widget.kind || oldWidget.query != widget.query || oldWidget.language != widget.language ||
         oldWidget.repository != widget.repository) {
+      _visibleHosts = _repo.discoveryHosts;
       if (_scroll.hasClients) _scroll.jumpTo(0);
       _load();
     }
@@ -233,6 +258,8 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
     if (_scroll.hasClients && _scroll.position.extentAfter < 650 &&
         _next != null && !_loading && !_more && _error.isEmpty) _loadMore();
   }
+  bool _isVisible(MayaCatalogTitle item) => !_repo.requirePlaybackEvidence ||
+      _visibleHosts.contains(MayaCatalogSource.siteHost(item.uri.host));
   Future<void> _load({bool force = false, bool quiet = false}) async {
     // A first-page background refresh must not discard later pages or
     // invalidate a pagination request already in progress.
@@ -250,7 +277,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
     _feed=_repo.watchPage(kind:widget.kind,query:widget.query,language:widget.language,force:force).listen((result) {
       if (!mounted || generation!=_generation) return;
       setState(() {
-        _items..clear()..addAll(result.items);_next=result.nextPage;_total=result.total;
+        _items..clear()..addAll(result.items.where(_isVisible));_next=result.nextPage;_total=result.total;
         _stale=result.stale;_checked=DateTime.now();_loading=false;
       });
     },onError:(Object error) {
@@ -282,7 +309,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
       if (!mounted || generation != _generation) return;
       final existing = _items.map((e) => e.uri.toString()).toSet();
       setState(() {
-        _items.addAll(result.items.where((e) => existing.add(e.uri.toString())));
+        _items.addAll(result.items.where((item) => _isVisible(item) && existing.add(item.uri.toString())));
         _loadedMore = true;
         _next = result.nextPage != null && result.nextPage! > next ? result.nextPage : null;
       });
@@ -298,6 +325,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
   void dispose() {
     _generation++;
     _refresh?.cancel();
+    _providerUpdates?.cancel();
     _feed?.cancel();
     if(_feedDone?.isCompleted==false)_feedDone!.complete();
     _scroll.dispose();
@@ -494,7 +522,9 @@ class MayaCatalogSearchPanel extends StatefulWidget {
 }
 
 class _MayaCatalogSearchPanelState extends State<MayaCatalogSearchPanel> with MayaCinemaLocaleState<MayaCatalogSearchPanel> {
+  static const _kinds = [MayaCatalogKind.movies, MayaCatalogKind.series, MayaCatalogKind.anime];
   int _tab = 0;
+  bool get _showPeople => _tab == _kinds.length;
   String _contentLanguage = mayaCinemaContentLanguage.value;
   late String _query = widget.query;
   Timer? _debounce;
@@ -516,7 +546,7 @@ class _MayaCatalogSearchPanelState extends State<MayaCatalogSearchPanel> with Ma
     child: Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-        child: Row(children: ['Movies', 'Web Series', 'People'].asMap().entries.map((e) => Expanded(
+        child: Row(children: [..._kinds.map((kind) => kind.label), 'People'].asMap().entries.map((e) => Expanded(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 3),
             child: ChoiceChip(
@@ -527,11 +557,12 @@ class _MayaCatalogSearchPanelState extends State<MayaCatalogSearchPanel> with Ma
           ),
         )).toList()),
       ),
-      if (_tab != 2) MayaCinemaLanguageFilter(value: _contentLanguage,
+      if (!_showPeople) MayaCinemaLanguageFilter(value: _contentLanguage,
         onChanged: (value) => setState(() => _contentLanguage = value)),
-      Expanded(child: _tab == 2 ? widget.peopleBuilder() : MayaCatalogGrid(
-        kind: _tab == 0 ? MayaCatalogKind.movies : MayaCatalogKind.series,
-        query: _query, language: _contentLanguage, repository: widget.repository,includePremiere:true,
+      Expanded(child: _showPeople ? widget.peopleBuilder() : MayaCatalogGrid(
+        kind: _kinds[_tab],
+        query: _query, language: _contentLanguage, repository: widget.repository,
+        includePremiere: _kinds[_tab] != MayaCatalogKind.anime,
       )),
     ]),
   );

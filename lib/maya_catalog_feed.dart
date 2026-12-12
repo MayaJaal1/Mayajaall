@@ -30,18 +30,30 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     }
   }();
   bool _matches(MayaCatalogTitle title,MayaCatalogKind kind,String query,String language) {
-    if (kind!=MayaCatalogKind.all && title.kind!=kind) return false;
+    if (kind == MayaCatalogKind.anime && !title.isAnime) return false;
+    if (kind != MayaCatalogKind.all && kind != MayaCatalogKind.anime && title.kind != kind) return false;
     if (language.isNotEmpty && !title.languages.contains(language)) return false;
     final words = query.toLowerCase().split(RegExp(r'\s+')).where((w)=>w.isNotEmpty);
     final haystack = '${title.title} ${title.year} ${title.languages.join(' ')} ${title.languages.map((l)=>MayaContentLanguage.aliases[l]?.join(' ')??'').join(' ')}'.toLowerCase();
     return words.every(haystack.contains);
   }
-  List<MayaCatalogTitle> _localSearch(MayaCatalogKind kind,String query,String language) =>
-    _localTitles.values.where((t)=>_matches(t,kind,query,language)).toList();
+  List<MayaCatalogTitle> _localSearch(MayaCatalogKind kind,String query,String language) {
+    final hosts = discoveryHosts;
+    final matches = _localTitles.values.where((title) =>
+        (!requirePlaybackEvidence || hosts.contains(MayaCatalogSource.siteHost(title.uri.host))) &&
+        _matches(title,kind,query,language));
+    return (query.isEmpty ? matches.take(60) : matches).toList();
+  }
   void _rememberFeed(List<MayaCatalogTitle> items,{bool latest=false}) {
     final previous=latest?Map<String,MayaCatalogTitle>.of(_localTitles):null;
     if(latest)_localTitles.clear();
-    for(final title in items){_localTitles[title.uri.toString()] = title;if(_seenLoaded)_firstSeen.putIfAbsent(title.uri.toString(),()=>now().millisecondsSinceEpoch);}
+    for (final title in items) {
+      final key = title.uri.toString();
+      final cached = (previous ?? _localTitles)[key];
+      _localTitles[key] = cached?.isAnime == true && !title.isAnime
+          ? title.withMetadata(isAnime: true) : title;
+      if (_seenLoaded) _firstSeen.putIfAbsent(key, () => now().millisecondsSinceEpoch);
+    }
     if(previous!=null)for(final row in previous.entries)_localTitles.putIfAbsent(row.key,()=>row.value);
     const maxCachedTitles = 100000;
     if (_localTitles.length > maxCachedTitles) {
@@ -62,7 +74,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   Stream<MayaCatalogPage> _watchFeed(MayaCatalogKind kind,String query,int page,bool force,String language) async* {
     await _hydrateLocalFeed();
     final uri=MayaCatalogSource.catalogUri(kind:kind,query:query,page:page,origin:origin);
-    final key='${uri.toString()}|$language';
+    final key='${uri.toString()}|$language${_discoveryCacheKey}';
     final cached=_pages[key];
     var displayed=false;
     if(cached!=null) { displayed=true;yield cached.$2; }
@@ -83,8 +95,8 @@ extension _MayaFastCatalog on MayaCatalogRepository {
   Future<void> _runFeed(String key,Uri uri,MayaCatalogKind kind,String query,int page,String language) async {
     final received=<int,MayaCatalogPage>{};
     final sources=<Future<MayaCatalogPage> Function()>[
-      ()=>_get(uri).then((html)=>MayaCatalogParser.page(html,_redirectedUri(uri))),
-      if(additionalSources) ...MayaCatalogProviders.all.where((p)=>page==1 || !p.rendered)
+      ()=>_readPrimaryPage(uri),
+      if (kind != MayaCatalogKind.anime) ...discoveryProviders.where((p)=>page==1 || !p.rendered)
         .map((provider)=>()=>_providerPage(provider,kind,query,page)),
     ];
     List<MayaCatalogTitle> merge() {
@@ -96,20 +108,29 @@ extension _MayaFastCatalog on MayaCatalogRepository {
           if(i<rows.length && seen.add(rows[i].uri.toString()))result.add(rows[i]);
         }
       }
-      if(page==1)for(final cached in _localTitles.values)if(seen.add(cached.uri.toString()))result.add(cached);
+      if (page == 1 && (query.isNotEmpty || language.isNotEmpty || !received.containsKey(0))) {
+        for (final cached in _localSearch(kind, query, language)) {
+          if (seen.add(cached.uri.toString())) result.add(cached);
+        }
+      }
       for(final title in result)_firstSeen.putIfAbsent(title.uri.toString(),()=>now().millisecondsSinceEpoch);
       final positions={for(var i=0;i<result.length;i++)result[i].uri.toString():i};
       result.sort((a,b){final newer=(_firstSeen[b.uri.toString()]??0).compareTo(_firstSeen[a.uri.toString()]??0);return newer==0?positions[a.uri.toString()]!.compareTo(positions[b.uri.toString()]!):newer;});
       return result;
     }
+    int? nextPage() => received[0]?.nextPage ??
+        (received.values.any((result) => result.nextPage != null) ? page + 1 : null);
     MayaCatalogPage current(List<MayaCatalogTitle> all) {
-      final matches=all.where((t)=>_matches(t,kind,query,language)).toList();
+      final hosts = discoveryHosts;
+      final matches=all.where((t)=>
+          (!requirePlaybackEvidence || hosts.contains(MayaCatalogSource.siteHost(t.uri.host))) &&
+          _matches(t,kind,query,language)).toList();
       final remote = received.values.expand((p) => p.items);
       final remoteIds = remote.map((t) => t.uri.toString()).toSet();
       final stale=page==1 && query.isNotEmpty &&
         matches.any((t)=>!remoteIds.contains(t.uri.toString()));
       return MayaCatalogPage(items:matches,page:page,
-        nextPage:received.values.any((p)=>p.nextPage!=null)?page+1:null,stale:stale,
+        nextPage:nextPage(),total: discoveryProviders.isEmpty ? received[0]?.total : null,stale:stale,
         refreshedHosts: {for (final title in remote) MayaCatalogSource.siteHost(title.uri.host)});
     }
     await Future.wait(List.generate(sources.length,(i) async {
@@ -133,7 +154,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
       }
     }
     if(received.isNotEmpty && language.isNotEmpty) {
-      final all=MayaCatalogPage(items:merge(),page:page,nextPage:received.values.any((p)=>p.nextPage!=null)?page+1:null);
+      final all=MayaCatalogPage(items:merge(),page:page,nextPage:nextPage());
       try {
         final enriched=await _languagePage(all,language).timeout(const Duration(seconds:10));
         _rememberFeed(enriched.items);

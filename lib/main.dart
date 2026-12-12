@@ -7764,6 +7764,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _streamUrl = '';
   String _videoTitle = 'MayaJaal Video';
   String _uploaderName = '@mayajaal';
+  String? _preparedCinemaHost;
   String _ownerUid = '';
   bool _isOwnerVerified = false;
   String _rawId = '';
@@ -7792,6 +7793,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     if (_localTelegram) return 'Telegram';
     final source = Uri.tryParse(widget.targetUrl);
     if (source == null || source.host.isEmpty) return '';
+    if (_isCinema) return _preparedCinemaHost ?? MayaCatalogSource.siteHost(source.host);
     if (_isMayaVideoLink(source)) return 'MayaJaal';
     return source.host.replaceFirst(RegExp(r'^www\.'), '');
   }
@@ -7859,7 +7861,6 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     if (_isCinema) {
       _rawId = _cinemaRecord(MayaCatalogTitle(
         uri: Uri.parse(widget.targetUrl), title: _videoTitle))['id'].toString();
-      _uploaderName = 'Cinema';
       _startCountdown();
       _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'',exclusive:true);
       unawaited(_loadCinemaPreview());
@@ -8059,6 +8060,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       if (!mounted || !identical(session, _previewCinema) || _previewHandedOff) return;
       final size = session.previewController?.videoPlayerController?.value.size;
       setState(() {
+        final host = session.detail?.title.uri.host;
+        if (host != null) _preparedCinemaHost = MayaCatalogSource.siteHost(host);
         if (media.fileSizeBytes > 0) {
           _videoSize = VideoMetaResolver.formatSize(media.fileSizeBytes);
         }
@@ -8444,7 +8447,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               Text(_videoTitle,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontFamily:'Roboto',fontSize:18,fontWeight:FontWeight.w800,height:1.35,color:Colors.white)),
               const SizedBox(height:14),const Divider(height:1,color:Colors.white12),const SizedBox(height:14),
               Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                Expanded(child:_previewDetailFact(Icons.person_outline,'Uploaded by',_uploaderName,verified:_isOwnerVerified)),
+                Expanded(child: _isCinema
+                    ? _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName)
+                    : _previewDetailFact(Icons.person_outline, 'Uploaded by', _uploaderName, verified: _isOwnerVerified)),
                 const SizedBox(width:12),
                 Expanded(child:_previewDetailFact(Icons.sd_storage_outlined,'File size',_videoSize)),
               ]),
@@ -8455,7 +8460,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 Expanded(child:_previewDetailFact(Icons.timer_outlined,'Duration',_previewDuration)),
               ]),
               const SizedBox(height:16),
-              if (_previewSourceName.isNotEmpty) ...[
+              if (!_isCinema && _previewSourceName.isNotEmpty) ...[
                 _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
                 const SizedBox(height: 16),
               ],
@@ -8658,8 +8663,13 @@ Widget _mayaLinkScreen(String target) {
     final catalog = uri!;
     return MayaCatalogScreen(initialProvider: MayaCatalogSource.providerForUri(catalog),
         initialQuery: catalog.queryParameters['q'] ?? '',
-        initialKind: catalog.queryParameters['type'] == 'tv' ? MayaCatalogKind.series :
-            catalog.queryParameters['type'] == 'movie' ? MayaCatalogKind.movies : MayaCatalogKind.all);
+        initialKind: MayaCatalogSource.animeGenres.contains(catalog.queryParameters['genre'])
+            ? MayaCatalogKind.anime
+            : switch (catalog.queryParameters['type']) {
+                'tv' => MayaCatalogKind.series,
+                'movie' => MayaCatalogKind.movies,
+                _ => MayaCatalogKind.all,
+              });
   }
   if (MayaCatalogSource.isWatchUri(uri)) {
     return MayaCatalogDetailScreen(source: uri!);
@@ -13524,7 +13534,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         attempt != _playbackAttempt || ModalRoute.of(context)?.isCurrent != true ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return false;
     if (!_failedCatalogHosts.add(MayaCatalogSource.siteHost(failedHost)) ||
-        MayaCatalogRepository.shared.playbackHosts.every(_failedCatalogHosts.contains)) return false;
+        MayaCatalogRepository.shared.discoveryHosts.every(_failedCatalogHosts.contains)) return false;
     _catalogRecoveryAttempt = attempt;
     final source = Uri.parse(widget.sourcePageUrl);
     _cinemaSession?.dispose();

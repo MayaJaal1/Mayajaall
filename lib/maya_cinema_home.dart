@@ -29,7 +29,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
     final page = _page;
     if (!mounted || page == null) return;
     final items = MayaCatalogDisplay.home(page,
-      catalogHosts: MayaCatalogRepository.shared.playbackHosts,
+      catalogHosts: MayaCatalogRepository.shared.discoveryHosts,
       limit: 16,
       verifiedOnly: false,
       startIndex: widget.startIndex,
@@ -166,7 +166,7 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
     _page = page;
     if (_touches.isNotEmpty) return;
     final items = MayaCatalogDisplay.home(page,
-      catalogHosts: (widget.repository ?? MayaCatalogRepository.shared).playbackHosts,
+      catalogHosts: (widget.repository ?? MayaCatalogRepository.shared).discoveryHosts,
       limit: 10,
       requirePoster: true,
       verifiedOnly: false);

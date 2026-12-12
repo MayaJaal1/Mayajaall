@@ -89,6 +89,7 @@ class MayaPlaybackSources {
 
   static Stream<void> get changes => _updates.stream;
   static bool get hasNetworkTotals => _network.values.any((n) => n > 0);
+  static bool hasRecentStarts(String host) => (_network[host] ?? 0) > 0 || (_device[host] ?? 0) > 0;
   static Map<String, int> get totals =>
       Map.unmodifiable(hasNetworkTotals ? _network : _device);
 

@@ -26,7 +26,7 @@ void main() {
     addTearDown(() => MayaCatalogRepository.renderDocument = previous);
   });
   const multimovies = bool.fromEnvironment('MAYA_MULTIMOVIES_AUDIT');
-  final cases =
+  final relatedCases =
       multimovies
           ? <String, String>{
             'MultiMovies Kauriburi':
@@ -53,6 +53,10 @@ void main() {
             'LuxeDrive supplied file':
                 'https://beta3.luxedrive.dad/file/ab45ab7db7169669',
           };
+  final cases = {
+    'MultiMovies The Paradise': 'https://m1.multimovies.bar/movie/the-paradise-176946',
+    ...relatedCases,
+  };
   for (final entry in cases.entries) {
     testWidgets(
       'report playback and audio for ${entry.key}',
@@ -89,6 +93,7 @@ void main() {
             session.media,
             timeout: const Duration(seconds: 85),
           );
+          result['readyMs'] = DateTime.now().difference(started).inMilliseconds;
           controller = await waitWithLiveFrames(
             tester,
             session.takeController(),

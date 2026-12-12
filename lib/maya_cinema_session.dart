@@ -162,26 +162,16 @@ class MayaCinemaSession with WidgetsBindingObserver {
         }
       }
 
-      final primary = MayaPlaybackSources.primary(repository.playbackHosts);
-      if (primary != null && primary != MayaCatalogSource.siteHost(original.title.uri.host) &&
-          !tried.contains(primary) && !MayaPlaybackSources.isPlayable(MayaCatalogDisplay.playbackKey(original.title.uri))) {
-        MayaCatalogDetail? preferred;
-        try {
-          preferred = await repository.matchingDetails(original, source: source,
-              audioLanguage: audioLanguage, onlyHost: primary).first.timeout(const Duration(seconds: 5));
-        } catch (_) {}
-        if (preferred != null && await trySource(preferred)) return;
-      }
       if (hasOriginal && await trySource(original)) return;
       if (_disposed) return;
 
       status.value = 'Checking another source for this title…';
-      final hosts = MayaPlaybackSources.preferred(repository.playbackHosts)
+      final hosts = MayaPlaybackSources.preferred(repository.discoveryHosts)
           .where((host) => !tried.contains(host) &&
               host != MayaCatalogSource.siteHost(original.title.uri.host));
-      // Discover matches together, then open decoders in preference order.
-      // A slow listing can no longer delay every other provider's lookup.
-      final alternatives = hosts.map((host) async {
+      // Keep a single decoder, but use the first eligible metadata match
+      // that arrives instead of waiting for a slower provider to finish.
+      final alternatives = Stream.fromFutures(hosts.map((host) async {
         try {
           return await repository.matchingDetails(original,
             source: source, audioLanguage: audioLanguage, onlyHost: host)
@@ -189,9 +179,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
         } catch (_) {
           return null;
         }
-      }).toList();
-      for (final lookup in alternatives) {
-        final alternate = await lookup;
+      }));
+      await for (final alternate in alternatives) {
         if (_disposed || (alternate != null && await trySource(alternate))) return;
       }
       throw failure ?? const MayaCinemaSourceException('No playable source is available for this title.');

@@ -85,7 +85,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         (episode != null ? original.selectedSeason : null);
     if (source.path.startsWith('/episodes/') && (season == null || episode == null)) return;
     final query = title.title.replaceAll(RegExp(r'\b(?:19|20)\d{2}\b'), '').trim();
-    final hosts = MayaPlaybackSources.preferred(playbackHosts).where((host) =>
+    final hosts = MayaPlaybackSources.preferred(discoveryHosts).where((host) =>
         host != MayaCatalogSource.siteHost(title.uri.host) && !excludeHosts.contains(host) &&
         (onlyHost == null || host == onlyHost));
     for (final host in hosts) {
