@@ -23,7 +23,7 @@ class MayaDirectMediaPolicy {
       return const [];
     }
     // Construct a fresh HTTPS URI so an explicit HTTP port cannot survive.
-    final secure = Uri.https(host, uri.path);
+    final secure = uri.replace(scheme: 'https', port: 443);
     return [
       secure,
       // Cleartext is limited to public MP4s on the exact configured host.
