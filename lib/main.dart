@@ -16956,7 +16956,13 @@ class MayaDownloads {
       final completed = await partial.rename('${folder.path}/${id}_$filename');
       // Publish only a fully received file. A failed public export must not
       // destroy the completed private download or its offline playback.
-      if (Platform.isAndroid) {
+      // The default preserves existing exports; users may avoid a second copy.
+      bool autoExport = true;
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        autoExport = preferences.getBool('maya_download_auto_export_v1') ?? true;
+      } catch (_) {}
+      if (Platform.isAndroid && autoExport) {
         try {
           await MayaPublicDownloads.save(completed, filename, mime: mime);
           if (FirebaseAuth.instance.currentUser?.uid == uid) {
@@ -16978,6 +16984,19 @@ class MayaDownloads {
               );
             }
           }
+        }
+      }
+      if (Platform.isAndroid && _mayaAuthorized(uid)) {
+        try {
+          final preferences = await SharedPreferences.getInstance();
+          if (preferences.getBool('maya_push_choice_v2_$uid') != false &&
+              _mayaAuthorized(uid)) {
+            await const MethodChannel('mayajaal/system')
+                .invokeMethod<String>('downloadCompleted');
+          }
+        } catch (_) {
+          // The file is already complete; missing native support must not
+          // change download success or its history.
         }
       }
       // Private, per-account poster metadata survives restarts and cloud sync.
