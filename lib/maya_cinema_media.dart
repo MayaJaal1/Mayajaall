@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'maya_direct_media_policy.dart';
 import 'package:http/http.dart' as http;
 
 /// A stream observed during source preparation. No cookies,
@@ -83,6 +84,31 @@ class MayaCinemaMedia {
         RegExp(r'^[\d.]+$').hasMatch(host))
       return false;
     return true;
+  }
+
+  /// Normalize only direct, publisher-authorized media addresses.
+  /// An HTTP URL is never fetched here. The equivalent HTTPS endpoint must
+  /// still pass TLS verification and the normal media byte probe.
+  static Uri? secureDirectUri(Uri? uri) {
+    if (publicHttps(uri)) return uri;
+    if (uri == null || uri.scheme != 'http') return null;
+    for (final candidate in MayaDirectMediaPolicy.candidates(uri.toString())) {
+      if (publicHttps(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  /// Accept a same-host legacy media redirect only by upgrading it back to
+  /// HTTPS. Never send tokens or session headers to a cleartext endpoint.
+  static Uri? secureMediaRedirect(Uri from, String location) {
+    try {
+      final target = from.resolve(location);
+      if (publicHttps(target)) return target;
+      if (target.scheme != 'http' || target.host != from.host) return null;
+      return secureDirectUri(target);
+    } on FormatException {
+      return null;
+    }
   }
 
   static MayaCinemaMedia? fromEvent(dynamic value, {double minimumDuration = 120}) {
@@ -192,9 +218,17 @@ class MayaCinemaProbe {
     MayaCinemaMedia media,
     http.Client client,
   ) async {
-    var uri = media.url;
+    final secure = MayaCinemaMedia.secureDirectUri(media.url);
+    if (secure == null ||
+        (media.url.scheme == 'http' && media.headers.isNotEmpty)) {
+      throw const MayaCinemaSourceException(
+        'The video requires a secure publisher media address.',
+      );
+    }
+    var uri = secure;
+    final visited = <Uri>{};
     for (var redirect = 0; redirect < 5; redirect++) {
-      if (!MayaCinemaMedia.publicHttps(uri)) {
+      if (!MayaCinemaMedia.publicHttps(uri) || !visited.add(uri)) {
         throw const MayaCinemaSourceException(
           'This source did not provide a supported video address.',
         );
@@ -224,7 +258,11 @@ class MayaCinemaProbe {
         final location = response.headers['location'];
         await response.stream.listen((_) {}).cancel();
         if (location == null) break;
-        uri = uri.resolve(location);
+        final target = MayaCinemaMedia.secureMediaRedirect(uri, location);
+        if (target == null) {
+          throw const MayaCinemaSourceException('The publisher redirected to an unsupported media address.');
+        }
+        uri = target;
         continue;
       }
       if (response.statusCode != 200 && response.statusCode != 206) {
