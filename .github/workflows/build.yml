@@ -6,6 +6,7 @@ name: Build MayaJaal APK
     - fix/playback-v17
     - fix/playback-v18
     - telegram-native-playback
+    - feat/system-foundation-2050
   workflow_dispatch:
     inputs:
       update_mode:
@@ -65,7 +66,7 @@ jobs:
     - name: Confirm production ad eligibility
       shell: bash
       env:
-        ADS_REQUESTED: ${{ github.event_name == 'push' || inputs.ads_enabled }}
+        ADS_REQUESTED: ${{ (github.event_name == 'push' && (github.ref != 'refs/heads/feat/system-foundation-2050' || vars.MAYA_STARTIO_APPROVED == 'true')) || inputs.ads_enabled }}
         ADS_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
         START_APPROVED: ${{ vars.MAYA_STARTIO_APPROVED == 'true' }}
         INMOBI_APPROVED: 'false'
