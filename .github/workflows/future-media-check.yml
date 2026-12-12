@@ -22,4 +22,5 @@ jobs:
           for file in lib/maya_watch_progress.dart lib/maya_ai.dart lib/universal_player.dart lib/maya_catalog_data.dart lib/maya_direct_media_policy.dart; do
             dart analyze "$file" || exit 1
           done
-      - run: flutter test test/maya_watch_progress_test.dart test/maya_direct_media_policy_test.dart
+      - run: dart analyze lib/maya_ai.dart lib/maya_subtitles.dart
+      - run: flutter test test/maya_watch_progress_test.dart test/maya_subtitles_test.dart test/maya_direct_media_policy_test.dart
