@@ -7709,6 +7709,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   String _videoSize = '';
   String _previewQuality='',_previewDuration='',_previewLanguage='';
+  bool _previewStreamReady = false, _previewStreamFailed = false;
+  bool _previewQualityVerified = false, _previewDurationVerified = false;
   String _videoAge = '';
 
   String _thumbnailUrl = '';
@@ -7975,21 +7977,35 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     try {
       final media = await session.media;
       if (!mounted || !identical(session, _previewCinema) || _previewHandedOff) return;
-      final size = session.previewController?.videoPlayerController?.value.size;
+      final video = session.previewController?.videoPlayerController?.value;
+      final size = video?.size;
+      final duration = (video?.duration ?? Duration.zero) > Duration.zero
+          ? video!.duration : media.duration;
+      final catalogTitle = session.detail?.title.title ?? '';
       setState(() {
+        _previewStreamReady = true;
+        _previewStreamFailed = false;
+        if (widget.initialTitle.isEmpty && catalogTitle.isNotEmpty &&
+            _videoTitle == 'MayaJaal Video') _videoTitle = catalogTitle;
         if (media.fileSizeBytes > 0) {
           _videoSize = VideoMetaResolver.formatSize(media.fileSizeBytes);
+        } else if (media.format == 'hls') {
+          _videoSize = 'Adaptive stream';
         }
         if (size != null && size.isFinite && !size.isEmpty) {
           _previewQuality = '${math.min(size.width, size.height).round()}p';
+          _previewQualityVerified = true;
         }
-        if (_previewDuration.isEmpty && media.duration > Duration.zero) {
-          _previewDuration = media.duration.inMinutes > 0
-              ? '${media.duration.inMinutes} min' : '${media.duration.inSeconds} sec';
+        if (duration > Duration.zero) {
+          _previewDuration = duration.inMinutes > 0
+              ? '${duration.inMinutes} min' : '${duration.inSeconds} sec';
+          _previewDurationVerified = (video?.duration ?? Duration.zero) > Duration.zero;
         }
       });
     } catch (_) {
-      // Catalog details can still be shown if stream preparation fails.
+      if (mounted && identical(session, _previewCinema) && !_previewHandedOff) {
+        setState(() => _previewStreamFailed = true);
+      }
     }
   }
 
@@ -8001,7 +8017,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         if (widget.initialTitle.isEmpty) _videoTitle = detail.title.title;
         if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster;
         if (_previewQuality.isEmpty) _previewQuality = detail.quality;
-        if (detail.runtime.isNotEmpty) _previewDuration = detail.runtime;
+        if (!_previewDurationVerified && detail.runtime.isNotEmpty) _previewDuration = detail.runtime;
         final languages=detail.title.languages.map((code)=>MayaContentLanguage.names[code]??code).join(' / ');
         _previewLanguage=detail.language.isNotEmpty?detail.language:languages;
       });
@@ -8357,6 +8373,20 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               const Row(children:[Icon(Icons.movie_filter_outlined,color:AppThemes.kGreen,size:19),SizedBox(width:9),
                 Text('Video details',style:TextStyle(fontFamily:'Roboto',fontSize:17,fontWeight:FontWeight.w700))]),
               const SizedBox(height:14),
+              if (_isCinema) ...[
+                Row(children: [
+                  Icon(_previewStreamReady ? Icons.check_circle_outline :
+                    _previewStreamFailed ? Icons.info_outline : Icons.hourglass_top,
+                    size: 16, color: _previewStreamReady ? AppThemes.kGreen : Colors.white60),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(_previewStreamReady ? 'Native player prepared' :
+                    _previewStreamFailed ? 'Native preparation failed · tap Play to retry' :
+                    'Checking video stream and metadata…',
+                    key: const ValueKey('preview_stream_status'),
+                    style: const TextStyle(fontSize:12,color:Colors.white70))),
+                ]),
+                const SizedBox(height: 12),
+              ],
               const Text('File name',style:TextStyle(fontFamily:'Roboto',fontSize:12,color:Colors.white60)),
               const SizedBox(height:5),
               Text(_videoTitle,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontFamily:'Roboto',fontSize:18,fontWeight:FontWeight.w800,height:1.35,color:Colors.white)),
@@ -8368,9 +8398,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               ]),
               const SizedBox(height:16),
               Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                Expanded(child:_previewDetailFact(Icons.hd_outlined,'Quality',_previewQuality)),
+                Expanded(child:_previewDetailFact(Icons.hd_outlined,_isCinema && !_previewQualityVerified ? 'Listed quality' : 'Quality',_previewQuality,verified:_previewQualityVerified)),
                 const SizedBox(width:12),
-                Expanded(child:_previewDetailFact(Icons.timer_outlined,'Duration',_previewDuration)),
+                Expanded(child:_previewDetailFact(Icons.timer_outlined,'Duration',_previewDuration,verified:_previewDurationVerified)),
               ]),
               const SizedBox(height:16),
               _previewDetailFact(Icons.language,'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
