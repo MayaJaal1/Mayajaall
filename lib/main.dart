@@ -4491,7 +4491,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _authorizedUid = uid;
     _mayaSetPlaybackAccount(uid);
     unawaited(MayaDownloads._refreshTransferNotice());
-    if (previousUid != null) _pendingMayaPushData = null;
+    if (previousUid != null) {
+      _pendingMayaPushData = null;
+      unawaited(_MayaOfflineAudio.stop());
+    }
     _noticeInbox.value = null;
     _mayaPushSyncedUid = null;
     _mayaServerPushConfigured.value = null;
@@ -12948,6 +12951,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _startInitialPlayback() async {
+    await _MayaOfflineAudio.stop();
+    if (!mounted) return;
     if(widget.privateTelegram){if(mounted&&_playbackAttempt==0)await _initVideo();return;}
     final source=Uri.tryParse(widget.sourcePageUrl);
     final point=source==null?null:await MayaWatchProgress.episode(_watchOwner,source);
@@ -17514,6 +17519,28 @@ class _MayaDownloadPosterState extends State<_MayaDownloadPoster> {
   }
 }
 
+class _MayaOfflineAudio {
+  static const _channel = MethodChannel('mayajaal/system');
+  static Future<void> stop() async {
+    if (!Platform.isAndroid) return;
+    try { await _channel.invokeMethod<bool>('offlineAudioStop'); } catch (_) {}
+  }
+
+  static Future<bool> start(File file) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (!Platform.isAndroid || uid == null || !_mayaAuthorized(uid)) return false;
+    try {
+      final root = await MayaDownloads.directory(uid);
+      final path = await file.resolveSymbolicLinks();
+      final folder = await root.resolveSymbolicLinks();
+      if (!path.startsWith('$folder${Platform.pathSeparator}') || !_mayaAuthorized(uid)) return false;
+      final started = await _channel.invokeMethod<bool>('offlineAudioStart', {'path': path}) == true;
+      if (!_mayaAuthorized(uid)) { await stop(); return false; }
+      return started;
+    } catch (_) { return false; }
+  }
+}
+
 class MayaOfflineVideo extends StatefulWidget {
   const MayaOfflineVideo({super.key, required this.file, required this.name});
   final File file;
@@ -17526,12 +17553,34 @@ class MayaOfflineVideo extends StatefulWidget {
 class _MayaOfflineVideoState extends State<MayaOfflineVideo> {
   late final VideoPlayerController controller;
   late final Future<void> ready;
+  bool _audioStarting = false;
+
+  Future<void> _listenInBackground() async {
+    if (_audioStarting) return;
+    setState(() => _audioStarting = true);
+    try {
+      await controller.pause();
+      final started = await _MayaOfflineAudio.start(widget.file);
+      if (!mounted) return;
+      if (started) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Audio requested. Use Android media controls to play, pause or stop.')));
+        Navigator.of(context).pop();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Background audio is not available on this device or file.')));
+      }
+    } finally {
+      if (mounted) setState(() => _audioStarting = false);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     controller = VideoPlayerController.file(widget.file);
-    ready = controller.initialize().then((_) async {
+    ready = _MayaOfflineAudio.stop().then((_) => controller.initialize()).then((_) async {
+      if (!mounted) return;
       await controller.play();
       await WatchHistory.recordPlayback({
         'id': 'offline_${crypto.sha256.convert(utf8.encode(widget.file.path))}',
@@ -17571,6 +17620,12 @@ class _MayaOfflineVideoState extends State<MayaOfflineVideo> {
                   child: VideoPlayer(controller),
                 ),
                 VideoProgressIndicator(controller, allowScrubbing: true),
+                if (Platform.isAndroid)
+                  TextButton.icon(
+                    onPressed: _audioStarting ? null : _listenInBackground,
+                    icon: const Icon(Icons.headphones),
+                    label: const Text('Listen in background'),
+                  ),
                 ValueListenableBuilder<VideoPlayerValue>(
                   valueListenable: controller,
                   builder:
