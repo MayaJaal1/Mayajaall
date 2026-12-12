@@ -6212,7 +6212,7 @@ class _HomeScreenState extends State<HomeScreen>
                   vertical: 8,
                 ),
                 child: Row(
-                  children: [
+                  children: _mayaDoomSplitRow(<Widget>[
                     IconButton(
                       icon: const Icon(
                         Icons.menu,
@@ -6302,7 +6302,7 @@ class _HomeScreenState extends State<HomeScreen>
                           );
                         },
                       ),
-                  ],
+                  ],20),
                 ),
               ),
 
@@ -6447,7 +6447,7 @@ class _HomeScreenState extends State<HomeScreen>
                   vertical: 10,
                 ),
                 child: Row(
-                  children: [
+                  children: _mayaDoomSplitRow(<Widget>[
                     Expanded(
                       child: _catCard(
                         Icons.movie_creation_outlined,
@@ -6471,7 +6471,7 @@ class _HomeScreenState extends State<HomeScreen>
                     ),
                     const SizedBox(width: 8),
                     Expanded(child: const MayaFavoritesTile()),
-                  ],
+                  ],40),
                 ),
               ),
 
