@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:file_picker/file_picker.dart';
@@ -42,13 +43,27 @@ class _MayaAIStudioState extends State<MayaAIStudio> {
   final input=TextEditingController();
   String target='hi', result='', original='', error='';
   bool busy=false;
+  bool voiceBusy=false;
+  Future<void> voiceInput() async {
+    if(busy||voiceBusy||!Platform.isAndroid)return;
+    final uid=FirebaseAuth.instance.currentUser?.uid;
+    if(uid==null)return;
+    setState(()=>voiceBusy=true);
+    try {
+      final words=await const MethodChannel('mayajaal/system').invokeMethod<String>('recognizeSpeech',target=='hi'?'en':'hi');
+      if(mounted&&FirebaseAuth.instance.currentUser?.uid==uid&&words!=null&&words.trim().isNotEmpty){
+        input.text=String.fromCharCodes(words.trim().runes.take(1000));
+      }
+    }catch(_){if(mounted)setState(()=>error='Voice input unavailable. Type your text instead.');}
+    finally{if(mounted)setState(()=>voiceBusy=false);}
+  }
   VideoPlayerController? player;
   File? output;
   @override void initState(){super.initState();load();}
   Future<void> load() async {final p=await SharedPreferences.getInstance();if(mounted&&!busy)setState(()=>target=p.getString('maya_ai_target')=='en'?'en':'hi');}
   @override void dispose(){input.dispose();player?.dispose();final f=output;if(f!=null)f.delete().catchError((Object e)=>f);super.dispose();}
   Future<void> run(bool audio) async {
-    if(busy)return;
+    if(busy||voiceBusy)return;
     setState((){busy=true;error='';result='';original='';});
     try {
       await player?.dispose();player=null;
@@ -64,10 +79,12 @@ class _MayaAIStudioState extends State<MayaAIStudio> {
   }
   @override Widget build(BuildContext context)=>Scaffold(backgroundColor:const Color(0xff080e0b),appBar:AppBar(title:const Text('MayaJaal AI • Trial')),body:ListView(padding:const EdgeInsets.all(20),children:[
     const Text('Translate without borders',style:TextStyle(fontSize:28,fontWeight:FontWeight.bold,color:Colors.white)),const SizedBox(height:8),const Text('Hindi ↔ English • Text and short local audio clips. Not live dubbing.',style:TextStyle(color:Colors.white70)),const SizedBox(height:20),
-    DropdownButton<String>(value:target,items:const [DropdownMenuItem(value:'hi',child:Text('Hindi / हिंदी')),DropdownMenuItem(value:'en',child:Text('English'))],onChanged:busy?null:(v)async{if(v==null)return;setState(()=>target=v);final p=await SharedPreferences.getInstance();await p.setString('maya_ai_target',v);}),
-    TextField(controller:input,maxLength:1000,enabled:!busy,maxLines:4,decoration:const InputDecoration(labelText:'Text in the other language',border:OutlineInputBorder())),
-    FilledButton.icon(onPressed:busy?null:()=>run(false),icon:const Icon(Icons.translate),label:const Text('Translate text')),
-    OutlinedButton.icon(onPressed:busy?null:()=>run(true),icon:const Icon(Icons.audio_file),label:const Text('Translate local audio / video clip')),
+    DropdownButton<String>(value:target,items:const [DropdownMenuItem(value:'hi',child:Text('Hindi / हिंदी')),DropdownMenuItem(value:'en',child:Text('English'))],onChanged:busy||voiceBusy?null:(v)async{if(v==null)return;setState(()=>target=v);final p=await SharedPreferences.getInstance();await p.setString('maya_ai_target',v);}),
+    TextField(controller:input,maxLength:1000,enabled:!busy&&!voiceBusy,maxLines:4,decoration:const InputDecoration(labelText:'Text in the other language',border:OutlineInputBorder())),
+    if(Platform.isAndroid) OutlinedButton.icon(onPressed:busy||voiceBusy?null:voiceInput,icon:const Icon(Icons.mic_none),label:const Text('Speak text to translate')),
+    if(Platform.isAndroid) const Text('Your Android speech recognition provider may process speech online. The text is sent to MayaJaal only when you choose Translate.',style:TextStyle(color:Colors.white70)),
+    FilledButton.icon(onPressed:busy||voiceBusy?null:()=>run(false),icon:const Icon(Icons.translate),label:const Text('Translate text')),
+    OutlinedButton.icon(onPressed:busy||voiceBusy?null:()=>run(true),icon:const Icon(Icons.audio_file),label:const Text('Translate local audio / video clip')),
     const Text('Selected media is sent to the MayaJaal server for processing. Only select media you have permission to translate.',style:TextStyle(color:Colors.white70)),
     if(busy)const LinearProgressIndicator(),if(error.isNotEmpty)Text(error,style:const TextStyle(color:Colors.orangeAccent)),if(original.isNotEmpty)Text(original),if(result.isNotEmpty)SelectableText(result,style:const TextStyle(fontSize:20,color:Color(0xff00e676))),
     if(player?.value.isInitialized==true)FilledButton.icon(onPressed:busy?null:()async{final p=player;if(p==null)return;await p.seekTo(Duration.zero);await p.play();},icon:const Icon(Icons.play_arrow),label:const Text('Play translated voice')),
