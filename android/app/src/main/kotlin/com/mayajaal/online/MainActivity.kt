@@ -25,6 +25,8 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val pending = ArrayDeque<String>()
     private var phoneHintResult: MethodChannel.Result? = null
+    private var deviceAuthResult: MethodChannel.Result? = null
+    private var deviceAuthCancel: android.os.CancellationSignal? = null
     private var shareChannel: MethodChannel? = null
     private var systemChannel: MethodChannel? = null
     private var pendingSystemPage: String? = null
@@ -32,6 +34,7 @@ class MainActivity : FlutterActivity() {
     private var mayaCinema: MayaCinemaResolver? = null
     companion object {
         private const val PHONE_HINT_REQUEST = 4021
+        private const val DEVICE_AUTH_REQUEST = 4022
         private val downloadIo = Executors.newSingleThreadExecutor()
     }
 
@@ -78,6 +81,10 @@ class MainActivity : FlutterActivity() {
                 } else if (call.method == "enableShortcuts") {
                     try { result.success(enableMayaShortcuts()) }
                     catch (_: Exception) { result.error("SHORTCUTS", "Launcher shortcuts unavailable", null) }
+                } else if (call.method == "deviceAuthAvailable") {
+                    result.success(getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure)
+                } else if (call.method == "confirmDeviceAuth") {
+                    confirmDeviceAuth(result)
                 } else if (call.method == "deviceHealth") {
                     try { result.success(mayaDeviceHealth()) }
                     catch (_: Exception) { result.error("DEVICE_HEALTH", "Device status unavailable", null) }
@@ -191,6 +198,46 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun completeDeviceAuth(success: Boolean) {
+        val callback = deviceAuthResult
+        deviceAuthResult = null
+        deviceAuthCancel = null
+        callback?.success(success)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun confirmDeviceAuth(result: MethodChannel.Result) {
+        if (deviceAuthResult != null) { result.success(false); return }
+        val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+        if (!keyguard.isDeviceSecure) { result.success(false); return }
+        deviceAuthResult = result
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this)
+                    .setTitle("Verify your identity")
+                    .setSubtitle("Protect MayaJaal account and wallet access")
+                    .setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                    .build()
+                val cancellation = android.os.CancellationSignal()
+                deviceAuthCancel = cancellation
+                prompt.authenticate(cancellation, mainExecutor,
+                    object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(value: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
+                            completeDeviceAuth(true)
+                        }
+                        override fun onAuthenticationError(code: Int, message: CharSequence?) {
+                            completeDeviceAuth(false)
+                        }
+                    })
+            } else {
+                val intent = keyguard.createConfirmDeviceCredentialIntent("Verify your identity", "Protect MayaJaal account access")
+                if (intent == null) completeDeviceAuth(false)
+                else startActivityForResult(intent, DEVICE_AUTH_REQUEST)
+            }
+        } catch (_: Exception) { completeDeviceAuth(false) }
     }
 
     private fun captureSystemPage(intent: Intent?) {
@@ -326,6 +373,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == DEVICE_AUTH_REQUEST) {
+            completeDeviceAuth(resultCode == Activity.RESULT_OK)
+            return
+        }
         if (requestCode != PHONE_HINT_REQUEST) return
         val number = if (resultCode == Activity.RESULT_OK && data != null) {
             runCatching { Identity.getSignInClient(this).getPhoneNumberFromIntent(data) }.getOrNull()
@@ -377,6 +428,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         completePhoneHint(null)
+        deviceAuthCancel?.cancel()
+        completeDeviceAuth(false)
         mayaCinema?.destroy()
         mayaCinema = null
         mayaAdsBridge?.destroy()
