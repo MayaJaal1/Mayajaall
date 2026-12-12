@@ -4432,12 +4432,43 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         _mayaResumePhonePush(uid);
         unawaited(_mayaRefreshPlaybackSources(uid));
         unawaited(_openPendingMayaPushInbox());
+        unawaited(_openPendingSystemPage());
       }
     }
     if (state == AppLifecycleState.resumed && _updateWasPaused) {
       _updateWasPaused = false;
       _updateCheckedThisForeground = false;
       _checkAppUpdate();
+    }
+  }
+
+  static const _systemBridge = MethodChannel('mayajaal/system');
+  bool _openingSystemPage = false;
+  Future<void> _openPendingSystemPage() async {
+    final uid = _authorizedUid;
+    final nav = navigatorKey.currentState;
+    if (!mounted || uid == null || !_mayaAuthorized(uid) || nav == null ||
+        _openingSystemPage || _pendingVideoTargetUrl != null) return;
+    _openingSystemPage = true;
+    try {
+      final page = await _systemBridge.invokeMethod<String>('takeSystemPage');
+      if (!mounted || !_mayaAuthorized(uid) || page == null) return;
+      switch (page) {
+        case 'system':
+          await nav.push(MaterialPageRoute(builder: (_) => const _MayaSystemCenter()));
+          break;
+        case 'downloads':
+          await nav.push(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen()));
+          break;
+        case 'notifications':
+          final context = nav.context;
+          if (context.mounted) showMayaNotificationInbox(context);
+          break;
+      }
+    } catch (_) {
+      // Native channel not present on older APK bases.
+    } finally {
+      _openingSystemPage = false;
     }
   }
 
@@ -4509,6 +4540,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     super.initState();
     instance = this;
     WidgetsBinding.instance.addObserver(this);
+    _systemBridge.setMethodCallHandler((call) async {
+      if (call.method == 'systemPageAvailable') unawaited(_openPendingSystemPage());
+    });
     _initDeepLinks();
   }
 
@@ -4585,6 +4619,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _systemBridge.setMethodCallHandler(null);
     _appUpdate.dispose();
     _linkSub?.cancel();
     _noticeSub?.cancel();
@@ -4878,6 +4913,7 @@ class _AuthGateState extends State<AuthGate> {
       if (!mounted || generation != _generation ||
           FirebaseAuth.instance.currentUser?.uid != user.uid) return;
       _MyAppState.instance?._flushPendingLink();
+      unawaited(_MyAppState.instance?._openPendingSystemPage());
       unawaited(_requestNotificationPermission(user.uid));
       unawaited(SecurityGuard.postLoginDeviceChecks(user.uid, user.email ?? ''));
       // Profile metadata and API-key loading are independent of first paint.
