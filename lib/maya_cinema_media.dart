@@ -50,6 +50,20 @@ class MayaRewardWatchClock {
   }
 }
 
+/// Normalize legacy public HTTP media references to TLS without sending
+/// requests, account headers or signed parameters over cleartext.
+/// HTTPS-only API and browser origin checks remain separate.
+Uri? mayaSecureMediaUri(String value) {
+  final raw = value.trim();
+  if (raw.isEmpty || raw.length > 8192 || raw.contains(RegExp(r'[\x00-\x20\x7f]'))) return null;
+  final uri = Uri.tryParse(raw);
+  if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
+  if (uri.scheme == 'https') return uri;
+  if (uri.scheme != 'http' || uri.port != 80 || uri.hasFragment) return null;
+  final secure = uri.replace(scheme: 'https', port: 443);
+  return MayaCinemaMedia.publicHttps(secure) ? secure : null;
+}
+
 class MayaCinemaMedia {
   final Uri url;
   final Map<String, String> headers;
