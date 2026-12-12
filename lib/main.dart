@@ -173,6 +173,15 @@ Future<void> _openMayaBroadcast(Map<String,dynamic> data,String uid) async {
     await _MyAppState.instance?._appUpdate.check(navigatorKey, fromNotification: true);
     return;
   }
+  if (type == 'website') {
+    final raw = data['website_source'];
+    final source = raw is String && raw.length <= 2048 ? Uri.tryParse(raw) : null;
+    if (source == null || source.hasFragment || !MayaCatalogSource.isWatchUri(source)) return;
+    unawaited(nav.push<void>(MaterialPageRoute(
+      builder: (_) => MayaCatalogDetailScreen(source: source),
+    )));
+    return;
+  }
   if(type!='premiere')return;
   final group=data['premiere_group']?.toString()??'';
   final category=data['premiere_category']?.toString()??'';
@@ -2792,18 +2801,23 @@ class FirebaseService {
   static Stream<List<Map<String, dynamic>>> getNotifications(String uid) {
     late StreamController<List<Map<String, dynamic>>> output;
     StreamSubscription<DatabaseEvent>? subscription;
-    Timer? timer;
+    Timer? timer, expiryTimer;
     var firebaseRows = <Map<String, dynamic>>[],
         channelRows = <Map<String, dynamic>>[],
         appRows = <Map<String, dynamic>>[];
     var polling = false, refreshWaiting = false, cancelled = false;
     void emit() {
       if (cancelled || output.isClosed || !_mayaAuthorized(uid)) return;
-      final rows = [...firebaseRows, ...channelRows, ...appRows];
-      rows.sort(
-        (a, b) =>
-            ((b['time'] as num?) ?? 0).compareTo((a['time'] as num?) ?? 0),
-      );
+      final now = DateTime.now();
+      final rows = [...firebaseRows, ...channelRows, ...appRows]
+          .where((row) => MayaAnnouncementFeed.isRecent(row, now)).toList()
+        ..sort((a, b) => MayaAnnouncementFeed.timeOf(b).compareTo(MayaAnnouncementFeed.timeOf(a)));
+      expiryTimer?.cancel();
+      if (rows.isNotEmpty) {
+        final expiry = MayaAnnouncementFeed.timeOf(rows.last) +
+            MayaAnnouncementFeed.lifetime.inMilliseconds;
+        expiryTimer = Timer(Duration(milliseconds: expiry - now.millisecondsSinceEpoch), emit);
+      }
       output.add(rows);
     }
 
@@ -2840,7 +2854,10 @@ class FirebaseService {
       }
     }
 
-    void refresh() => unawaited(poll());
+    void refresh() {
+      emit();
+      unawaited(poll());
+    }
     output = StreamController<List<Map<String, dynamic>>>(
       onListen: () {
         subscription = _rtdb.child('users/$uid/notifications').onValue.listen((
@@ -2867,6 +2884,7 @@ class FirebaseService {
       onCancel: () async {
         cancelled = true;
         timer?.cancel();
+        expiryTimer?.cancel();
         _noticeRefresh.removeListener(refresh);
         await subscription?.cancel();
       },
@@ -4291,6 +4309,37 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   final _noticeInbox = ValueNotifier<List<Map<String, dynamic>>?>(null);
   final Set<String> _seenNotices = {};
   int _noticeStartedAt = 0;
+  int _noticeViewedAt = 0;
+
+  String _noticeViewedKey(String uid) => 'maya_inbox_viewed_at_$uid';
+
+  void _publishNotificationRows(List<Map<String, dynamic>> rows) {
+    _noticeInbox.value = MayaAnnouncementFeed.applyInboxReadThrough(rows, _noticeViewedAt);
+  }
+
+  Future<void> _loadNotificationReadThrough(String uid) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted || !_mayaAuthorized(uid)) return;
+      final seen = prefs.getInt(_noticeViewedKey(uid)) ?? 0;
+      if (seen <= _noticeViewedAt) return;
+      _noticeViewedAt = seen;
+      if (_noticeInbox.value case final rows?) _publishNotificationRows(rows);
+    } catch (_) {}
+  }
+
+  void _viewNotificationInbox(String uid) {
+    if (!mounted || !_mayaAuthorized(uid)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now <= _noticeViewedAt) return;
+    _noticeViewedAt = now;
+    if (_noticeInbox.value case final rows?) _publishNotificationRows(rows);
+    unawaited(SharedPreferences.getInstance().then<void>((prefs) async {
+      final key = _noticeViewedKey(uid);
+      if (now > (prefs.getInt(key) ?? 0)) await prefs.setInt(key, now);
+    }).catchError((Object _) {}));
+  }
+
   void setAuthorizedUid(String? uid) {
     if (_authorizedUid == uid) return;
     final previousUid = _authorizedUid;
@@ -4298,6 +4347,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _mayaSetPlaybackAccount(uid);
     if (previousUid != null) _pendingMayaPushData = null;
     _noticeInbox.value = null;
+    _noticeViewedAt = 0;
     _mayaPushSyncedUid = null;
     _mayaServerPushConfigured = null;
     _mayaPhoneAlerts.value = false;
@@ -4309,12 +4359,13 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     mayaClearGramNotice();
     if (uid == null) return;
     _noticeStartedAt = DateTime.now().millisecondsSinceEpoch;
+    unawaited(_loadNotificationReadThrough(uid));
     unawaited(_mayaRefreshPlaybackSources(uid));
     _noticeSub = FirebaseService.getNotifications(uid).listen((rows) {
       if (!_mayaAuthorized(uid) || !mounted) return;
-      _noticeInbox.value = rows;
+      _publishNotificationRows(rows);
       final fresh = <Map<String,dynamic>>[];
-      for (final row in rows) {
+      for (final row in _noticeInbox.value!) {
         final id = row['id']?.toString() ?? '';
         if (id.isEmpty || !_seenNotices.add(id)) continue;
         if (_mayaIsAnnouncementId(id) && _mayaServerPushConfigured == true &&
@@ -7737,6 +7788,14 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _thumbnailUrl = '';
   String _capturedThumbB64 = '';
 
+  String get _previewSourceName {
+    if (_localTelegram) return 'Telegram';
+    final source = Uri.tryParse(widget.targetUrl);
+    if (source == null || source.host.isEmpty) return '';
+    if (_isMayaVideoLink(source)) return 'MayaJaal';
+    return source.host.replaceFirst(RegExp(r'^www\.'), '');
+  }
+
   int _countdown = 10;
   Timer? _countdownTimer;
   bool _isReadyToPlay = false;
@@ -8396,6 +8455,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 Expanded(child:_previewDetailFact(Icons.timer_outlined,'Duration',_previewDuration)),
               ]),
               const SizedBox(height:16),
+              if (_previewSourceName.isNotEmpty) ...[
+                _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
+                const SizedBox(height: 16),
+              ],
               _previewDetailFact(Icons.language,'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
               if(_videoAge.isNotEmpty)...[const SizedBox(height:14),_previewDetailFact(Icons.calendar_today_outlined,'Uploaded',_videoAge)],
             ])),

@@ -28,7 +28,7 @@ void _mayaUpdatePhonePushState(String uid) {
 }
 
 bool _mayaIsAnnouncementId(String value) => RegExp(
-  r'^maya_(?:premiere_[a-f0-9]{64}|updates_build_[1-9][0-9]{0,9})$',
+  r'^maya_(?:(?:premiere|website)_[a-f0-9]{64}|updates_build_[1-9][0-9]{0,9})$',
 ).hasMatch(value);
 
 _MayaLocalAnnouncements? _mayaLocalNoticeCache;
@@ -373,6 +373,7 @@ void showMayaNotificationInbox(BuildContext context) {
   final uid = FirebaseAuth.instance.currentUser?.uid;
   final state = _MyAppState.instance;
   if (uid == null || state == null || !_mayaAuthorized(uid)) return;
+  state._viewNotificationInbox(uid);
   FirebaseService._noticeRefresh.value++;
   Navigator.of(context).push<void>(
     MaterialPageRoute(
@@ -403,7 +404,10 @@ class _MayaNotificationInbox extends StatelessWidget {
                 icon: const Icon(Icons.done_all_rounded),
                 onPressed:
                     items?.any((n) => n['read'] != true) == true
-                        ? () => unawaited(FirebaseService.markAllRead(uid))
+                        ? () {
+                          _MyAppState.instance?._viewNotificationInbox(uid);
+                          unawaited(FirebaseService.markAllRead(uid));
+                        }
                         : null,
               ),
             ],
@@ -494,6 +498,7 @@ class _MayaNotificationTileState extends State<_MayaNotificationTile> {
     final category = switch (type) {
       'update' => hindi ? 'ऐप अपडेट' : 'App update',
       'premiere' => 'MayaJaal Premiere',
+      'website' => hindi ? 'नई रिलीज़' : 'New release',
       'link_expiry' => hindi ? 'लिंक रिमाइंडर' : 'Link reminder',
       _ => '',
     };
@@ -522,12 +527,21 @@ class _MayaNotificationTileState extends State<_MayaNotificationTile> {
         },
       );
     } else {
-      image = Icon(
+      final fallback = Icon(
         type == 'link_expiry'
             ? Icons.schedule_rounded
-            : Icons.notifications_outlined,
+            : type == 'website'
+                ? Icons.movie_outlined
+                : Icons.notifications_outlined,
         color: _mayaMint,
       );
+      final poster = Uri.tryParse(notice['poster']?.toString() ?? '');
+      image = (type == 'website' || type == 'premiere') &&
+              poster != null && poster.scheme == 'https' && poster.host.isNotEmpty &&
+              poster.userInfo.isEmpty && poster.port == 443
+          ? Image.network(poster.toString(), fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => fallback)
+          : fallback;
     }
     final radius = BorderRadius.circular(16);
     return Material(
