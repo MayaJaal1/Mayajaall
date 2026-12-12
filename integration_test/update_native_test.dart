@@ -28,6 +28,24 @@ void main() {
     });
   });
 
+  testWidgets('Android system bridge reports real storage and notification channel status', (tester) async {
+    await tester.runAsync(() async {
+      const channel = MethodChannel('mayajaal/system');
+      final health = (await channel.invokeMapMethod<String, dynamic>('deviceHealth'))!;
+      expect(health['androidSdk'], greaterThanOrEqualTo(23));
+      expect(health['storageTotal'], greaterThan(0));
+      expect(health['storageAvailable'], greaterThanOrEqualTo(0));
+      expect(health['storageAvailable'], lessThanOrEqualTo(health['storageTotal'] as num));
+      expect(health['batterySaver'], isA<bool>());
+      expect(health['internetValidated'], isA<bool>());
+      for (final key in ['premiereChannel', 'updatesChannel', 'testChannel', 'downloadsChannel']) {
+        expect(health[key], anyOf('enabled', 'disabled', 'unsupported'));
+      }
+      expect(await channel.invokeMethod<String>('localNotificationTest'),
+          anyOf('posted', 'permission_denied', 'channel_disabled'));
+    });
+  });
+
   testWidgets('current MayaGram TDLib plugin can load its Android native library', (tester) async {
     await tester.runAsync(() async {
       await TdPlugin.initialize();
