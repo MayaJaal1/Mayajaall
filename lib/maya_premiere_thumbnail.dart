@@ -142,7 +142,7 @@ String mayaPremiereArtworkKey(String title) =>
 String? mayaPremierePosterUrl(Iterable<Map<String,dynamic>> candidates, Map<String,dynamic> row) {
   final target=mayaPremiereArtworkQuery(row);
   final name=mayaPremiereArtworkKey(target.title);
-  if(name.length<3)return null;
+  if(name.length<2)return null;
   final matches=<({String year,String url})>[];
   for(final candidate in candidates){
     final query=mayaPremiereArtworkQuery(candidate);
