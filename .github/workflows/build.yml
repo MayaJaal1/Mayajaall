@@ -461,6 +461,7 @@ jobs:
             <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
             <uses-feature android:name="android.hardware.camera" android:required="false"/>
             <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
             <uses-feature android:name="android.hardware.microphone" android:required="false"/>
@@ -535,6 +536,7 @@ jobs:
                         <data android:scheme="mayajaall"/>
                     </intent-filter>
                 </activity>
+                <service android:name=".MayaOfflineAudioService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="mediaPlayback"/>
                 <service android:name=".MayaTransferService" android:exported="false" android:foregroundServiceType="dataSync"/>
                 <service android:name=".MayaSystemTile" android:exported="true"
                     android:label="MayaJaal" android:icon="@mipmap/ic_launcher"
