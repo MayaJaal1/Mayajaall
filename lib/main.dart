@@ -16601,6 +16601,15 @@ class MayaDownload extends ChangeNotifier {
   bool cancelled = false;
   bool _finishing = false;
   VoidCallback? onCancel;
+  VoidCallback? onRetry;
+
+  bool get canRetry => failed && !cancelled && onRetry != null;
+  void retry() {
+    if (!canRetry) return;
+    final action = onRetry;
+    onRetry = null;
+    action?.call();
+  }
 
   bool get canCancel => !failed && !cancelled && !_finishing && onCancel != null;
 
@@ -16754,6 +16763,7 @@ class MayaDownloads {
     jobs.value = [...jobs.value, job];
     File? partial;
     IOSink? sink;
+    var fileCompleted = false;
 
     try {
       final folder = await directory(uid);
@@ -16799,6 +16809,7 @@ class MayaDownloads {
       if (job.cancelled) throw StateError('Download cancelled');
       job.finishTransfer();
       final completed = await partial.rename('${folder.path}/${id}_$filename');
+      fileCompleted = true;
       // Publish only a fully received file. A failed public export must not
       // destroy the completed private download or its offline playback.
       if (Platform.isAndroid) {
@@ -16837,12 +16848,27 @@ class MayaDownloads {
         'completedAt': DateTime.now().millisecondsSinceEpoch,
       }).catchError((Object _) {});
     } catch (_) {
-      if (job.cancelled) dismiss(job);
-      else job.update(null, failed: true);
       try {
         await sink?.close();
         if (partial != null && await partial.exists()) await partial.delete();
       } catch (_) {}
+      if (job.cancelled) {
+        dismiss(job);
+      } else {
+        // Only retry the explicitly requested direct HTTPS file in the same
+        // authenticated session. Browser-bound contexts must be resolved again.
+        if (!fileCompleted && mediaContext.isEmpty &&
+            source.scheme == 'https' && source.userInfo.isEmpty &&
+            FirebaseAuth.instance.currentUser?.uid == uid) {
+          job.onRetry = () {
+            if (FirebaseAuth.instance.currentUser?.uid != uid) return;
+            dismiss(job);
+            unawaited(start(uid, source, title, thumbnail:thumbnail,
+              headers:headers, verifiedFormat:verifiedFormat));
+          };
+        }
+        job.update(null, failed: true);
+      }
     } finally {
       client.close(force: true);
     }
@@ -17015,9 +17041,9 @@ class _MayaDownloadsScreenState extends State<MayaDownloadsScreen> {
                                           job.cancelled
                                               ? const Text('Cancelling…')
                                               : job.failed
-                                              ? const Text(
-                                                'Download failed. Try again from the player.',
-                                              )
+                                              ? Text(job.canRetry
+                                                ? 'Download failed. Tap retry.'
+                                                : 'Download failed. Try again from the player.')
                                               : Column(
                                                 crossAxisAlignment:
                                                     CrossAxisAlignment.start,
@@ -17042,14 +17068,13 @@ class _MayaDownloadsScreenState extends State<MayaDownloadsScreen> {
                                               ),
                                       trailing:
                                           job.failed
-                                              ? IconButton(
-                                                tooltip: 'Dismiss',
-                                                icon: const Icon(Icons.close),
-                                                onPressed:
-                                                    () => MayaDownloads.dismiss(
-                                                      job,
-                                                    ),
-                                              )
+                                              ? Row(mainAxisSize:MainAxisSize.min,children:[
+                                                  if(job.canRetry) IconButton(
+                                                    tooltip:'Retry download',icon:const Icon(Icons.refresh),
+                                                    onPressed:job.retry),
+                                                  IconButton(tooltip:'Dismiss',icon:const Icon(Icons.close),
+                                                    onPressed:()=>MayaDownloads.dismiss(job)),
+                                                ])
                                               : job.canCancel
                                                   ? IconButton(
                                                       tooltip: 'Cancel download',
