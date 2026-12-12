@@ -298,13 +298,23 @@ class _MayaRiftStage extends StatefulWidget {
   @override State<_MayaRiftStage> createState()=>_MayaRiftStageState();
 }
 class _MayaRiftStageState extends State<_MayaRiftStage> with SingleTickerProviderStateMixin {
-  late final AnimationController _time=AnimationController(vsync:this,duration:const Duration(milliseconds:6500));
-  @override void initState(){super.initState();_time.forward().then((_){if(mounted)widget.onDone();});}
-  @override void dispose(){_time.dispose();super.dispose();}
+  late final AnimationController _time=AnimationController(vsync:this,duration:const Duration(milliseconds:7600));
+  void _drivePage(){_mayaDoomPageTime.value=_time.value;}
+  @override void initState(){
+    super.initState();
+    _time.addListener(_drivePage);
+    _time.forward().then((_){if(mounted)widget.onDone();});
+  }
+  @override void dispose(){
+    _time.removeListener(_drivePage);_time.dispose();
+    WidgetsBinding.instance.addPostFrameCallback((_){_mayaDoomPageTime.value=-1;});
+    super.dispose();
+  }
   @override Widget build(BuildContext context)=>IgnorePointer(child:ExcludeSemantics(child:RepaintBoundary(
     child:AnimatedBuilder(animation:_time,builder:(_,__){
       final t=_time.value;
-      final amount=Curves.easeOutCubic.transform((t/.24).clamp(0.0,1.0).toDouble())*
+      final push=_mayaDoomPush(t);
+      final amount=math.min(1.18,Curves.easeOutCubic.transform(((t-.025)/.24).clamp(0.0,1.0).toDouble())*(.83+push))*
         (1-Curves.easeInCubic.transform(((t-.80)/.20).clamp(0.0,1.0).toDouble()));
       return LayoutBuilder(builder:(_,box){
         final size=Size(box.maxWidth,box.maxHeight);
@@ -316,7 +326,7 @@ class _MayaRiftStageState extends State<_MayaRiftStage> with SingleTickerProvide
           ClipPath(clipper:_MayaRiftClip(rect,amount),child:Stack(fit:StackFit.expand,children:[
             const ColoredBox(color:Color(0xff031006)),
             Positioned.fromRect(rect:rect,child:Transform.scale(
-              scale:.96+.055*Curves.easeOut.transform(((t-.05)/.3).clamp(0.0,1.0).toDouble()),
+              scale:.91+.10*Curves.easeOut.transform(((t-.05)/.3).clamp(0.0,1.0).toDouble())+push*.32,
               alignment:Alignment.center,child:Image(image:widget.image,fit:BoxFit.fill,filterQuality:FilterQuality.high,errorBuilder:(_,__,___)=>const SizedBox.shrink()))),
           ])),
           CustomPaint(painter:_MayaRiftEdges(rect,amount,t,true)),
@@ -393,4 +403,38 @@ class _MayaRiftEdges extends CustomPainter{
     }
   }
   @override bool shouldRepaint(covariant _MayaRiftEdges old)=>old.amount!=amount||old.t!=t||old.rect!=rect||old.front!=front;
+}
+
+
+// Motion is paint-only: live Home content keeps its state, keys and data.
+final _mayaDoomPageTime=ValueNotifier<double>(-1);
+double _mayaDoomBump(double t,double center,double span)=>
+    math.max(0.0,1-(t-center).abs()/span);
+double _mayaDoomPush(double t)=>
+    _mayaDoomBump(t,.19,.13)*.15+
+    _mayaDoomBump(t,.43,.085)*.25+
+    _mayaDoomBump(t,.71,.09)*.16;
+
+class _MayaDoomPageMotion extends StatelessWidget {
+  const _MayaDoomPageMotion({required this.index,required this.child});
+  final int index;
+  final Widget child;
+  @override Widget build(BuildContext context)=>ValueListenableBuilder<double>(
+    valueListenable:_mayaDoomPageTime,child:child,
+    builder:(_,t,content){
+      if(t<0||t>=.94)return content!;
+      final impact=_mayaDoomBump(t,.105,.052)*.65+
+        _mayaDoomBump(t,.425,.085)+_mayaDoomBump(t,.72,.065)*.65;
+      final pressure=_mayaDoomPush(t);
+      final side=index.isEven?1.0:-1.0;
+      final jitter=math.sin(t*190+index*.65)*impact;
+      final dx=side*pressure*30+jitter*9;
+      final dy=math.cos(t*166+index*.41)*impact*5;
+      return Transform(
+        alignment:Alignment.center,
+        transform:Matrix4.identity()..translate(dx,dy)..rotateZ(side*pressure*.045+jitter*.015),
+        child:content,
+      );
+    },
+  );
 }
