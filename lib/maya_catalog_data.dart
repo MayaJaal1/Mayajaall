@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'maya_playback_sources.dart';
+import 'maya_direct_media_policy.dart';
 
 part 'maya_catalog_sources.dart';
 part 'maya_catalog_feed.dart';
@@ -343,7 +344,7 @@ class MayaCatalogParser {
       final address = Uri.tryParse(chip.attributes['data-url'] ?? '');
       final index = int.tryParse(chip.attributes['data-server-index'] ?? '');
       final name = _clean(chip.querySelector('.server-name')?.text);
-      final safe = address == null ? null : MayaCatalogProviders.publicMediaUri(address.toString(), uri);
+      final safe = address == null ? null : MayaCatalogProviders.publishedPlaybackUri(address.toString(), uri);
       if (safe == null || index == null || index < 0 || index > 99 ||
           name.isEmpty || !serverIndices.add(index)) continue;
       servers.add(MayaCatalogServer(index, name, safe,
