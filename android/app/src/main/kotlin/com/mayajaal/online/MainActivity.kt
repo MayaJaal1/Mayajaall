@@ -26,6 +26,8 @@ class MainActivity : FlutterActivity() {
     private val pending = ArrayDeque<String>()
     private var phoneHintResult: MethodChannel.Result? = null
     private var shareChannel: MethodChannel? = null
+    private var systemChannel: MethodChannel? = null
+    private var pendingSystemPage: String? = null
     private var mayaAdsBridge: MayaAdsBridge? = null
     private var mayaCinema: MayaCinemaResolver? = null
     companion object {
@@ -36,6 +38,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         captureShare(intent)
+        captureSystemPage(intent)
         MayaUpdateBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         val ads = MayaAdsBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         mayaAdsBridge = ads
@@ -67,9 +70,15 @@ class MainActivity : FlutterActivity() {
                 }
             }
         createMayaNotificationChannels()
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/system")
-            .setMethodCallHandler { call, result ->
-                if (call.method == "deviceHealth") {
+        systemChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/system")
+        systemChannel?.setMethodCallHandler { call, result ->
+                if (call.method == "takeSystemPage") {
+                    result.success(pendingSystemPage)
+                    pendingSystemPage = null
+                } else if (call.method == "enableShortcuts") {
+                    try { result.success(enableMayaShortcuts()) }
+                    catch (_: Exception) { result.error("SHORTCUTS", "Launcher shortcuts unavailable", null) }
+                } else if (call.method == "deviceHealth") {
                     try { result.success(mayaDeviceHealth()) }
                     catch (_: Exception) { result.error("DEVICE_HEALTH", "Device status unavailable", null) }
                 } else if (call.method == "localNotificationTest") {
@@ -182,6 +191,27 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun captureSystemPage(intent: Intent?) {
+        if (intent?.action != "com.mayajaal.online.OPEN_SYSTEM_PAGE") return
+        val page = intent.getStringExtra("maya_system_page")
+        if (page in setOf("system", "downloads", "notifications")) pendingSystemPage = page
+        intent.removeExtra("maya_system_page")
+    }
+
+    private fun enableMayaShortcuts(): Boolean {
+        if (Build.VERSION.SDK_INT < 25) return false
+        val manager = getSystemService(android.content.pm.ShortcutManager::class.java)
+        val pages = listOf("downloads" to "Downloads", "notifications" to "Notifications", "system" to "System settings")
+        val shortcuts = pages.take(manager.maxShortcutCountPerActivity).map { (page, label) ->
+            android.content.pm.ShortcutInfo.Builder(this, "maya_" + page)
+                .setShortLabel(label)
+                .setIcon(android.graphics.drawable.Icon.createWithResource(this, R.mipmap.ic_launcher))
+                .setIntent(MayaSystemTile.openPage(this, page))
+                .build()
+        }
+        return manager.addDynamicShortcuts(shortcuts)
     }
 
     private fun createMayaNotificationChannels() {
@@ -374,6 +404,8 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         captureShare(intent)
+        captureSystemPage(intent)
+        systemChannel?.invokeMethod("systemPageAvailable", null)
         shareChannel?.invokeMethod("shareAvailable", null)
     }
 
