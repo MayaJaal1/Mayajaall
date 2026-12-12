@@ -23,4 +23,4 @@ jobs:
             dart analyze "$file" || exit 1
           done
       - run: dart analyze lib/maya_ai.dart lib/maya_subtitles.dart
-      - run: flutter test test/maya_watch_progress_test.dart test/maya_subtitles_test.dart test/maya_direct_media_policy_test.dart test/maya_media_choices_test.dart
+      - run: flutter test test/maya_watch_progress_test.dart test/maya_subtitles_test.dart test/maya_direct_media_policy_test.dart test/maya_media_choices_test.dart test/maya_cinema_probe_test.dart
