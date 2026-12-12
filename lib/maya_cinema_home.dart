@@ -299,13 +299,16 @@ class _MayaDoomVideoStageState extends State<_MayaDoomVideoStage> {
     'https://www.mayajaal.online/assets/doom-cinematic-v1.mp4'));
   bool _ready=false,_finished=false;
   Timer? _watchdog;
+  List<List<double>> _motion=const [];
   @override void initState(){
     super.initState();
     unawaited(_prepare());
   }
   Future<void> _prepare() async {
     try{
+      final motionFuture=_mayaLoadDoomMotion();
       await _video.initialize().timeout(const Duration(seconds:8));
+      _motion=await motionFuture;
       if(!mounted||_finished)return;
       await _video.setVolume(0);
       if(!mounted||_finished)return;
@@ -322,6 +325,7 @@ class _MayaDoomVideoStageState extends State<_MayaDoomVideoStage> {
     final duration=value.duration.inMilliseconds;
     if(duration<=0)return;
     final t=(value.position.inMilliseconds/duration).clamp(0.0,1.0).toDouble();
+    _mayaDoomVideoMotion=_motion;
     _mayaDoomPageTime.value=t;
     setState((){});
   }
@@ -337,7 +341,7 @@ class _MayaDoomVideoStageState extends State<_MayaDoomVideoStage> {
     _watchdog?.cancel();
     _video.removeListener(_tick);
     unawaited(_video.dispose());
-    WidgetsBinding.instance.addPostFrameCallback((_){_mayaDoomPageTime.value=-1;});
+    WidgetsBinding.instance.addPostFrameCallback((_){_mayaDoomVideoMotion=null;_mayaDoomPageTime.value=-1;});
     super.dispose();
   }
   @override Widget build(BuildContext context){
@@ -655,6 +659,32 @@ class _MayaRiftEdges extends CustomPainter{
 
 
 // Motion is paint-only: live Home content keeps its state, keys and data.
+// DOOM_REAL_MOTION_V4: same measured timeline as the website.
+List<List<double>>? _mayaDoomVideoMotion;
+Future<List<List<double>>> _mayaLoadDoomMotion() async {
+  try {
+    final response=await http.get(Uri.parse(
+      '$kBackendBaseUrl/assets/doom-motion-v4.json'
+    )).timeout(const Duration(seconds:4));
+    if(response.statusCode!=200||response.bodyBytes.length>65536)return const [];
+    final data=jsonDecode(response.body);
+    if(data is! Map||data['version']!=4||data['fps']!=24)return const [];
+    final frames=data['frames'];
+    if(frames is! List||frames.length!=169)return const [];
+    final result=<List<double>>[];
+    for(final frame in frames){
+      if(frame is! List||frame.length!=3)return const [];
+      final row=<double>[];
+      for(var i=0;i<3;i++){
+        final v=frame[i];
+        if(v is! num||!v.isFinite||v<(i==2?0:-1)||v>1)return const [];
+        row.add(v.toDouble());
+      }
+      result.add(row);
+    }
+    return result;
+  }catch(_){return const [];}
+}
 final _mayaDoomPageTime=ValueNotifier<double>(-1);
 double _mayaDoomBump(double t,double center,double span)=>
     math.max(0.0,1-(t-center).abs()/span);
@@ -670,7 +700,27 @@ class _MayaDoomPageMotion extends StatelessWidget {
   @override Widget build(BuildContext context)=>ValueListenableBuilder<double>(
     valueListenable:_mayaDoomPageTime,child:child,
     builder:(_,t,content){
-      if(t<0||t>=.94)return Transform(transform:Matrix4.identity(),alignment:Alignment.center,child:content);
+      if(t<0||t>=1)return Transform(transform:Matrix4.identity(),alignment:Alignment.center,child:content);
+      final motion=_mayaDoomVideoMotion;
+      if(motion!=null){
+        if(motion.isEmpty)return content!;
+        final q=(t-(index%5)*.012*.20).clamp(0.0,1.0).toDouble();
+        final f=q*(motion.length-1), j=f.floor(), u=f-j;
+        final a=motion[j], b=motion[math.min(j+1,motion.length-1)];
+        double sample(int i)=>a[i]+(b[i]-a[i])*u;
+        final dx=sample(0),dy=sample(1),power=sample(2);
+        final side=index.isEven?1.0:-1.0;
+        final k=math.min(72.0,MediaQuery.sizeOf(context).width*.105)*(.52+(index%5)*.10);
+        final vertical=(index.isEven?-1.0:1.0)*(8+(index%5)*4);
+        final angle=side*(2.3+(index%4)*1.1);
+        final fade=math.min(1.0,math.min(t/.05,(1-t)/.08));
+        return Transform(alignment:Alignment.center,
+          transform:Matrix4.identity()
+            ..translate((dx*k*.65+side*k*power*.65)*fade,(dy*18+vertical*power*.7)*fade)
+            ..rotateZ((dx*3+angle*power*.75)*fade*math.pi/180),
+          child:content);
+      }
+      if(t>=.94)return content!;
       final q=t-(index%5)*.012;
       final pressure=.55*_mayaDoomBump(q,.34,.22)+1.05*_mayaDoomBump(q,.46,.12)+.78*_mayaDoomBump(q,.72,.12);
       final envelope=((q-.08)/.27).clamp(0.0,1.0).toDouble()*((.94-q)/.20).clamp(0.0,1.0).toDouble();
