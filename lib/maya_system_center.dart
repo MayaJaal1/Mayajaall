@@ -1,5 +1,28 @@
 part of 'main.dart';
 
+/// Local device verification at financial navigation entry points. Server
+/// authorization and browser login are unchanged and remain mandatory.
+class _MayaWalletAccess {
+  static const channel = MethodChannel('mayajaal/system');
+  static String key(String uid) => 'maya_wallet_device_auth_v1_$uid';
+
+  static Future<bool> confirm(String uid, {bool always = false}) async {
+    if (!_mayaAuthorized(uid)) return false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!always && prefs.getBool(key(uid)) != true) return _mayaAuthorized(uid);
+      if (!Platform.isAndroid) return false;
+      final verified = await _PermissionQueue.run(() async {
+        if (!_mayaAuthorized(uid)) return false;
+        return await channel.invokeMethod<bool>('confirmDeviceAuth') == true;
+      });
+      return verified && _mayaAuthorized(uid);
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
 /// Read-only overview of real OS permissions. Requests are made only from
 /// the corresponding feature (or the explicitly selected notification action).
 class _MayaSystemCenter extends StatefulWidget {
@@ -15,6 +38,11 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
   bool _testing = false;
   bool _autoExport = true;
   bool _savingExport = false;
+  bool _wifiOnly = false;
+  bool _savingNetwork = false;
+  bool _walletProtected = false;
+  bool _walletAvailable = false;
+  bool _savingWallet = false;
   Map<String, dynamic> _health = {};
   int _generation = 0;
 
@@ -58,13 +86,25 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       health = value ?? {};
     } catch (_) {}
     bool autoExport = true;
+    bool wifiOnly = false;
+    bool walletProtected = false;
+    bool walletAvailable = false;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
     try {
       final prefs = await SharedPreferences.getInstance();
       autoExport = prefs.getBool('maya_download_auto_export_v1') ?? true;
+      wifiOnly = prefs.getBool('maya_download_unmetered_start_v1') ?? false;
+      if (uid != null) walletProtected = prefs.getBool(_MayaWalletAccess.key(uid)) ?? false;
+    } catch (_) {}
+    try {
+      walletAvailable = await _MayaWalletAccess.channel.invokeMethod<bool>('deviceAuthAvailable') ?? false;
     } catch (_) {}
     if (!mounted || generation != _generation) return;
     setState(() {
       _autoExport = autoExport;
+      _wifiOnly = wifiOnly;
+      _walletProtected = walletProtected;
+      _walletAvailable = walletAvailable;
       _states..clear()..addAll(result);
       _health = health;
       _loading = false;
@@ -104,6 +144,47 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       );
     } finally {
       if (mounted) setState(() => _savingExport = false);
+    }
+  }
+
+  Future<void> _setWifiOnly(bool value) async {
+    if (_savingNetwork) return;
+    setState(() => _savingNetwork = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!await prefs.setBool('maya_download_unmetered_start_v1', value)) {
+        throw StateError('Preference not saved');
+      }
+      if (mounted) setState(() => _wifiOnly = value);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save network preference.')));
+    } finally {
+      if (mounted) setState(() => _savingNetwork = false);
+    }
+  }
+
+  Future<void> _setWalletProtection(bool value) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || !_mayaAuthorized(uid) || _savingWallet) return;
+    setState(() => _savingWallet = true);
+    try {
+      if (!await _MayaWalletAccess.confirm(uid, always: true)) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Device verification was not completed.')));
+        return;
+      }
+      final prefs = await SharedPreferences.getInstance();
+      if (!_mayaAuthorized(uid)) return;
+      if (!await prefs.setBool(_MayaWalletAccess.key(uid), value)) {
+        throw StateError('Preference not saved');
+      }
+      if (mounted) setState(() => _walletProtected = value);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save wallet protection.')));
+    } finally {
+      if (mounted) setState(() => _savingWallet = false);
     }
   }
 
@@ -297,12 +378,31 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
             onTap: () => _openSystem('storage'),
           ),
           SwitchListTile(
+            secondary: const Icon(Icons.wifi),
+            title: const Text('Start downloads on unmetered internet only'),
+            subtitle: const Text('Checks the active connection before a new download. Existing transfers are not paused when the connection changes.'),
+            value: _wifiOnly,
+            onChanged: _savingNetwork ? null : _setWifiOnly,
+          ),
+          SwitchListTile(
             secondary: const Icon(Icons.save_alt),
             title: const Text('Also save downloads to phone'),
             subtitle: const Text('Off saves storage by keeping only the MayaJaal offline copy. You can export it manually later.'),
             value: _autoExport,
             onChanged: _savingExport ? null : _setAutoExport,
           ),
+          const Divider(),
+          Text('Account protection', style: Theme.of(context).textTheme.titleLarge),
+          SwitchListTile(
+            secondary: const Icon(Icons.fingerprint),
+            title: const Text('Verify identity before opening wallet'),
+            subtitle: Text(_walletAvailable
+                ? 'Android strong biometric or screen-lock verification for wallet and dashboard links.'
+                : 'Set a secure Android screen lock to use this feature.'),
+            value: _walletProtected,
+            onChanged: _savingWallet || !_walletAvailable ? null : _setWalletProtection,
+          ),
+          const Text('This is a local navigation safeguard, not a replacement for server authorization or web account security.'),
           const Divider(),
           ListTile(
             leading: const Icon(Icons.monitor_heart_outlined),
