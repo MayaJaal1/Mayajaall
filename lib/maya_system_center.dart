@@ -93,7 +93,7 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
     try {
       final prefs = await SharedPreferences.getInstance();
       autoExport = prefs.getBool('maya_download_auto_export_v1') ?? true;
-      wifiOnly = prefs.getBool('maya_download_unmetered_start_v1') ?? false;
+      wifiOnly = prefs.getBool('maya_download_unmetered_start_v1') ?? prefs.getBool('maya_download_unmetered_v1') ?? false;
       if (uid != null) walletProtected = prefs.getBool(_MayaWalletAccess.key(uid)) ?? false;
     } catch (_) {}
     try {
