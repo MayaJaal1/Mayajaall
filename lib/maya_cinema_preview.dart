@@ -135,6 +135,6 @@ class _MayaCinemaLoopPreviewState extends State<MayaCinemaLoopPreview> with Widg
   @override void dispose(){_timer?.cancel();WidgetsBinding.instance.removeObserver(this);_stop(disposeSession:true,notify:false);super.dispose();}
   @override Widget build(BuildContext context)=>Listener(onPointerDown:(_){_engaged=true;_failed=false;_check();},child:Stack(fit:StackFit.expand,children:[
     _MayaPoster(thumb:widget.poster,title:widget.title,isSmall:false,sourceUrl:widget.source.toString(),fit:widget.fit),
-    if(_ready&&_controller!=null)BetterPlayer(controller:_controller!),
+    if(_ready&&_controller!=null)IgnorePointer(child:BetterPlayer(controller:_controller!)),
   ]));
 }

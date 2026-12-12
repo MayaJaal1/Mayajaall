@@ -11,6 +11,7 @@ Set<String> _mayaCountedHosts() => {
 void _mayaSetPlaybackAccount(String? uid) {
   final history = uid == null ? null : _MayaDeviceSourceHistory(uid);
   _mayaDeviceSourceHistory = history;
+  MayaPlaybackSources.setVerificationOwner(uid);
   MayaPlaybackSources.replaceDeviceTotals(const {});
   if (history != null) unawaited(history.updateTotals());
 }

@@ -371,7 +371,7 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
                     childAspectRatio: .56,
                   ),
                   delegate: SliverChildBuilderDelegate(
-                    (context, i) => _CinemaPoster(item: _items[base+i],
+                    (context, i) => _CinemaPoster(key: ValueKey(_items[base+i].uri), item: _items[base+i],
                         repository: widget.detailsUseRepository ? widget.repository : null),
                     childCount: math.min(12,_items.length-base),
                   ),
@@ -414,18 +414,23 @@ class _CinemaMessage extends StatelessWidget {
   );
 }
 
+void _mayaOpenCatalogTitle(BuildContext context, MayaCatalogTitle item, {MayaCatalogRepository? repository}) {
+  if (ModalRoute.of(context)?.isCurrent == false) return;
+  Navigator.of(context).push<void>(MaterialPageRoute(
+    builder: (_) => MayaCatalogDetailScreen(
+      source: item.uri, initialTitle: item, repository: repository,
+    ),
+  ));
+}
+
 class _CinemaPoster extends StatelessWidget {
   final MayaCatalogTitle item;
   final MayaCatalogRepository? repository;
-  const _CinemaPoster({required this.item, this.repository});
+  const _CinemaPoster({super.key, required this.item, this.repository});
   @override
   Widget build(BuildContext context) => InkWell(
     borderRadius: BorderRadius.circular(14),
-    onTap: () => Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => MayaCatalogDetailScreen(
-        source: item.uri, initialTitle: item, repository: repository,
-      ),
-    )),
+    onTap: () => _mayaOpenCatalogTitle(context, item, repository: repository),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Expanded(child: ClipRRect(
         borderRadius: BorderRadius.circular(14),

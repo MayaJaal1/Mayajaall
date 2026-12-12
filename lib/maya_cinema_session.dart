@@ -99,6 +99,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
   final Map<String,String>? _debugDocuments;
   final double? _debugMinimum;
   final created = DateTime.now();
+  final _verificationGeneration = MayaPlaybackSources.verificationGeneration;
+  bool get _canUpdateVerification => repository == MayaCatalogRepository.shared &&
+      MayaPlaybackSources.verificationGeneration == _verificationGeneration;
   bool get isDisposed=>_disposed;
   bool get isClaimed=>_claimed;
   /// Reuse a prepared decoder only for the same title and requested audio.
@@ -152,12 +155,16 @@ class MayaCinemaSession with WidgetsBindingObserver {
           return !_disposed;
         } catch (error) {
           failure = error;
+          if (!_disposed && _canUpdateVerification) {
+            MayaPlaybackSources.markUnavailable(MayaCatalogDisplay.playbackKey(candidate.title.uri));
+          }
           return false;
         }
       }
 
       final primary = MayaPlaybackSources.primary(repository.playbackHosts);
-      if (primary != null && primary != MayaCatalogSource.siteHost(original.title.uri.host) && !tried.contains(primary)) {
+      if (primary != null && primary != MayaCatalogSource.siteHost(original.title.uri.host) &&
+          !tried.contains(primary) && !MayaPlaybackSources.isPlayable(MayaCatalogDisplay.playbackKey(original.title.uri))) {
         MayaCatalogDetail? preferred;
         try {
           preferred = await repository.matchingDetails(original, source: source,
@@ -323,7 +330,17 @@ class MayaCinemaSession with WidgetsBindingObserver {
       }
       rethrow;
     }
-    if (!_disposed && !_media.isCompleted) _media.complete(value);
+    if (!_disposed && !_media.isCompleted) {
+      final source = detail?.title.uri;
+      final video = _controller?.videoPlayerController?.value;
+      final size = video?.size;
+      if (_canUpdateVerification && source != null &&
+          size != null && size.width > 0 && size.height > 0 &&
+          (video?.duration ?? Duration.zero) > Duration.zero) {
+        MayaPlaybackSources.markPlayable(MayaCatalogDisplay.playbackKey(source));
+      }
+      _media.complete(value);
+    }
   }
   Future<void> _prebuffer(MayaCinemaMedia value) async {
     final controller = BetterPlayerController(const BetterPlayerConfiguration(
