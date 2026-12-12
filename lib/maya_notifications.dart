@@ -1,14 +1,14 @@
 part of 'main.dart';
 
 final _mayaPhoneAlerts = ValueNotifier<bool>(false);
-final _mayaPhonePushReady = ValueNotifier<bool>(false);
-final _mayaServerPushConfigured = ValueNotifier<bool?>(null);
+bool _mayaPhonePushReady = false;
+bool? _mayaServerPushConfigured;
 String? _mayaPushSyncedUid;
 
 void _mayaUpdatePhonePushState(String uid) {
   if (!_mayaAuthorized(uid)) return;
   final subscription = OneSignal.User.pushSubscription;
-  _mayaPhonePushReady.value =
+  _mayaPhonePushReady =
       _mayaPhoneAlerts.value &&
       subscription.optedIn == true &&
       (subscription.id?.isNotEmpty ?? false) &&
@@ -195,7 +195,7 @@ Future<Map<String, dynamic>> _mayaAnnouncements(
   if (!_mayaAuthorized(uid)) return {};
   if (response.statusCode == 404) {
     if (!markRead) {
-      _mayaServerPushConfigured.value = false;
+      _mayaServerPushConfigured = false;
       cache.retryServerAfter = DateTime.now().add(const Duration(minutes: 2));
     }
     return fromExistingFeeds();
@@ -207,7 +207,7 @@ Future<Map<String, dynamic>> _mayaAnnouncements(
   cache.retryServerAfter = null;
   final result = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
   if (!markRead) {
-    _mayaServerPushConfigured.value = result['pushConfigured'] as bool?;
+    _mayaServerPushConfigured = result['pushConfigured'] as bool?;
     if ((result['notifications'] as List?)?.isEmpty ?? true) {
       return fromExistingFeeds();
     }
@@ -241,7 +241,6 @@ Future<bool> _mayaSyncPhonePush(
     await OneSignal.login(uid);
   }
   if (!_mayaAuthorized(uid)) return false;
-  _mayaPushLogin = 'Requested';
   final enabled = wantsPush && granted;
   final subscription = OneSignal.User.pushSubscription;
   if (enabled && subscription.optedIn != true) await subscription.optIn();
@@ -270,10 +269,85 @@ void _mayaResumePhonePush(String uid) {
     _mayaSyncPhonePush(uid).then<void>(
       (_) {},
       onError: (Object error) {
-        _mayaPushLogin = 'Connection error: ' + error.runtimeType.toString();
+        debugPrint('Maya push connection: ${error.runtimeType}');
       },
     ),
   );
+}
+
+class _MayaNotificationPreferences extends StatefulWidget {
+  const _MayaNotificationPreferences({required this.uid});
+
+  final String uid;
+
+  @override
+  State<_MayaNotificationPreferences> createState() =>
+      _MayaNotificationPreferencesState();
+}
+
+class _MayaNotificationPreferencesState
+    extends State<_MayaNotificationPreferences> {
+  bool _saving = false;
+  bool _needsPermission = false;
+
+  Future<void> _savePushPreference(bool enabled) async {
+    if (_saving || !_mayaAuthorized(widget.uid)) return;
+    setState(() => _saving = true);
+    try {
+      final allowed = await _mayaSyncPhonePush(widget.uid, choice: enabled);
+      _needsPermission = enabled && !allowed && _mayaAuthorized(widget.uid);
+    } catch (error) {
+      debugPrint('Maya push preference: ${error.runtimeType}');
+      if (mounted) {
+        _channelNotice(context, 'Could not change notifications. Try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Notifications')),
+      body: ValueListenableBuilder<bool>(
+        valueListenable: _mayaPhoneAlerts,
+        builder:
+            (context, enabled, _) => ListView(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
+              children: [
+                Material(
+                  color: AppThemes.kCardBg,
+                  borderRadius: BorderRadius.circular(15),
+                  clipBehavior: Clip.antiAlias,
+                  child: SwitchListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 6,
+                    ),
+                    secondary: const Icon(
+                      Icons.notifications_outlined,
+                      color: _mayaMint,
+                    ),
+                    title: const Text('Phone notifications'),
+                    subtitle: const Text(
+                      'New releases, app updates and reminders',
+                    ),
+                    value: enabled,
+                    onChanged: _saving ? null : _savePushPreference,
+                  ),
+                ),
+                if (!enabled && _needsPermission)
+                  ListTile(
+                    title: const Text('Allow in phone settings'),
+                    trailing: const Icon(Icons.open_in_new, size: 18),
+                    onTap: () => openAppSettings(),
+                  ),
+              ],
+            ),
+      ),
+    );
+  }
 }
 
 void showMayaNotificationInbox(BuildContext context) {
@@ -313,78 +387,36 @@ class _MayaNotificationInbox extends StatelessWidget {
                         ? () => unawaited(FirebaseService.markAllRead(uid))
                         : null,
               ),
-              IconButton(
-                tooltip: 'Notification settings',
-                icon: const Icon(Icons.tune_rounded),
-                onPressed:
-                    authorized
-                        ? () => showMayaNotificationSettings(context)
-                        : null,
-              ),
             ],
           ),
           body:
               items == null
                   ? const Center(child: CircularProgressIndicator())
+                  : items.isEmpty
+                  ? const Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.notifications_none_rounded,
+                          size: 36,
+                          color: Colors.white54,
+                        ),
+                        SizedBox(height: 12),
+                        Text('No notifications yet'),
+                      ],
+                    ),
+                  )
                   : ListView.separated(
                     padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
-                    itemCount: items.isEmpty ? 2 : items.length + 1,
+                    itemCount: items.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 8),
-                    itemBuilder: (context, index) {
-                      if (index == 0) {
-                        return ValueListenableBuilder(
-                          valueListenable: _mayaPhonePushReady,
-                          builder: (context, ready, _) => !authorized
-                              ? const SizedBox.shrink()
-                              : ValueListenableBuilder(
-                                  valueListenable: _mayaServerPushConfigured,
-                                  builder: (context, serverReady, _) => Material(
-                                    color: AppThemes.kCardBg,
-                                    borderRadius: BorderRadius.circular(16),
-                                    child: ListTile(
-                                      leading: Icon(
-                                        ready && serverReady == true
-                                            ? Icons.notifications_active_outlined
-                                            : Icons.notifications_none_rounded,
-                                        color: _mayaMint,
-                                      ),
-                                      title: Text(
-                                        ready && serverReady == true
-                                            ? 'Phone alerts enabled'
-                                            : 'Phone alerts',
-                                      ),
-                                      subtitle: Text(
-                                        serverReady == false
-                                            ? 'Premiere and update alerts are available in this inbox'
-                                            : ready
-                                                ? 'New releases and app updates'
-                                                : 'Set up alerts for new releases and app updates',
-                                      ),
-                                      trailing: const Icon(Icons.chevron_right_rounded),
-                                      onTap: () => showMayaNotificationSettings(context),
-                                    ),
-                                  ),
-                                ),
-                        );
-                      }
-                      if (items.isEmpty) {
-                        return const Padding(
-                          padding: EdgeInsets.all(32),
-                          child: Column(
-                            children: [
-                              Icon(Icons.notifications_none_rounded, size: 36, color: Colors.white54),
-                              SizedBox(height: 12),
-                              Text('No notifications yet'),
-                            ],
-                          ),
-                        );
-                      }
-                      return _MayaNotificationTile(
-                        key: ValueKey(items[index - 1]['id']),
-                        uid: uid,
-                        notice: items[index - 1],
-                      );
-                    },
+                    itemBuilder:
+                        (context, index) => _MayaNotificationTile(
+                          key: ValueKey(items[index]['id']),
+                          uid: uid,
+                          notice: items[index],
+                        ),
                   ),
         );
       },

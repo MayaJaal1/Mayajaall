@@ -107,8 +107,6 @@ final ValueNotifier<String> languageNotifier = ValueNotifier<String>('English');
 final ValueNotifier<bool> soundEnabledNotifier = ValueNotifier<bool>(true);
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 Map<String, dynamic>? _pendingMayaPushData;
-String _mayaPushInit = 'Starting';
-String _mayaPushLogin = 'Not linked yet';
 bool _mayaPushOpening = false;
 bool _mayaAuthorized(String uid) =>
     FirebaseAuth.instance.currentUser?.uid == uid &&
@@ -3494,130 +3492,6 @@ class _NotificationDetailsScreenState extends State<NotificationDetailsScreen> {
   }
 }
 
-Future<void> showMayaPushDiagnostics(BuildContext context) async {
-  await showModalBottomSheet<void>(
-    context:context,showDragHandle:true,isScrollControlled:true,
-    backgroundColor:AppThemes.kCardBg,
-    builder: (_) => const _MayaPushDiagnostics(),
-  );
-}
-
-class _MayaPushDiagnostics extends StatefulWidget {
-  const _MayaPushDiagnostics();
-  @override
-  State<_MayaPushDiagnostics> createState()=>_MayaPushDiagnosticsState();
-}
-class _MayaPushDiagnosticsState extends State<_MayaPushDiagnostics> {
-  Map<String,String> _status={};
-  bool _busy=false;
-  String _message='';
-  Timer? _timer;
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_refresh());
-    _timer=Timer.periodic(const Duration(seconds:3),(_)=>unawaited(_refresh()));
-  }
-  Future<void> _refresh() async {
-    final rows=<String,String>{'SDK':_mayaPushInit,'Login request':_mayaPushLogin,'App ID':oneSignalAppId};
-    try {
-      final uid=FirebaseAuth.instance.currentUser?.uid;
-      rows['Notification permission']=(await Permission.notification.status).isGranted?'Allowed':'Not allowed';
-      final sub=OneSignal.User.pushSubscription;
-      rows['Subscription ID']=(sub.id?.isNotEmpty??false)?'Present':'Missing';
-      rows['FCM device token']=(sub.token?.isNotEmpty??false)?'Present':'Missing';
-      rows['Push subscription']=sub.optedIn==true?'Opted in':'Not opted in';
-      rows['Announcement service'] = switch (_mayaServerPushConfigured.value) {
-        true => 'Configured',
-        false => 'In-app alerts only',
-        null => 'Unavailable',
-      };
-      final external=await OneSignal.User.getExternalId();
-      rows['Account association']=uid!=null&&external==uid?'Matched':'Not matched / pending';
-    } catch(e) { rows['Diagnostic error']=e.runtimeType.toString(); }
-    if(mounted) setState(()=>_status=rows);
-  }
-  Future<void> _retry() async {
-    final uid=FirebaseAuth.instance.currentUser?.uid;
-    if(uid==null||!_mayaAuthorized(uid)||_busy)return;
-    setState((){_busy=true;_message='Connecting…';});
-    try {
-      final allowed = await _mayaSyncPhonePush(uid, choice: true);
-      if(!_mayaAuthorized(uid))return;
-      if(!allowed){if(mounted)setState(()=>_message='Allow MayaJaal notifications in Android settings.');return;}
-      if(mounted)setState(()=>_message='Registration requested. Refresh below to check the result.');
-    } catch(e) {
-      if(mounted)setState(()=>_message='Retry failed: ${e.runtimeType}');
-    } finally {if(mounted)setState(()=>_busy=false);await _refresh();}
-  }
-  @override
-  void dispose(){_timer?.cancel();super.dispose();}
-  @override
-  Widget build(BuildContext context)=>SafeArea(child:ConstrainedBox(
-    constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(context).height*.82),
-    child:ListView(shrinkWrap:true,padding:const EdgeInsets.fromLTRB(20,0,20,24),children:[
-      const Icon(Icons.notifications_active_outlined,size:42,color:_mayaMint),
-      const SizedBox(height:12),
-      const Text('Notification connection',textAlign:TextAlign.center,style:TextStyle(fontSize:23,fontWeight:FontWeight.w700)),
-      const SizedBox(height:8),
-      const Text('Private device diagnostics. No API key or device token is displayed.',textAlign:TextAlign.center,style:TextStyle(color:Colors.white60)),
-      const SizedBox(height:12),
-      for(final item in _status.entries)
-        ListTile(dense:true,contentPadding:EdgeInsets.zero,title:Text(item.key),subtitle:Text(item.value,style:const TextStyle(color:_mayaMint))),
-      if(_message.isNotEmpty) Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Text(_message)),
-      FilledButton.icon(onPressed:_busy?null:_retry,icon:const Icon(Icons.sync),label:Text(_busy?'Connecting…':'Allow & retry connection')),
-      TextButton(onPressed:_refresh,child:const Text('Refresh status')),
-      TextButton(onPressed:()=>openAppSettings(),child:const Text('Android notification settings')),
-    ]),
-  ));
-}
-
-Future<void> showMayaNotificationSettings(BuildContext context) async {
-  final uid=FirebaseAuth.instance.currentUser?.uid;
-  if(uid==null||!_mayaAuthorized(uid))return;
-  var saving=false;
-  if(!context.mounted)return;
-  await showModalBottomSheet<void>(
-    context:context,showDragHandle:true,backgroundColor:AppThemes.kCardBg,isScrollControlled:true,
-    builder:(sheet)=>StatefulBuilder(builder:(c,update)=>SafeArea(child:Padding(
-      padding:const EdgeInsets.fromLTRB(16,0,16,20),
-      child:Column(mainAxisSize:MainAxisSize.min,children:[
-        const ListTile(leading:Icon(Icons.notifications_active_outlined,color:_mayaMint,size:30),
-          title:Text('Notifications',style:TextStyle(fontSize:22,fontWeight:FontWeight.w700)),
-          subtitle:Text('Your inbox always stays available.')),
-        const Divider(color:Colors.white12),
-        ValueListenableBuilder<bool>(
-          valueListenable: _mayaPhoneAlerts,
-          builder: (context, enabled, _) => SwitchListTile(
-            secondary: const Icon(Icons.phone_android_outlined),
-            title: const Text('Phone notifications'),
-            subtitle: const Text('Premiere, app updates, channels and expiry reminders'),
-            value: enabled, onChanged: saving ? null : (value) async {
-              update(() => saving = true);
-              try {
-                final allowed = await _mayaSyncPhonePush(uid, choice: value);
-                if (value && !allowed && c.mounted) {
-                  _channelNotice(c, 'Allow MayaJaal notifications in Android settings.');
-                }
-              } catch (_) {
-                if (c.mounted) _channelNotice(c, 'Try connecting again in Notification connection.');
-              } finally {
-                if (c.mounted) update(() => saving = false);
-              }
-            },
-          ),
-        ),
-        ListTile(leading:const Icon(Icons.monitor_heart_outlined,color:_mayaMint),
-          title:const Text('Notification connection'),subtitle:const Text('Device status and retry'),
-          trailing:const Icon(Icons.chevron_right),
-          onTap:(){Navigator.pop(c);if(context.mounted)unawaited(showMayaPushDiagnostics(context));}),
-        ListTile(leading:const Icon(Icons.settings_outlined),title:const Text('Android permissions'),
-          trailing:const Icon(Icons.open_in_new,size:18),onTap:()=>openAppSettings()),
-      ]),
-    ))),
-  );
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // CLOUD-SYNCED WATCH HISTORY & SAVED VIDEOS
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3965,7 +3839,6 @@ Future<void> main() async {
       try { await OneSignal.InAppMessages.paused(true); }
       catch (e) { debugPrint('Maya push template pause: ${e.runtimeType}'); }
     }());
-    _mayaPushInit = 'Initialization requested';
     OneSignal.User.pushSubscription.addObserver((_) {
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid != null) _mayaUpdatePhonePushState(uid);
@@ -4007,7 +3880,6 @@ Future<void> main() async {
       WidgetsBinding.instance.ensureVisualUpdate();
     });
   } catch (e) {
-    _mayaPushInit = "Initialization failed: ${e.runtimeType}";
     debugPrint("OneSignal Init Error: $e");
   }
 
@@ -4425,15 +4297,15 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (previousUid != null) _pendingMayaPushData = null;
     _noticeInbox.value = null;
     _mayaPushSyncedUid = null;
-    _mayaServerPushConfigured.value = null;
+    _mayaServerPushConfigured = null;
     _mayaPhoneAlerts.value = false;
-    _mayaPhonePushReady.value = false;
+    _mayaPhonePushReady = false;
     _noticeSub?.cancel();
     _noticeSub = null;
     _seenNotices.clear();
     _MayaNoticeBanner.clear();
     mayaClearGramNotice();
-    if (uid == null) { _mayaPushLogin = 'Not linked yet'; return; }
+    if (uid == null) return;
     _noticeStartedAt = DateTime.now().millisecondsSinceEpoch;
     unawaited(_mayaRefreshPlaybackSources(uid));
     _noticeSub = FirebaseService.getNotifications(uid).listen((rows) {
@@ -4443,8 +4315,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       for (final row in rows) {
         final id = row['id']?.toString() ?? '';
         if (id.isEmpty || !_seenNotices.add(id)) continue;
-        if (_mayaIsAnnouncementId(id) && _mayaServerPushConfigured.value == true &&
-            _mayaPhonePushReady.value) continue;
+        if (_mayaIsAnnouncementId(id) && _mayaServerPushConfigured == true &&
+            _mayaPhonePushReady) continue;
         if (row['read'] != true && ((row['time'] as num?)?.toInt() ?? 0) > _noticeStartedAt) fresh.add(row);
       }
       if (fresh.isNotEmpty && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
@@ -4689,7 +4561,7 @@ class _AuthGateState extends State<AuthGate> {
     try {
       await _mayaSyncPhonePush(uid, askOnce: true);
     } catch (e) {
-      _mayaPushLogin = 'Permission or connection error: '+e.runtimeType.toString();
+      debugPrint('Maya push permission: ${e.runtimeType}');
     }
   }
 
@@ -11839,6 +11711,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: _showLanguageDialog,
           ),
           Divider(color: AppThemes.kBorder, height: 18),
+          ListTile(
+            leading: const Icon(
+              Icons.notifications_outlined,
+              color: AppThemes.kGreen,
+            ),
+            title: const Text('Notifications'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              final uid = FirebaseAuth.instance.currentUser?.uid;
+              if (uid == null || !_mayaAuthorized(uid)) return;
+              Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => _MayaNotificationPreferences(uid: uid),
+                ),
+              );
+            },
+          ),
+          const Divider(color: AppThemes.kBorder, height: 18),
           ListTile(
             leading: const Icon(Icons.shield_outlined, color: _mayaMint),
             title: Text(tr('comment_settings')),
