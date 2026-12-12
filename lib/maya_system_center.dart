@@ -40,6 +40,8 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
   bool _savingExport = false;
   bool _wifiOnly = false;
   bool _savingNetwork = false;
+  bool _activeDownloadService = true;
+  bool _savingTransfer = false;
   bool _walletProtected = false;
   bool _walletAvailable = false;
   bool _savingWallet = false;
@@ -87,6 +89,7 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
     } catch (_) {}
     bool autoExport = true;
     bool wifiOnly = false;
+    bool activeDownloadService = true;
     bool walletProtected = false;
     bool walletAvailable = false;
     final uid = FirebaseAuth.instance.currentUser?.uid;
@@ -94,6 +97,7 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       final prefs = await SharedPreferences.getInstance();
       autoExport = prefs.getBool('maya_download_auto_export_v1') ?? true;
       wifiOnly = prefs.getBool('maya_download_unmetered_start_v1') ?? false;
+      activeDownloadService = prefs.getBool('maya_active_download_service_v1') ?? true;
       if (uid != null) walletProtected = prefs.getBool(_MayaWalletAccess.key(uid)) ?? false;
     } catch (_) {}
     try {
@@ -103,6 +107,7 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
     setState(() {
       _autoExport = autoExport;
       _wifiOnly = wifiOnly;
+      _activeDownloadService = activeDownloadService;
       _walletProtected = walletProtected;
       _walletAvailable = walletAvailable;
       _states..clear()..addAll(result);
@@ -144,6 +149,28 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       );
     } finally {
       if (mounted) setState(() => _savingExport = false);
+    }
+  }
+
+  Future<void> _setTransferService(bool value) async {
+    if (_savingTransfer) return;
+    setState(() => _savingTransfer = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!await prefs.setBool('maya_active_download_service_v1', value)) {
+        throw StateError('Preference not saved');
+      }
+      if (mounted) setState(() => _activeDownloadService = value);
+      if (value && MayaDownloads.jobs.value.any((j) => !j.failed && !j.cancelled)) {
+        MayaDownloads._trackTransferNotice();
+      } else {
+        unawaited(MayaDownloads._refreshTransferNotice());
+      }
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save transfer preference.')));
+    } finally {
+      if (mounted) setState(() => _savingTransfer = false);
     }
   }
 
@@ -376,6 +403,13 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
             subtitle: Text('Available: ${_bytes('storageAvailable')} of ${_bytes('storageTotal')}'),
             trailing: const Icon(Icons.open_in_new),
             onTap: () => _openSystem('storage'),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.download_for_offline_outlined),
+            title: const Text('Keep active downloads running'),
+            subtitle: const Text('Shows download progress in Android while an active transfer continues. Android may stop it; transfers do not restart after process death.'),
+            value: _activeDownloadService,
+            onChanged: _savingTransfer ? null : _setTransferService,
           ),
           SwitchListTile(
             secondary: const Icon(Icons.wifi),
