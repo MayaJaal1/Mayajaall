@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:file_picker/file_picker.dart';
@@ -16,8 +17,12 @@ class MayaAI {
     return value;
   }
   static Map<String,dynamic> decode(http.Response r) {
-    final data = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String,dynamic>;
-    if (r.statusCode != 200) throw Exception(data['error'] ?? data['detail'] ?? 'HTTP ${r.statusCode}');
+    if (r.statusCode == 401 || r.statusCode == 403) throw const FormatException('Sign in again to use translation.');
+    if (r.statusCode == 429) throw const FormatException('Translation limit reached. Try again later.');
+    if (r.statusCode != 200) throw const FormatException('Translation service unavailable. Try again.');
+    if (r.bodyBytes.length > 24 * 1024 * 1024) throw const FormatException('Translation response is too large.');
+    final data = jsonDecode(utf8.decode(r.bodyBytes));
+    if (data is! Map<String,dynamic>) throw const FormatException('Invalid translation response.');
     return data;
   }
   static Future<Map<String,dynamic>> text(String text,String source,String target) async => decode(await http.post(Uri.parse('$base/translate/text'),headers:{'Authorization':'Bearer ${await token()}','Content-Type':'application/json'},body:jsonEncode({'text':text,'source':source,'target':target})).timeout(const Duration(seconds:190)));
@@ -47,8 +52,19 @@ class _MayaAIStudioState extends State<MayaAIStudio> {
   @override void initState(){super.initState();load();}
   Future<void> load() async {final p=await SharedPreferences.getInstance();if(mounted&&!busy)setState(()=>target=p.getString('maya_ai_target')=='en'?'en':'hi');}
   @override void dispose(){input.dispose();player?.dispose();final f=output;if(f!=null)f.delete().catchError((Object e)=>f);super.dispose();}
+  Future<void> changeTarget(String next) async {
+    if(busy || next==target)return;
+    await player?.pause();
+    if(!mounted)return;
+    setState((){target=next;result='';original='';error='';});
+    final previous=player;player=null;await previous?.dispose();
+    final old=output;output=null;if(old!=null){try{await old.delete();}catch(_){}}
+    final prefs=await SharedPreferences.getInstance();await prefs.setString('maya_ai_target',next);
+  }
   Future<void> run(bool audio) async {
     if(busy)return;
+    final owner=FirebaseAuth.instance.currentUser?.uid;
+    if(owner==null){setState(()=>error='Sign in required');return;}
     setState((){busy=true;error='';result='';original='';});
     try {
       await player?.dispose();player=null;
@@ -56,20 +72,26 @@ class _MayaAIStudioState extends State<MayaAIStudio> {
       Map<String,dynamic> data;
       if(audio){final picked=await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['wav','mp3','m4a','aac','ogg','mp4']);final path=picked?.files.single.path;if(path==null)return;data=await MayaAI.audio(File(path),target);}
       else {if(input.text.trim().isEmpty)throw Exception('Enter text first');data=await MayaAI.text(input.text.trim(),target=='hi'?'en':'hi',target);}
-      if(!mounted)return;
+      if(!mounted||FirebaseAuth.instance.currentUser?.uid!=owner)return;
       final encoded=data['audio_base64'];
       if(encoded is String && encoded.isNotEmpty){final dir=await getTemporaryDirectory();if(!mounted)return;final f=File('${dir.path}/maya_ai_${DateTime.now().microsecondsSinceEpoch}.wav');await f.writeAsBytes(base64Decode(encoded));if(!mounted){await f.delete();return;}output=f;final p=VideoPlayerController.file(f);player=p;await p.initialize();}
-      if(mounted)setState((){result='${data['translated'] ?? data['translation'] ?? ''}';original='${data['original'] ?? ''}';});
-    }catch(e){if(mounted)setState(()=>error='$e');}finally{if(mounted)setState(()=>busy=false);}
+      if(mounted&&FirebaseAuth.instance.currentUser?.uid==owner)setState((){result='${data['translated'] ?? data['translation'] ?? ''}';original='${data['original'] ?? ''}';});
+    }on FormatException catch(e){if(mounted)setState(()=>error=e.message);}
+    catch(_){if(mounted)setState(()=>error='Translation failed. Check your connection and try again.');}finally{if(mounted)setState(()=>busy=false);}
   }
   @override Widget build(BuildContext context)=>Scaffold(backgroundColor:const Color(0xff080e0b),appBar:AppBar(title:const Text('MayaJaal AI • Trial')),body:ListView(padding:const EdgeInsets.all(20),children:[
     const Text('Translate without borders',style:TextStyle(fontSize:28,fontWeight:FontWeight.bold,color:Colors.white)),const SizedBox(height:8),const Text('Hindi ↔ English • Text and short local audio clips. Not live dubbing.',style:TextStyle(color:Colors.white70)),const SizedBox(height:20),
-    DropdownButton<String>(value:target,items:const [DropdownMenuItem(value:'hi',child:Text('Hindi / हिंदी')),DropdownMenuItem(value:'en',child:Text('English'))],onChanged:busy?null:(v)async{if(v==null)return;setState(()=>target=v);final p=await SharedPreferences.getInstance();await p.setString('maya_ai_target',v);}),
+    DropdownButton<String>(value:target,items:const [DropdownMenuItem(value:'hi',child:Text('Hindi / हिंदी')),DropdownMenuItem(value:'en',child:Text('English'))],onChanged:busy?null:(v){if(v!=null)changeTarget(v);}),
+    OutlinedButton.icon(onPressed:busy?null:()=>changeTarget(target=='hi'?'en':'hi'),icon:const Icon(Icons.swap_horiz),label:const Text('Swap languages')),
     TextField(controller:input,maxLength:1000,enabled:!busy,maxLines:4,decoration:const InputDecoration(labelText:'Text in the other language',border:OutlineInputBorder())),
     FilledButton.icon(onPressed:busy?null:()=>run(false),icon:const Icon(Icons.translate),label:const Text('Translate text')),
     OutlinedButton.icon(onPressed:busy?null:()=>run(true),icon:const Icon(Icons.audio_file),label:const Text('Translate local audio / video clip')),
     const Text('Selected media is sent to the MayaJaal server for processing. Only select media you have permission to translate.',style:TextStyle(color:Colors.white70)),
     if(busy)const LinearProgressIndicator(),if(error.isNotEmpty)Text(error,style:const TextStyle(color:Colors.orangeAccent)),if(original.isNotEmpty)Text(original),if(result.isNotEmpty)SelectableText(result,style:const TextStyle(fontSize:20,color:Color(0xff00e676))),
-    if(player?.value.isInitialized==true)FilledButton.icon(onPressed:busy?null:()async{final p=player;if(p==null)return;await p.seekTo(Duration.zero);await p.play();},icon:const Icon(Icons.play_arrow),label:const Text('Play translated voice')),
+    if(result.isNotEmpty) Wrap(spacing:8,children:[
+      OutlinedButton.icon(onPressed:busy?null:()async{await Clipboard.setData(ClipboardData(text:result));if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Translation copied')));},icon:const Icon(Icons.copy),label:const Text('Copy translation')),
+      OutlinedButton.icon(onPressed:busy||result.length>1000?null:()async{final translated=result;await changeTarget(target=='hi'?'en':'hi');if(mounted)input.text=translated;},icon:const Icon(Icons.repeat),label:const Text('Translate back')),
+    ]),
+    if(result.isNotEmpty && player?.value.isInitialized==true)FilledButton.icon(onPressed:busy?null:()async{final p=player;if(p==null)return;await p.seekTo(Duration.zero);await p.play();},icon:const Icon(Icons.play_arrow),label:const Text('Play translated voice')),
   ]));
 }
