@@ -4,7 +4,7 @@ on:
     branches: [feature/future-media-foundation]
   pull_request:
     branches: [main]
-    paths: ['lib/maya_watch_progress.dart', 'lib/maya_catalog_feed.dart', 'lib/maya_ai.dart', 'lib/universal_player.dart', 'test/maya_watch_progress_test.dart', '.github/workflows/future-media-check.yml']
+    paths: ['lib/maya_watch_progress.dart', 'lib/maya_catalog_feed.dart', 'lib/maya_direct_media_policy.dart', 'test/maya_direct_media_policy_test.dart', 'lib/maya_ai.dart', 'lib/universal_player.dart', 'test/maya_watch_progress_test.dart', '.github/workflows/future-media-check.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,5 +18,8 @@ jobs:
           flutter-version: '3.29.0'
           channel: stable
       - run: flutter pub get
-      - run: dart analyze lib/maya_watch_progress.dart lib/maya_ai.dart lib/universal_player.dart lib/maya_catalog_feed.dart
-      - run: flutter test test/maya_watch_progress_test.dart
+      - run: |
+          for file in lib/maya_watch_progress.dart lib/maya_ai.dart lib/universal_player.dart lib/maya_catalog_data.dart lib/maya_direct_media_policy.dart; do
+            dart analyze "$file" || exit 1
+          done
+      - run: flutter test test/maya_watch_progress_test.dart test/maya_direct_media_policy_test.dart
