@@ -1,0 +1,22 @@
+name: Future media validation
+on:
+  push:
+    branches: [feature/future-media-foundation]
+  pull_request:
+    branches: [main]
+    paths: ['lib/maya_watch_progress.dart', 'test/maya_watch_progress_test.dart']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.29.0'
+          channel: stable
+      - run: flutter pub get
+      - run: dart analyze lib/maya_watch_progress.dart
+      - run: flutter test test/maya_watch_progress_test.dart
