@@ -33,7 +33,18 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final session=MayaCinemaSession._(source,MayaCatalogRepository.shared,null,null);
     WidgetsBinding.instance.addObserver(session);
     unawaited(session.media.then<void>((_) {},onError:(Object _,StackTrace __){}));
-    unawaited(session._resolved(media).catchError((Object error,StackTrace stack)=>session._fail(error,stack)));
+    unawaited(() async {
+      try {
+        // Only the explicitly authorized direct route may normalize a legacy
+        // address. Observed browser sessions keep their existing policy.
+        final checked = media.url.scheme == 'http'
+            ? await MayaCinemaProbe.verify(media)
+            : media;
+        if (!session._disposed) await session._resolved(checked);
+      } catch (error, stack) {
+        if (!session._disposed) session._fail(error, stack);
+      }
+    }());
     return session;
   }
   static final _sessions = <String, MayaCinemaSession>{};
