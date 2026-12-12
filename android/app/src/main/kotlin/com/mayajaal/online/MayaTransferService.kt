@@ -19,11 +19,14 @@ class MayaTransferService : Service() {
         const val CHANNEL = "maya_transfers_v1"
         const val NOTICE = 4912
         const val UPDATE = "com.mayajaal.online.UPDATE_TRANSFER"
+        var active: MayaTransferService? = null
+            private set
     }
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        active = this
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL, "Active downloads", NotificationManager.IMPORTANCE_LOW)
             channel.description = "Progress of active, user-started downloads"
@@ -37,12 +40,14 @@ class MayaTransferService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val count = intent.getIntExtra("count", 0).coerceIn(0, 999)
-        if (count == 0) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        val progress = intent.getIntExtra("progress", -1).coerceIn(-1, 100)
+        updateProgress(intent.getIntExtra("count", 0), intent.getIntExtra("progress", -1))
+        return START_NOT_STICKY
+    }
+
+    fun updateProgress(rawCount: Int, rawProgress: Int) {
+        val count = rawCount.coerceIn(0, 999)
+        if (count == 0) { stopSelf(); return }
+        val progress = rawProgress.coerceIn(-1, 100)
         val open = PendingIntent.getActivity(this, NOTICE, MayaSystemTile.openPage(this, "downloads"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL)
@@ -60,7 +65,6 @@ class MayaTransferService : Service() {
                 startForeground(NOTICE, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(NOTICE, notification)
         } catch (_: Exception) { stopSelf() }
-        return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -68,7 +72,8 @@ class MayaTransferService : Service() {
     }
 
     override fun onDestroy() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (active === this) active = null
+        stopForeground(true)
         super.onDestroy()
     }
 }
