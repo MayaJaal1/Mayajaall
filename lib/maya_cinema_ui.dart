@@ -153,7 +153,15 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
   _mayaLanguageSheetOpen = true;
   try {
     final texture = controller?.videoPlayerController?.textureId;
-    final nativeAudio = await MayaNativeMediaTracks.audio(texture);
+    var nativeAudio = await MayaNativeMediaTracks.audio(texture);
+    // Track discovery can finish after the first player callback.
+    if (texture != null && nativeAudio.length < 2) {
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      if (controller?.videoPlayerController?.textureId == texture) {
+        final refreshed = await MayaNativeMediaTracks.audio(texture);
+        if (refreshed.length >= nativeAudio.length) nativeAudio = refreshed;
+      }
+    }
     if (!context.mounted) return;
     String? nativeSelected;
     for (final track in nativeAudio) {
@@ -172,7 +180,14 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
         final off = subtitles.firstWhere((s) => s.type == BetterPlayerSubtitlesSourceType.none,
           orElse: () => BetterPlayerSubtitlesSource(type: BetterPlayerSubtitlesSourceType.none, name: 'Off'));
         final activeSub = controller?.betterPlayerSubtitlesSource;
-        final count = nativeAudio.isNotEmpty ? nativeAudio.length : audio.length;
+        // Native tracks are authoritative; keep distinct manifest languages visible
+        // even when the native engine has not exposed those tracks yet.
+        final nativeCodes = nativeAudio.map((t) => _mayaAudioCode(t.language, t.label)).where((code) => code.isNotEmpty).toSet();
+        final manifestAudio = nativeAudio.isEmpty ? audio : audio.where((t) {
+          final code = _mayaAudioCode(t.language ?? '', t.label ?? '');
+          return code.isNotEmpty && !nativeCodes.contains(code);
+        }).toList();
+        final count = nativeAudio.length + manifestAudio.length;
         Future<void> change(Future<void> Function() action) async {
           if (changing) return;
           update(() => changing = true);
@@ -206,7 +221,22 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
               ]),
               if (changing) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator(minHeight: 2)),
               Flexible(child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                heading(Icons.headphones_rounded, cinemaText('audio')),
+                Row(children: [
+                  Expanded(child: heading(Icons.headphones_rounded, cinemaText('audio'))),
+                  IconButton(tooltip: hi ? 'ऑडियो ट्रैक फिर जाँचें' : 'Refresh audio tracks',
+                    onPressed: changing || texture == null ? null : () => unawaited(change(() async {
+                      if (controller?.videoPlayerController?.textureId != texture) throw StateError('Video changed');
+                      final refreshed = await MayaNativeMediaTracks.audio(texture);
+                      if (!sheet.mounted) return;
+                      update(() {
+                        nativeAudio = refreshed;
+                        nativeSelected = null;
+                        for (final track in nativeAudio) {
+                          if (track.selected) { nativeSelected = track.key; break; }
+                        }
+                      });
+                    })), icon: const Icon(Icons.refresh_rounded, color: Colors.white70)),
+                ]),
                 if (count == 0)
                   _mayaPlaybackChoice(title: cinemaText('original'), selected: false, icon: Icons.music_note_outlined,
                     subtitle: hi ? 'अभी कोई अलग ऑडियो ट्रैक नहीं मिला।' : 'No separate audio tracks detected.'),
@@ -229,18 +259,18 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                         onAudioChanged?.call(code);
                       }));
                     }),
-                if (nativeAudio.isEmpty)
-                  for (var i = 0; i < audio.length; i++)
+                for (var i = 0; i < manifestAudio.length; i++)
                     _mayaPlaybackChoice(
-                      title: _mayaPlaybackAudioTitle(audio[i].language ?? '', audio[i].label ?? '', i, count),
+                      title: _mayaPlaybackAudioTitle(manifestAudio[i].language ?? '', manifestAudio[i].label ?? '', nativeAudio.length + i, count),
                       subtitle: count == 1 ? (hi ? 'एक उपलब्ध ट्रैक' : 'Only available track') : null,
-                      selected: controller?.betterPlayerAsmsAudioTrack == audio[i],
+                      selected: nativeSelected == null && controller?.betterPlayerAsmsAudioTrack == manifestAudio[i],
                       icon: Icons.music_note_outlined,
                       onTap: changing || controller == null ? null : () {
-                        final track = audio[i];
+                        final track = manifestAudio[i];
                         unawaited(change(() async {
                           if (controller!.videoPlayerController?.textureId != texture) throw StateError('Video changed');
                           controller.setAudioTrack(track);
+                          if (sheet.mounted) update(() => nativeSelected = null);
                           final code = _mayaAudioCode(track.language ?? '', track.label ?? '');
                           final prefs = await SharedPreferences.getInstance();
                           await prefs.setString('maya_preferred_audio', code);
