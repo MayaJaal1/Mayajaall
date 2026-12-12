@@ -272,26 +272,13 @@ class _MayaDoomRiftState extends State<_MayaDoomRift> with WidgetsBindingObserve
   Future<void> _show() async {
     if(!_eligible||_loading)return;
     _loading=true;
-    var failed=false;
     try {
-      ImageProvider art=_fullBodyArt;
-      try {
-        await precacheImage(art,context,onError:(Object _,StackTrace? __){failed=true;})
-          .timeout(const Duration(seconds:3));
-      } catch (_) {failed=true;}
-      if(!_eligible)return;
-      if(failed){
-        failed=false;art=_art;
-        await precacheImage(art,context,onError:(Object _,StackTrace? __){failed=true;})
-          .timeout(const Duration(seconds:5));
-      }
-      if(failed||!_eligible)return;
       final overlay=Overlay.maybeOf(context,rootOverlay:true);
-      if(overlay==null)return;
+      if(overlay==null||!_eligible)return;
       _played=true;
-      _entry=OverlayEntry(builder:(_)=>Positioned.fill(child:_MayaRiftStage(image:art,onDone:_remove,fullBody:art==_fullBodyArt)));
+      _entry=OverlayEntry(builder:(_)=>Positioned.fill(child:_MayaDoomVideoStage(onDone:_remove)));
       overlay.insert(_entry!);
-    }catch(_){}finally{_loading=false;}
+    }finally{_loading=false;}
   }
   void _remove(){
     final entry=_entry;_entry=null;
@@ -299,6 +286,72 @@ class _MayaDoomRiftState extends State<_MayaDoomRift> with WidgetsBindingObserve
   }
   @override void dispose(){WidgetsBinding.instance.removeObserver(this);_remove();super.dispose();}
   @override Widget build(BuildContext context)=>const SizedBox.shrink();
+}
+
+// Actual user-supplied cinematic footage; no still-image fallback.
+class _MayaDoomVideoStage extends StatefulWidget {
+  const _MayaDoomVideoStage({required this.onDone});
+  final VoidCallback onDone;
+  @override State<_MayaDoomVideoStage> createState()=>_MayaDoomVideoStageState();
+}
+class _MayaDoomVideoStageState extends State<_MayaDoomVideoStage> {
+  final _video=VideoPlayerController.networkUrl(Uri.parse(
+    'https://www.mayajaal.online/assets/doom-cinematic-v1.mp4'));
+  bool _ready=false,_finished=false;
+  Timer? _watchdog;
+  @override void initState(){
+    super.initState();
+    unawaited(_prepare());
+  }
+  Future<void> _prepare() async {
+    try{
+      await _video.initialize().timeout(const Duration(seconds:8));
+      if(!mounted||_finished)return;
+      await _video.setVolume(0);
+      if(!mounted||_finished)return;
+      _video.addListener(_tick);
+      setState(()=>_ready=true);
+      _watchdog=Timer(const Duration(seconds:12),_finish);
+      await _video.play();
+    }catch(_){if(mounted)_finish();}
+  }
+  void _tick(){
+    if(!mounted||_finished)return;
+    final value=_video.value;
+    if(value.hasError||value.isCompleted){_finish();return;}
+    final duration=value.duration.inMilliseconds;
+    if(duration<=0)return;
+    final t=(value.position.inMilliseconds/duration).clamp(0.0,1.0).toDouble();
+    _mayaDoomPageTime.value=t;
+    setState((){});
+  }
+  void _finish(){
+    if(!mounted||_finished)return;
+    _finished=true;
+    _watchdog?.cancel();
+    WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)widget.onDone();});
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+  @override void dispose(){
+    _finished=true;
+    _watchdog?.cancel();
+    _video.removeListener(_tick);
+    unawaited(_video.dispose());
+    WidgetsBinding.instance.addPostFrameCallback((_){_mayaDoomPageTime.value=-1;});
+    super.dispose();
+  }
+  @override Widget build(BuildContext context){
+    if(!_ready||_finished)return const SizedBox.shrink();
+    final t=_video.value.position.inMilliseconds/1000.0;
+    final duration=_video.value.duration.inMilliseconds/1000.0;
+    final fade=math.min(t/.45,(duration-t)/.65).clamp(0.0,1.0).toDouble();
+    return IgnorePointer(child:ExcludeSemantics(child:LayoutBuilder(builder:(_,box){
+      final width=math.min(box.maxWidth,box.maxHeight*.72*16/9);
+      final height=width*9/16;
+      return Center(child:Opacity(opacity:fade,child:RepaintBoundary(child:
+        SizedBox(width:width,height:height,child:VideoPlayer(_video)))));
+    })));
+  }
 }
 
 class _MayaRiftStage extends StatefulWidget {
