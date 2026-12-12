@@ -90,22 +90,22 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
     super.dispose();
   }
   @override Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-    Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
+    Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:_mayaDoomSplitRow([
       Expanded(child:Text(widget.title??cinemaText('latest'),style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800))),
       TextButton(onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaCatalogScreen())),child:const Text('View all')),
-    ])),
+    ],70))),
     if(_visibleItems.isNotEmpty)
       SizedBox(height:214,child:ListView.separated(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16),
         itemCount:_visibleItems.length,separatorBuilder:(_,__)=>const SizedBox(width:12),itemBuilder:(context,index) {
           final title = _visibleItems[index];
-          return SizedBox(key:ValueKey(title.uri),width:118,child:InkWell(borderRadius:BorderRadius.circular(13),
+          return _MayaDoomPageMotion(index:80+index,child:SizedBox(key:ValueKey(title.uri),width:118,child:InkWell(borderRadius:BorderRadius.circular(13),
             onTap:()=>_mayaOpenCatalogTitle(context, title),
             child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
               ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:118,height:161,child:_MayaPoster(
                 thumb:title.poster,title:title.title,isSmall:false,sourceUrl:title.uri.toString(),
               ))),
               const SizedBox(height:7),Text(title.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
-            ])));
+            ]))));
         })),
   ]);
 }
@@ -671,18 +671,28 @@ class _MayaDoomPageMotion extends StatelessWidget {
     valueListenable:_mayaDoomPageTime,child:child,
     builder:(_,t,content){
       if(t<0||t>=.94)return Transform(transform:Matrix4.identity(),alignment:Alignment.center,child:content);
-      final impact=_mayaDoomBump(t,.105,.052)*.65+
-        _mayaDoomBump(t,.425,.085)+_mayaDoomBump(t,.72,.065)*.65;
-      final pressure=_mayaDoomPush(t);
+      final q=t-(index%5)*.012;
+      final pressure=.55*_mayaDoomBump(q,.34,.22)+1.05*_mayaDoomBump(q,.46,.12)+.78*_mayaDoomBump(q,.72,.12);
+      final envelope=((q-.08)/.27).clamp(0.0,1.0).toDouble()*((.94-q)/.20).clamp(0.0,1.0).toDouble();
+      final impact=.65*_mayaDoomBump(q,.43,.08)+.65*_mayaDoomBump(q,.73,.09);
       final side=index.isEven?1.0:-1.0;
-      final jitter=math.sin(t*190+index*.65)*impact;
-      final dx=side*pressure*30+jitter*9;
-      final dy=math.cos(t*166+index*.41)*impact*5;
+      final jitter=math.sin(q*155+index*1.9)*impact;
+      final dx=side*(15+(index%5)*4)*(envelope*.36+pressure*.72)+jitter*4;
+      final dy=(index.isEven?-1.0:1.0)*(5+(index%4)*2)*(envelope*.38+pressure*.75)+jitter*2;
       return Transform(
         alignment:Alignment.center,
-        transform:Matrix4.identity()..translate(dx,dy)..rotateZ(side*pressure*.045+jitter*.015),
+        transform:Matrix4.identity()..translate(dx,dy)..rotateZ(side*(.026+(index%4)*.012)*(pressure*.7+envelope*.25)+jitter*.012),
         child:content,
       );
     },
   );
 }
+
+// Preserve Row parent-data constraints while moving each visible control independently.
+List<Widget> _mayaDoomSplitRow(List<Widget> children,int base)=>children.asMap().entries.map<Widget>((entry){
+  final w=entry.value,i=base+entry.key;
+  if(w is Spacer||w is SizedBox)return w;
+  if(w is Expanded)return Expanded(key:w.key,flex:w.flex,child:_MayaDoomPageMotion(index:i,child:w.child));
+  if(w is Flexible)return Flexible(key:w.key,flex:w.flex,fit:w.fit,child:_MayaDoomPageMotion(index:i,child:w.child));
+  return _MayaDoomPageMotion(index:i,child:w);
+}).toList();
