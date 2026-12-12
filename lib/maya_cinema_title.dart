@@ -81,7 +81,6 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   Future<void> _chooseAudio(String audio) async {
     if(audio.isNotEmpty&&!_languages.contains(audio))return;
     setState(()=>_audio=audio);
-    if (!_loading && !_opening && _detail != null) _prepareEarly(_playTarget());
     await MayaWatchProgress.setAudio(_owner,_root,audio);
     final prefs=await SharedPreferences.getInstance();
     if(audio.isEmpty){await prefs.remove('maya_preferred_audio');}else{await prefs.setString('maya_preferred_audio',audio);}
@@ -112,7 +111,6 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       setState(() { _detail = detail;_resolvedRoot=Uri.parse(MayaWatchProgress.family(detail.title.uri)); _season = detail.selectedSeason; });
       rememberPlace();
       await _readProgress();
-      if (mounted && generation == _generation && !_opening) _prepareEarly(_playTarget());
       await _readSaved();
     } catch (e) {
       if (mounted && generation == _generation) setState(() =>
@@ -147,7 +145,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     if (_opening) return;
     setState(() => _opening = true);
     final target = _playTarget(episode);
-    _prepareEarly(target);
+    // StreamPreviewScreen owns preparation after an explicit play request.
     _handingOffPlayback = true;
     final name = episode == null ? _title.title :
         _title.title + ' · S' + episode.season.toString() +
