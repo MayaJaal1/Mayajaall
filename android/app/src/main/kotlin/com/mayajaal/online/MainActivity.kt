@@ -25,6 +25,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val pending = ArrayDeque<String>()
     private var phoneHintResult: MethodChannel.Result? = null
+    private var voiceResult: MethodChannel.Result? = null
     private var deviceAuthResult: MethodChannel.Result? = null
     private var deviceAuthCancel: android.os.CancellationSignal? = null
     private var shareChannel: MethodChannel? = null
@@ -35,6 +36,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val PHONE_HINT_REQUEST = 4021
         private const val DEVICE_AUTH_REQUEST = 4022
+        private const val VOICE_REQUEST = 4023
         private val downloadIo = Executors.newSingleThreadExecutor()
     }
 
@@ -117,6 +119,25 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     } catch (_: Exception) { result.success(false) }
+                } else if (call.method == "recognizeSpeech") {
+                    if (voiceResult != null) {
+                        result.error("VOICE_BUSY", "Voice input already open", null)
+                    } else {
+                        voiceResult = result
+                        try {
+                            val locale = if (call.arguments == "en") "en-IN" else "hi-IN"
+                            val speech = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                    android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, locale)
+                                .putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Speak to MayaJaal")
+                            startActivityForResult(speech, VOICE_REQUEST)
+                        } catch (_: Exception) {
+                            voiceResult = null
+                            result.error("VOICE_UNAVAILABLE", "Android speech recognition unavailable", null)
+                        }
+                    }
                 } else if (call.method == "deviceAuthAvailable") {
                     result.success(getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure)
                 } else if (call.method == "confirmDeviceAuth") {
@@ -409,6 +430,15 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == VOICE_REQUEST) {
+            val callback = voiceResult
+            voiceResult = null
+            val words = if (resultCode == Activity.RESULT_OK)
+                data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+                    ?.firstOrNull()?.trim()?.take(1000) else null
+            callback?.success(words)
+            return
+        }
         if (requestCode == DEVICE_AUTH_REQUEST) {
             completeDeviceAuth(resultCode == Activity.RESULT_OK)
             return
@@ -465,6 +495,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         stopService(Intent(this, MayaTransferService::class.java))
         completePhoneHint(null)
+        voiceResult?.success(null)
+        voiceResult = null
         deviceAuthCancel?.cancel()
         completeDeviceAuth(false)
         mayaCinema?.destroy()
