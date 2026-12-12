@@ -66,6 +66,44 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/system")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "openSettings") {
+                    result.notImplemented()
+                } else {
+                    val pkg = Uri.parse("package:$packageName")
+                    val intent = when (call.arguments as? String) {
+                        "notifications" -> if (Build.VERSION.SDK_INT >= 26)
+                            Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                            else Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
+                        "links" -> if (Build.VERSION.SDK_INT >= 31)
+                            Intent(android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, pkg)
+                            else Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
+                        "pip" -> if (Build.VERSION.SDK_INT >= 26)
+                            Intent("android.settings.PICTURE_IN_PICTURE_SETTINGS", pkg)
+                            else Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
+                        "updates" -> if (Build.VERSION.SDK_INT >= 26)
+                            Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkg)
+                            else Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
+                        "app" -> Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
+                        else -> null
+                    }
+                    if (intent == null) {
+                        result.error("BAD_ARGUMENT", "Unknown settings page", null)
+                    } else {
+                        try {
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg))
+                                result.success(true)
+                            } catch (_: Exception) { result.success(false) }
+                        }
+                    }
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/pip")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
