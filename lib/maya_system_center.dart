@@ -13,6 +13,8 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
   final Map<Permission, PermissionStatus> _states = {};
   bool _loading = true;
   bool _testing = false;
+  bool _autoExport = true;
+  bool _savingExport = false;
   Map<String, dynamic> _health = {};
   int _generation = 0;
 
@@ -55,8 +57,14 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
           .invokeMapMethod<String, dynamic>('deviceHealth');
       health = value ?? {};
     } catch (_) {}
+    bool autoExport = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      autoExport = prefs.getBool('maya_download_auto_export_v1') ?? true;
+    } catch (_) {}
     if (!mounted || generation != _generation) return;
     setState(() {
+      _autoExport = autoExport;
       _states..clear()..addAll(result);
       _health = health;
       _loading = false;
@@ -80,6 +88,23 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       // Existing OTA bases may not have the new native channel.
     }
     await openAppSettings();
+  }
+
+  Future<void> _setAutoExport(bool value) async {
+    if (_savingExport) return;
+    setState(() => _savingExport = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = await prefs.setBool('maya_download_auto_export_v1', value);
+      if (!saved) throw StateError('Preference not saved');
+      if (mounted) setState(() => _autoExport = value);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save download preference.')),
+      );
+    } finally {
+      if (mounted) setState(() => _savingExport = false);
+    }
   }
 
   String _bytes(String key) {
@@ -192,6 +217,13 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
             onTap: () => _openSystem('channel_test'),
           ),
           ListTile(
+            leading: const Icon(Icons.download_done),
+            title: const Text('Downloads'),
+            subtitle: Text(_channelStatus('downloadsChannel')),
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('channel_downloads'),
+          ),
+          ListTile(
             leading: const Icon(Icons.phone_android),
             title: const Text('Test this device'),
             subtitle: const Text('Check Android notification display without using the internet'),
@@ -233,6 +265,13 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
             subtitle: Text('Available: ${_bytes('storageAvailable')} of ${_bytes('storageTotal')}'),
             trailing: const Icon(Icons.open_in_new),
             onTap: () => _openSystem('storage'),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.save_alt),
+            title: const Text('Also save downloads to phone'),
+            subtitle: const Text('Off saves storage by keeping only the MayaJaal offline copy. You can export it manually later.'),
+            value: _autoExport,
+            onChanged: _savingExport ? null : _setAutoExport,
           ),
           const Divider(),
           ListTile(
