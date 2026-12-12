@@ -118,6 +118,19 @@ void main(){
   });
 
 
+  test('dual audio and codec release suffixes do not hide movie artwork',(){
+    for(final caption in [
+      'Example Film (2026) (Hindi + English) Dual Audio Hollywood Movie BluRay HEVC 480p ESub.mkv',
+      '#Example_Film (2026) (Hindi DD5.1 224Kbps + English DD7.1 192Kbps) Dual Audio Hollywood Movie BluRay HD 1080p ESub.mkv',
+      'Example Film (2026) Hindi & English Dual Audio 720p',
+    ]){
+      final query=mayaPremiereArtworkQuery({'title':caption,'category':'movies'});
+      expect(query.title,'Example Film');
+      expect(query.year,'2026');
+    }
+    expect(mayaPremiereArtworkQuery({'title':'Example Film (2026) The Sequel'}).title,'Example Film (2026) The Sequel');
+  });
+
   test('verified online poster lookup selects the anime rather than live action',() async {
     expect(mayaPremiereTvmazeId({'title':'One Piece','category':'anime'}),1505);
     expect(mayaPremiereTvmazeId({'title':'One Piece (Live Action)','category':'series'}),isNull);
