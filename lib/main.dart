@@ -7979,8 +7979,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       if (!mounted || !identical(session, _previewCinema) || _previewHandedOff) return;
       final video = session.previewController?.videoPlayerController?.value;
       final size = video?.size;
-      final duration = (video?.duration ?? Duration.zero) > Duration.zero
-          ? video!.duration : media.duration;
+      final decoderDuration = video?.duration ?? Duration.zero;
+      final duration = decoderDuration > Duration.zero ? decoderDuration : media.duration;
       final catalogTitle = session.detail?.title.title ?? '';
       setState(() {
         _previewStreamReady = true;
