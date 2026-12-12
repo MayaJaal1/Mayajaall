@@ -46,6 +46,16 @@ void main() {
     });
   });
 
+  testWidgets('native quick access bridge returns only an allowlisted destination', (tester) async {
+    await tester.runAsync(() async {
+      const channel = MethodChannel('mayajaal/system');
+      final page = await channel.invokeMethod<String>('takeSystemPage');
+      expect(page, anyOf(isNull, 'system', 'downloads', 'notifications'));
+      expect(await channel.invokeMethod<String>('takeSystemPage'), isNull);
+      expect(await channel.invokeMethod<bool>('enableShortcuts'), isA<bool>());
+    });
+  });
+
   testWidgets('current MayaGram TDLib plugin can load its Android native library', (tester) async {
     await tester.runAsync(() async {
       await TdPlugin.initialize();
