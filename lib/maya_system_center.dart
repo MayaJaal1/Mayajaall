@@ -14,6 +14,7 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
   bool _loading = true;
   bool _testing = false;
   bool _autoExport = true;
+  bool _unmeteredDownloads = false;
   bool _savingExport = false;
   Map<String, dynamic> _health = {};
   int _generation = 0;
@@ -58,13 +59,16 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       health = value ?? {};
     } catch (_) {}
     bool autoExport = true;
+    bool unmeteredDownloads = false;
     try {
       final prefs = await SharedPreferences.getInstance();
       autoExport = prefs.getBool('maya_download_auto_export_v1') ?? true;
+      unmeteredDownloads = prefs.getBool('maya_download_unmetered_v1') ?? false;
     } catch (_) {}
     if (!mounted || generation != _generation) return;
     setState(() {
       _autoExport = autoExport;
+      _unmeteredDownloads = unmeteredDownloads;
       _states..clear()..addAll(result);
       _health = health;
       _loading = false;
@@ -101,6 +105,24 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not save download preference.')),
+      );
+    } finally {
+      if (mounted) setState(() => _savingExport = false);
+    }
+  }
+
+  Future<void> _setUnmeteredDownloads(bool value) async {
+    if (_savingExport) return;
+    setState(() => _savingExport = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!await prefs.setBool('maya_download_unmetered_v1', value)) {
+        throw StateError('Preference not saved');
+      }
+      if (mounted) setState(() => _unmeteredDownloads = value);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save download network preference.')),
       );
     } finally {
       if (mounted) setState(() => _savingExport = false);
@@ -295,6 +317,13 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
             subtitle: Text('Available: ${_bytes('storageAvailable')} of ${_bytes('storageTotal')}'),
             trailing: const Icon(Icons.open_in_new),
             onTap: () => _openSystem('storage'),
+          ),
+          if (Platform.isAndroid) SwitchListTile(
+            secondary: const Icon(Icons.wifi),
+            title: const Text('New downloads on unmetered networks only'),
+            subtitle: const Text('Prevent new file downloads on metered connections. Existing transfers are not interrupted.'),
+            value: _unmeteredDownloads,
+            onChanged: _savingExport ? null : _setUnmeteredDownloads,
           ),
           SwitchListTile(
             secondary: const Icon(Icons.save_alt),
