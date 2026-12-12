@@ -299,6 +299,21 @@ class _MayaRiftStage extends StatefulWidget {
 }
 class _MayaRiftStageState extends State<_MayaRiftStage> with SingleTickerProviderStateMixin {
   late final AnimationController _time=AnimationController(vsync:this,duration:const Duration(milliseconds:7600));
+  ImageStream? _stream;
+  ImageInfo? _texture;
+  late final ImageStreamListener _listener=ImageStreamListener((info,sync){
+    if(!mounted){info.dispose();return;}
+    final previous=_texture;
+    setState(()=>_texture=info);
+    previous?.dispose();
+  });
+  @override void didChangeDependencies(){
+    super.didChangeDependencies();
+    final stream=widget.image.resolve(createLocalImageConfiguration(context));
+    if(_stream?.key==stream.key)return;
+    _stream?.removeListener(_listener);
+    _stream=stream;stream.addListener(_listener);
+  }
   void _drivePage(){_mayaDoomPageTime.value=_time.value;}
   @override void initState(){
     super.initState();
@@ -306,6 +321,7 @@ class _MayaRiftStageState extends State<_MayaRiftStage> with SingleTickerProvide
     _time.forward().then((_){if(mounted)widget.onDone();});
   }
   @override void dispose(){
+    _stream?.removeListener(_listener);_texture?.dispose();
     _time.removeListener(_drivePage);_time.dispose();
     WidgetsBinding.instance.addPostFrameCallback((_){_mayaDoomPageTime.value=-1;});
     super.dispose();
@@ -325,9 +341,9 @@ class _MayaRiftStageState extends State<_MayaRiftStage> with SingleTickerProvide
           CustomPaint(painter:_MayaRiftEdges(rect,amount,t,false)),
           ClipPath(clipper:_MayaRiftClip(rect,amount),child:Stack(fit:StackFit.expand,children:[
             const ColoredBox(color:Color(0xff031006)),
-            Positioned.fromRect(rect:rect,child:Transform.scale(
-              scale:.91+.10*Curves.easeOut.transform(((t-.05)/.3).clamp(0.0,1.0).toDouble())+push*.32,
-              alignment:Alignment.center,child:Image(image:widget.image,fit:BoxFit.fill,filterQuality:FilterQuality.high,errorBuilder:(_,__,___)=>const SizedBox.shrink()))),
+            Positioned.fromRect(rect:rect,child:_texture==null
+              ? Image(image:widget.image,fit:BoxFit.fill,filterQuality:FilterQuality.high,errorBuilder:(_,__,___)=>const SizedBox.shrink())
+              : CustomPaint(painter:_MayaDoomMeshPainter(_texture!.image,t,push))),
           ])),
           CustomPaint(painter:_MayaRiftEdges(rect,amount,t,true)),
         ]);
@@ -336,6 +352,74 @@ class _MayaRiftStageState extends State<_MayaRiftStage> with SingleTickerProvide
   )));
 }
 
+
+
+ // Textured relief: preserve the original metal texture, but project the
+ // mask and hood from a shallow depth surface rather than scaling a flat card.
+class _MayaDoomMeshPainter extends CustomPainter {
+  _MayaDoomMeshPainter(this.image,this.t,this.push);
+  final ui.Image image;
+  final double t,push;
+  static const _cols=32,_rows=44;
+  static final _indices=<int>[
+    for(var j=0;j<_rows;j++)
+      for(var i=0;i<_cols;i++)...[
+        j*(_cols+1)+i,j*(_cols+1)+i+1,(j+1)*(_cols+1)+i,
+        j*(_cols+1)+i+1,(j+1)*(_cols+1)+i+1,(j+1)*(_cols+1)+i,
+      ],
+  ];
+  static double _g(double u,double v,double a,double b,double sx,double sy){
+    final x=(u-a)/sx,y=(v-b)/sy;
+    return math.exp(-x*x-y*y);
+  }
+  static double _depth(double u,double v)=>.13*_g(u,v,.48,.44,.32,.38)
+    +.24*_g(u,v,.36,.59,.13,.16)+.09*_g(u,v,.55,.67,.18,.20)
+    +.04*_g(u,v,.45,.82,.27,.14);
+  static final _surface=<({double u,double v,double z,double dx,double dy})>[
+    for(var j=0;j<=_rows;j++)
+      for(var i=0;i<=_cols;i++)(
+        u:i/_cols,v:j/_rows,z:_depth(i/_cols,j/_rows),
+        dx:_depth(i/_cols+.008,j/_rows)-_depth(i/_cols-.008,j/_rows),
+        dy:_depth(i/_cols,j/_rows+.008)-_depth(i/_cols,j/_rows-.008)
+      ),
+  ];
+  double _pulse(double center,double span)=>math.max(0.0,1-(t-center).abs()/span);
+  double _smooth(double x){final k=x.clamp(0.0,1.0).toDouble();return k*k*(3-2*k);}
+  @override void paint(Canvas canvas,Size size){
+    if(size.isEmpty)return;
+    final thrust=_pulse(.19,.10)*.5+_pulse(.43,.10)+_pulse(.71,.10)*.72;
+    final retreat=_pulse(.32,.08)*.55+_pulse(.59,.09)*.65;
+    final yaw=.18*math.sin(t*15)-.21*_pulse(.32,.13)+.20*_pulse(.57,.12);
+    final pitch=-.16*thrust+.11*retreat+.025*math.sin(t*21);
+    final lean=thrust-retreat*.7+push*.35,roll=.045*math.sin(t*13)+.06*thrust;
+    final cy=math.cos(yaw),sy=math.sin(yaw),cp=math.cos(pitch),sp=math.sin(pitch),cr=math.cos(roll),sr=math.sin(roll);
+    final light=t*12;
+    final lx=math.sin(light)*.65,ly=.35,lz=.80,ln=math.sqrt(lx*lx+ly*ly+lz*lz);
+    final points=<Offset>[],uv=<Offset>[],colors=<Color>[];
+    for(final vertex in _surface){
+      final u=vertex.u,v=vertex.v,z=vertex.z,hood=1-_smooth((v-.25)/.23);
+      final x=(u-.44)*1.33+hood*.022*math.sin(light*1.7+v*9);
+      final y=(.55-v)*2+hood*.012*math.cos(light+u*5);
+      final qx=cy*x+sy*z,qz=-sy*x+cy*z;
+      final py=cp*y-sp*qz,pz=sp*y+cp*qz;
+      final perspective=1/math.max(.72,1-(pz-z)*.68-lean*.18);
+      final rx=(qx*cr-py*sr)*perspective+lean*.085;
+      final ry=(qx*sr+py*cr)*perspective-lean*.065;
+      points.add(Offset((rx/.665-.12+1)*size.width*.5,(1-(ry-.10))*size.height*.5));
+      uv.add(Offset(u*image.width,v*image.height));
+      final nx=-vertex.dx*48,ny=vertex.dy*48;
+      final normal=math.sqrt(nx*nx+ny*ny+1);
+      final shade=((nx*lx+ny*ly+lz)/(normal*ln)).clamp(0.0,1.0).toDouble();
+      final lit=(.72+.28*shade+lean*.08).clamp(.48,1.0).toDouble();
+      final green=(lit+.10*_g(u,v,.47+math.sin(light)*.12,.63,.16,.30)).clamp(0.0,1.0).toDouble();
+      colors.add(Color.fromARGB(255,(lit*255).round(),(green*255).round(),(lit*255).round()));
+    }
+    final vertices=ui.Vertices(ui.VertexMode.triangles,points,textureCoordinates:uv,colors:colors,indices:_indices);
+    final shader=ui.ImageShader(image,ui.TileMode.clamp,ui.TileMode.clamp,Matrix4.identity().storage);
+    canvas.drawVertices(vertices,BlendMode.modulate,Paint()..shader=shader..filterQuality=FilterQuality.medium);
+  }
+  @override bool shouldRepaint(covariant _MayaDoomMeshPainter old)=>old.image!=image||old.t!=t||old.push!=push;
+}
 
 const _mayaRiftRows=<List<double>>[
  [0,.46,.47],[.033,.445,.524],[.067,.42,.598],[.1,.4,.659],[.133,.38,.713],[.167,.36,.763],[.2,.341,.803],[.233,.326,.842],[.267,.311,.871],[.3,.298,.897],[.333,.286,.923],[.367,.274,.948],[.4,.261,.967],[.433,.248,.986],[.467,.241,.984],[.5,.234,.947],[.533,.228,.905],[.567,.22,.872],[.6,.211,.841],[.633,.202,.808],[.667,.188,.775],[.7,.171,.743],[.733,.155,.713],[.767,.141,.664],[.8,.126,.604],[.833,.113,.56],[.867,.102,.524],[.9,.075,.471],[.933,.04,.275],[.967,.024,.155],[1,.01,.07],
