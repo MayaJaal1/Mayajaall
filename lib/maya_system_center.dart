@@ -12,6 +12,8 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
     with WidgetsBindingObserver {
   final Map<Permission, PermissionStatus> _states = {};
   bool _loading = true;
+  bool _testing = false;
+  Map<String, dynamic> _health = {};
   int _generation = 0;
 
   static const _items = <(Permission, IconData, String, String)>[
@@ -47,9 +49,16 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
         // An unsupported permission is not presented as granted.
       }
     }
+    Map<String, dynamic> health = {};
+    try {
+      final value = await const MethodChannel('mayajaal/system')
+          .invokeMapMethod<String, dynamic>('deviceHealth');
+      health = value ?? {};
+    } catch (_) {}
     if (!mounted || generation != _generation) return;
     setState(() {
       _states..clear()..addAll(result);
+      _health = health;
       _loading = false;
     });
   }
@@ -71,6 +80,50 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
       // Existing OTA bases may not have the new native channel.
     }
     await openAppSettings();
+  }
+
+  String _bytes(String key) {
+    final value = _health[key];
+    if (value is! num || value < 0) return 'Unavailable';
+    if (value >= 1073741824) return '${(value / 1073741824).toStringAsFixed(2)} GiB';
+    return '${(value / 1048576).toStringAsFixed(1)} MiB';
+  }
+
+  String _yesNo(String key) {
+    final value = _health[key];
+    return value is bool ? (value ? 'Yes' : 'No') : 'Unavailable';
+  }
+
+  String _channelStatus(String key) {
+    switch (_health[key]) {
+      case 'enabled': return 'Enabled';
+      case 'disabled': return 'Disabled in Android';
+      case 'missing': return 'Not created';
+      case 'unsupported': return 'Not supported on this Android version';
+      default: return 'Unavailable';
+    }
+  }
+
+  Future<void> _localTest() async {
+    if (_testing) return;
+    setState(() => _testing = true);
+    String message;
+    try {
+      final result = await const MethodChannel('mayajaal/system')
+          .invokeMethod<String>('localNotificationTest');
+      message = switch (result) {
+        'posted' => 'Test submitted to Android. Check your notification shade.',
+        'permission_denied' => 'Allow MayaJaal notifications in Android settings first.',
+        'channel_disabled' => 'Enable the Connection tests notification category first.',
+        _ => 'Local notification test unavailable.',
+      };
+    } catch (_) {
+      message = 'Local notification test requires the new Android build.';
+    }
+    if (!mounted) return;
+    setState(() => _testing = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    await _refresh();
   }
 
   @override
@@ -114,6 +167,73 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
                 if (mounted) await _refresh();
               },
             ),
+          const Divider(),
+          Text('Notification categories', style: Theme.of(context).textTheme.titleLarge),
+          const Text('Manage sound and visibility in Android. Remote routing requires the matching server rollout.'),
+          ListTile(
+            leading: const Icon(Icons.movie_outlined),
+            title: const Text('Premiere & new releases'),
+            subtitle: Text(_channelStatus('premiereChannel')),
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('channel_premiere'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.system_update),
+            title: const Text('App updates'),
+            subtitle: Text(_channelStatus('updatesChannel')),
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('channel_updates'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.notifications_active_outlined),
+            title: const Text('Connection tests'),
+            subtitle: Text(_channelStatus('testChannel')),
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('channel_test'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.phone_android),
+            title: const Text('Test this device'),
+            subtitle: const Text('Check Android notification display without using the internet'),
+            onTap: _testing ? null : _localTest,
+          ),
+          const Divider(),
+          Text('Device health', style: Theme.of(context).textTheme.titleLarge),
+          ListTile(
+            leading: const Icon(Icons.battery_charging_full),
+            title: const Text('Battery & background activity'),
+            subtitle: Text('Battery: ${_health['batteryPercent'] ?? 'Unavailable'}'
+                '${_health['batteryPercent'] is num ? '%' : ''}\n'
+                'Battery saver: ${_yesNo('batterySaver')} · Background restricted: ${_yesNo('backgroundRestricted')}'),
+            isThreeLine: true,
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('battery'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.network_check),
+            title: const Text('Network connection'),
+            subtitle: Text('Connection: ${_health['network'] ?? 'Unavailable'}\n'
+                'Internet validated: ${_yesNo('internetValidated')} · Metered: ${_yesNo('metered')}'),
+            isThreeLine: true,
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('network'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.data_usage),
+            title: const Text('Data usage since device restart'),
+            subtitle: Text('Received: ${_bytes('receivedSinceBoot')} · Sent: ${_bytes('sentSinceBoot')}\n'
+                'Data saver: ${_yesNo('dataSaver')}'),
+            isThreeLine: true,
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('data'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.storage),
+            title: const Text('Device storage'),
+            subtitle: Text('Available: ${_bytes('storageAvailable')} of ${_bytes('storageTotal')}'),
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => _openSystem('storage'),
+          ),
           const Divider(),
           ListTile(
             leading: const Icon(Icons.monitor_heart_outlined),
