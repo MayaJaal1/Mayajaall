@@ -272,7 +272,9 @@ Future<bool> _mayaSyncPhonePush(
 
 void _mayaResumePhonePush(String uid) {
   unawaited(
-    _mayaSyncPhonePush(uid).then<void>(
+    // A login may complete while Android is paused. Retry the one-time prompt
+    // on resume if it has not actually been shown yet.
+    _mayaSyncPhonePush(uid, askOnce: true).then<void>(
       (_) {},
       onError: (Object error) {
         _mayaPushLogin = 'Connection error: ' + error.runtimeType.toString();
