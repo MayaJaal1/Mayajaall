@@ -79,16 +79,17 @@ class MayaMediaFileFacts {
   static Future<MayaMediaFileFacts> _load(Uri start,http.Client? supplied) async {
     final client=supplied??http.Client();
     try {
-      var uri=start;
+      var uri=MayaCinemaMedia.secureDirectUri(start);
+      final visited=<Uri>{};
       for(var i=0;i<4;i++) {
-        if(!MayaCinemaMedia.publicHttps(uri) || uri.path.endsWith('.m3u8'))return const MayaMediaFileFacts();
+        if(uri==null || !visited.add(uri) || uri.path.toLowerCase().endsWith('.m3u8'))return const MayaMediaFileFacts();
         final response=await client.send(http.Request('GET',uri)..followRedirects=false..headers.addAll({
           'Range':'bytes=0-0','Accept-Encoding':'identity',
         })).timeout(const Duration(seconds:6));
         await response.stream.listen((_){}).cancel();
         if(const {301,302,303,307,308}.contains(response.statusCode)) {
           final location=response.headers['location'];if(location==null)return const MayaMediaFileFacts();
-          uri=uri.resolve(location);continue;
+          uri=MayaCinemaMedia.secureMediaRedirect(uri,location);continue;
         }
         if(response.statusCode!=200 && response.statusCode!=206)return const MayaMediaFileFacts();
         return fromHeaders(response.headers,response.statusCode);
