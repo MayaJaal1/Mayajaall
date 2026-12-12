@@ -1208,18 +1208,8 @@ Widget buildMediaThumbnail(
     return _MayaPoster(thumb:thumb!=null&&!thumb.startsWith('http')?thumb:'',
       title:title,sourceUrl:sourceUrl,isSmall:isSmall,fit:fit);
   }
-  if(loopPreview&&cinemaSource!=null&&MayaCatalogSource.isWatchUri(cinemaSource))return MayaCinemaLoopPreview(source:cinemaSource,title:title,poster:thumb??'',fit:fit);
-  if (loopPreview && (videoUrl.isNotEmpty || _isSocialLink(sourceUrl))) {
-    return VideoLoopThumbnail(
-      videoUrl: videoUrl.isEmpty ? sourceUrl : videoUrl,
-      title: title,
-      isSmall: isSmall,
-      fallbackThumb: thumb,
-      onFrameCaptured: onFrameCaptured,
-      sourceUrl: sourceUrl,
-      fit: fit,
-    );
-  }
+  // Keep remote thumbnails static: a loop can repeatedly fetch full media.
+  // Local downloaded-video previews use their own widget and stay enabled.
   return _MayaPoster(
     thumb: thumb,
     title: title,
@@ -12573,10 +12563,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         ModalRoute.of(context)?.isCurrent!=true)return;
     final duration=_directPlayer?.value.duration ?? _betterPlayerController?.videoPlayerController?.value.duration ?? Duration.zero;
     if(duration<=Duration.zero)return;
-    final left=duration-_position;
-    if(_nextEpisode!=null && _nextCinema==null && left<=const Duration(seconds:30) && left>Duration.zero) {
-      _nextCinema=MayaCinemaSession.prepare(_nextEpisode!.uri,audioLanguage:_chosenAudio??'',exclusive:true);
-    }
+    // Prepare the next episode only when playback actually switches.
     if(!_playing && _position>=duration-const Duration(milliseconds:250))unawaited(_playNextEpisode(automatic:true));
   }
   Future<void> _playNextEpisode({bool automatic=false}) async {
@@ -13713,7 +13700,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       headers: headers,
       useAsmsAudioTracks: !headers.containsKey(MayaCinemaSession.mediaHeader),
       bufferingConfiguration: const BetterPlayerBufferingConfiguration(
-        minBufferMs: 15000, maxBufferMs: 50000,
+        minBufferMs: 8000, maxBufferMs: 20000,
         bufferForPlaybackMs: 1000, bufferForPlaybackAfterRebufferMs: 2500,
       ),
     );
@@ -17540,8 +17527,6 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
   Future<MayaResolvedMedia> _load() async {
     if (_isSocialLink(widget.source.toString())) {
       final media=await MayaResolvedMedia.load(widget.source);
-      if(mounted && !widget.showDownloads && media.stream!=null)_warmPlayback=MayaCinemaSession.warm(widget.source,MayaCinemaMedia(
-        url:media.stream!,format:media.stream!.path.endsWith('.m3u8')?'hls':'mp4',duration:media.sourceDuration));
       return media;
     }
     final ext = _fileExtension(widget.source);

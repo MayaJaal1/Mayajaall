@@ -361,7 +361,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
         headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null,
         bufferingConfiguration:const BetterPlayerBufferingConfiguration(
-          minBufferMs:15000,maxBufferMs:50000,bufferForPlaybackMs:1000,bufferForPlaybackAfterRebufferMs:2500,
+          minBufferMs:8000,maxBufferMs:20000,bufferForPlaybackMs:1000,bufferForPlaybackAfterRebufferMs:2500,
         ))),
       ready.future,
     ],eagerError:true).timeout(const Duration(seconds:20));

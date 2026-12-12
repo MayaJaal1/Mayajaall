@@ -23,8 +23,6 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   String _error = '';
   Uri? _resolvedRoot;
   String _audio='';
-  MayaCinemaSession? _earlyPlayback;
-  bool _handingOffPlayback = false;
 
   Uri _playTarget([MayaCatalogEpisode? episode]) {
     final detail = _detail;
@@ -33,21 +31,6 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     return MayaCinemaEpisodes.start(detail?.title.uri ?? _root, detail);
   }
 
-  void _prepareEarly(Uri target) {
-    if (!mounted || widget.repository != null || !MayaCatalogSource.isWatchUri(target)) return;
-    final previous = _earlyPlayback;
-    if (previous != null && !previous.isClaimed &&
-        (previous.source != target || previous.audioLanguage != _audio)) {
-      previous.dispose();
-    }
-    _earlyPlayback = MayaCinemaSession.prepare(target, audioLanguage: _audio);
-  }
-
-  void _cancelEarly() {
-    final session = _earlyPlayback;
-    _earlyPlayback = null;
-    if (!_handingOffPlayback && session != null && !session.isClaimed) session.dispose();
-  }
   MayaWatchPoint? _continue;
   Map<String,MayaWatchPoint> _progress={};
   String get _owner=>MayaJaalAccount.cachedUid??'guest';
@@ -81,7 +64,6 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   Future<void> _chooseAudio(String audio) async {
     if(audio.isNotEmpty&&!_languages.contains(audio))return;
     setState(()=>_audio=audio);
-    if (!_loading && !_opening && _detail != null) _prepareEarly(_playTarget());
     await MayaWatchProgress.setAudio(_owner,_root,audio);
     final prefs=await SharedPreferences.getInstance();
     if(audio.isEmpty){await prefs.remove('maya_preferred_audio');}else{await prefs.setString('maya_preferred_audio',audio);}
@@ -103,7 +85,6 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   }
   Future<void> _load({bool force = false, bool changingSeason = false}) async {
     final generation = ++_generation;
-    _cancelEarly();
     setState(() { _loading = true; _error = ''; });
     try {
       final uri = changingSeason?MayaCatalogSource.seasonUri(_root,_season):widget.source;
@@ -112,7 +93,6 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       setState(() { _detail = detail;_resolvedRoot=Uri.parse(MayaWatchProgress.family(detail.title.uri)); _season = detail.selectedSeason; });
       rememberPlace();
       await _readProgress();
-      if (mounted && generation == _generation && !_opening) _prepareEarly(_playTarget());
       await _readSaved();
     } catch (e) {
       if (mounted && generation == _generation) setState(() =>
@@ -147,8 +127,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     if (_opening) return;
     setState(() => _opening = true);
     final target = _playTarget(episode);
-    _prepareEarly(target);
-    _handingOffPlayback = true;
+    // StreamPreviewScreen owns preparation after an explicit play request.
     final name = episode == null ? _title.title :
         _title.title + ' · S' + episode.season.toString() +
         ' E' + episode.number.toString() + ' · ' + episode.title;
@@ -161,8 +140,6 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       ));
       if (mounted){unawaited(_readProgress());unawaited(MayaAds.afterVideo(context));}
     } finally {
-      _handingOffPlayback = false;
-      _cancelEarly();
       if (mounted) setState(() => _opening = false);
     }
   }
@@ -184,7 +161,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     ));
   }
   @override
-  void dispose() { _generation++; _cancelEarly(); super.dispose(); }
+  void dispose() { _generation++; super.dispose(); }
   @override
   Widget build(BuildContext context) {
     final data = _detail;
