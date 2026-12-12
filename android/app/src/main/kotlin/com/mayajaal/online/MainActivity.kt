@@ -75,6 +75,10 @@ class MainActivity : FlutterActivity() {
                 } else if (call.method == "localNotificationTest") {
                     try { result.success(mayaLocalNotificationTest()) }
                     catch (_: Exception) { result.error("LOCAL_TEST", "Local notification unavailable", null) }
+                } else if (call.method == "downloadCompleted") {
+                    try { result.success(mayaLocalNotification("maya_downloads_v1", 4902,
+                        "MayaJaal download complete", "Your offline download is ready in MayaJaal.")) }
+                    catch (_: Exception) { result.error("LOCAL_NOTICE", "Local notification unavailable", null) }
                 } else if (call.method != "openSettings") {
                     result.notImplemented()
                 } else {
@@ -99,13 +103,14 @@ class MainActivity : FlutterActivity() {
                         "battery" -> Intent(android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS)
                         "storage" -> Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
                         "network" -> Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS)
-                        "channel_premiere", "channel_updates", "channel_test" ->
+                        "channel_premiere", "channel_updates", "channel_test", "channel_downloads" ->
                             if (Build.VERSION.SDK_INT >= 26)
                                 Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                                     .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
                                     .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, when (call.arguments as? String) {
                                         "channel_premiere" -> "maya_premiere_v1"
                                         "channel_updates" -> "maya_updates_v1"
+                                        "channel_downloads" -> "maya_downloads_v1"
                                         else -> "maya_test_v1"
                                     })
                             else Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
@@ -185,7 +190,8 @@ class MainActivity : FlutterActivity() {
         val channels = listOf(
             Triple("maya_premiere_v1", "Premiere & new releases", "New titles available on MayaJaal"),
             Triple("maya_updates_v1", "App updates", "New MayaJaal versions"),
-            Triple("maya_test_v1", "Connection tests", "Notification tests requested by you")
+            Triple("maya_test_v1", "Connection tests", "Notification tests requested by you"),
+            Triple("maya_downloads_v1", "Downloads", "Completed offline downloads")
         )
         for ((id, name, detail) in channels) {
             val channel = android.app.NotificationChannel(id, name, android.app.NotificationManager.IMPORTANCE_DEFAULT)
@@ -195,23 +201,27 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun mayaLocalNotificationTest(): String {
+    private fun mayaLocalNotificationTest(): String =
+        mayaLocalNotification("maya_test_v1", 4901, "MayaJaal device test",
+            "Android can display notifications from this device.")
+
+    private fun mayaLocalNotification(channelId: String, noticeId: Int, title: String, message: String): String {
         val manager = getSystemService(android.app.NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return "permission_denied"
         if (Build.VERSION.SDK_INT >= 24 && !manager.areNotificationsEnabled()) return "permission_denied"
         createMayaNotificationChannels()
         if (Build.VERSION.SDK_INT >= 26 &&
-            manager.getNotificationChannel("maya_test_v1")?.importance == android.app.NotificationManager.IMPORTANCE_NONE) return "channel_disabled"
-        val pendingIntent = android.app.PendingIntent.getActivity(this, 4901,
+            manager.getNotificationChannel(channelId)?.importance == android.app.NotificationManager.IMPORTANCE_NONE) return "channel_disabled"
+        val pendingIntent = android.app.PendingIntent.getActivity(this, noticeId,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
-        val builder = if (Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(this, "maya_test_v1")
+        val builder = if (Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(this, channelId)
             else android.app.Notification.Builder(this)
         val icon = resources.getIdentifier("ic_stat_onesignal_default", "drawable", packageName)
-        manager.notify(4901, builder.setSmallIcon(if (icon != 0) icon else android.R.drawable.ic_dialog_info)
-            .setContentTitle("MayaJaal device test")
-            .setContentText("Android can display notifications from this device.")
+        manager.notify(noticeId, builder.setSmallIcon(if (icon != 0) icon else android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(message)
             .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true).setContentIntent(pendingIntent).build())
         return "posted"
@@ -257,7 +267,8 @@ class MainActivity : FlutterActivity() {
             "storageTotal" to disk.totalBytes,
             "premiereChannel" to channel("maya_premiere_v1"),
             "updatesChannel" to channel("maya_updates_v1"),
-            "testChannel" to channel("maya_test_v1")
+            "testChannel" to channel("maya_test_v1"),
+            "downloadsChannel" to channel("maya_downloads_v1")
         )
     }
 
