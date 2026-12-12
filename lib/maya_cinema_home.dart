@@ -308,15 +308,15 @@ class _MayaRiftStageState extends State<_MayaRiftStage> with SingleTickerProvide
         (1-Curves.easeInCubic.transform(((t-.80)/.20).clamp(0.0,1.0).toDouble()));
       return LayoutBuilder(builder:(_,box){
         final size=Size(box.maxWidth,box.maxHeight);
-        final width=math.min(size.width*.94,size.height*.83);
-        final height=width*1.50;
-        final rect=Rect.fromCenter(center:Offset(size.width*.54,size.height*.43),width:width,height:height);
+        final width=math.min(size.width*1.03,size.height*.68);
+        final height=width*1050/697;
+        final rect=Rect.fromCenter(center:Offset(size.width*.55,size.height*.43),width:width,height:height);
         return Stack(fit:StackFit.expand,children:[
           CustomPaint(painter:_MayaRiftEdges(rect,amount,t,false)),
           ClipPath(clipper:_MayaRiftClip(rect,amount),child:Stack(fit:StackFit.expand,children:[
             const ColoredBox(color:Color(0xff031006)),
             Positioned.fromRect(rect:rect,child:Transform.scale(
-              scale:.88+.17*Curves.easeOut.transform((t/.35).clamp(0.0,1.0).toDouble()),
+              scale:.96+.055*Curves.easeOut.transform(((t-.05)/.3).clamp(0.0,1.0).toDouble()),
               alignment:Alignment.center,child:Image(image:widget.image,fit:BoxFit.fill,filterQuality:FilterQuality.high,errorBuilder:(_,__,___)=>const SizedBox.shrink()))),
           ])),
           CustomPaint(painter:_MayaRiftEdges(rect,amount,t,true)),
@@ -326,21 +326,24 @@ class _MayaRiftStageState extends State<_MayaRiftStage> with SingleTickerProvide
   )));
 }
 
-Path _mayaRiftShape(Rect rect,double a){
-  const rows=<List<double>>[
-    [.48,0,.00],[.45,.06,.05],[.43,.12,.12],[.40,.20,.23],
-    [.39,.29,.30],[.36,.38,.34],[.33,.47,.34],[.27,.56,.32],
-    [.26,.64,.25],[.20,.72,.20],[.19,.80,.13],[.12,.89,.06],[.04,1,.00],
-  ];
-  final left=<Offset>[],right=<Offset>[];
-  for(final row in rows){
-    final y=rect.top+row[1]*rect.height;
-    final center=rect.left+row[0]*rect.width;
-    left.add(Offset(center-row[2]*a*rect.width*.68,y));
-    right.add(Offset(center+row[2]*a*rect.width*1.7,y));
-  }
-  return Path()..addPolygon([...left,...right.reversed],true);
+
+const _mayaRiftRows=<List<double>>[
+ [0,.46,.47],[.033,.445,.524],[.067,.42,.598],[.1,.4,.659],[.133,.38,.713],[.167,.36,.763],[.2,.341,.803],[.233,.326,.842],[.267,.311,.871],[.3,.298,.897],[.333,.286,.923],[.367,.274,.948],[.4,.261,.967],[.433,.248,.986],[.467,.241,.984],[.5,.234,.947],[.533,.228,.905],[.567,.22,.872],[.6,.211,.841],[.633,.202,.808],[.667,.188,.775],[.7,.171,.743],[.733,.155,.713],[.767,.141,.664],[.8,.126,.604],[.833,.113,.56],[.867,.102,.524],[.9,.075,.471],[.933,.04,.275],[.967,.024,.155],[1,.01,.07],
+];
+List<Offset> _mayaRiftSide(Rect rect,double a,bool right,{bool outer=false}){
+  return List.generate(_mayaRiftRows.length,(i){
+    final row=_mayaRiftRows[i],middle=(row[1]+row[2])/2;
+    final side=right?1.0:-1.0;
+    final jag=math.sin(i*2.71)*.008;
+    final x=rect.left+rect.width*(middle+(row[right?2:1]-middle)*a-side*jag*a);
+    final y=rect.top+row[0]*rect.height;
+    return Offset(x+(outer?side*(5+8*math.sin(math.pi*row[0]))*a:0),
+      y+(outer?math.sin(i*1.8)*3*a:0));
+  });
 }
+Path _mayaRiftShape(Rect rect,double a)=>Path()..addPolygon([
+  ..._mayaRiftSide(rect,a,false),..._mayaRiftSide(rect,a,true).reversed
+],true);
 class _MayaRiftClip extends CustomClipper<Path>{
   _MayaRiftClip(this.rect,this.amount);
   final Rect rect;final double amount;
@@ -354,21 +357,39 @@ class _MayaRiftEdges extends CustomPainter{
     if(amount<.01)return;
     final p=_mayaRiftShape(rect,amount);
     if(!front){
-      canvas.drawPath(p.shift(const Offset(0,5)),Paint()..color=Colors.black.withOpacity(.85)..maskFilter=const MaskFilter.blur(BlurStyle.normal,14));
-      canvas.drawPath(p,Paint()..color=const Color(0xff64ff2f).withOpacity(.30*amount)..maskFilter=const MaskFilter.blur(BlurStyle.normal,27));
+      canvas.drawPath(p.shift(const Offset(0,5)),Paint()..color=Colors.black.withOpacity(.88)..maskFilter=const MaskFilter.blur(BlurStyle.normal,14));
+      canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=20..color=const Color(0xff64ff2f).withOpacity(.34*amount)..maskFilter=const MaskFilter.blur(BlurStyle.normal,14));
+      for(final right in [false,true]){
+        final fold=Path()..addPolygon([..._mayaRiftSide(rect,amount,right),..._mayaRiftSide(rect,amount,right,outer:true).reversed],true);
+        final bounds=fold.getBounds();
+        if(!bounds.isEmpty)canvas.drawPath(fold,Paint()..shader=LinearGradient(
+          begin:right?Alignment.centerLeft:Alignment.centerRight,
+          end:right?Alignment.centerRight:Alignment.centerLeft,
+          colors:const [Color(0xff030504),Color(0xff32433a),Color(0xff102319),Color(0xff020402)],
+        ).createShader(bounds));
+      }
       return;
     }
-    canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=12..color=const Color(0xff135a23)..maskFilter=const MaskFilter.blur(BlurStyle.normal,7));
-    canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=4..color=const Color(0xff35c72c));
-    canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=1.2..color=const Color(0xffb4ff70));
-    for(var i=0;i<24;i++){
-      final progress=(t*1.6+i*.137)%1.0;
-      final y=rect.top+rect.height*((i*.173)%1);
-      final x=rect.left+rect.width*(.55-y/size.height*.50);
-      final side=i.isEven?1.0:-1.0;
-      final v=Offset(x+side*progress*rect.width*.42,y-progress*42);
-      final alpha=(1-progress)*amount*.72;
-      canvas.drawLine(v,v+Offset(side*8,-4),Paint()..color=const Color(0xff8bff5b).withOpacity(alpha)..strokeWidth=1.4..strokeCap=StrokeCap.round);
+    canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=8..color=const Color(0xff112817));
+    canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=3.2..color=const Color(0xff43a92a));
+    canvas.drawPath(p,Paint()..style=PaintingStyle.stroke..strokeWidth=.8..color=const Color(0xffb7ff73));
+    final left=_mayaRiftSide(rect,amount,false),right=_mayaRiftSide(rect,amount,true);
+    for(var i=0;i<30;i++){
+      final progress=(t*1.25+i*.137)%1.0,side=i.isEven?1.0:-1.0;
+      final edge=(i.isEven?right:left)[(i*7)%left.length];
+      final v=edge+Offset(side*progress*rect.width*.18,-progress*40);
+      final alpha=(1-progress)*amount*.65;
+      canvas.drawLine(v,v+Offset(side*(2+progress*7),-3-progress*4),Paint()..color=const Color(0xff8bff5b).withOpacity(alpha)..strokeWidth=(i%4==0?1.8:.8)..strokeCap=StrokeCap.round);
+    }
+    for(var i=0;i<14;i++){
+      final progress=((t-.08-i*.007)/.24).clamp(0.0,1.0).toDouble(),side=i.isEven?1.0:-1.0;
+      final edge=(i.isEven?right:left)[2+(i*7)%(left.length-4)];
+      final v=edge+Offset(side*progress*rect.width*.20,progress*progress*size.height*.12);
+      final alpha=math.sin(math.pi*progress)*amount;
+      final s=(2+i%4)*amount;
+      final chip=Path()..addPolygon([v,v+Offset(side*s*2,-s),v+Offset(s,s*2)],true);
+      canvas.drawPath(chip,Paint()..color=const Color(0xff283a27).withOpacity(alpha));
+      canvas.drawPath(chip,Paint()..style=PaintingStyle.stroke..strokeWidth=.5..color=const Color(0xff57813e).withOpacity(alpha));
     }
   }
   @override bool shouldRepaint(covariant _MayaRiftEdges old)=>old.amount!=amount||old.t!=t||old.rect!=rect||old.front!=front;
