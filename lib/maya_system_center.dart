@@ -129,6 +129,18 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
     }
   }
 
+  Future<void> _enableShortcuts() async {
+    bool enabled = false;
+    try {
+      enabled = await const MethodChannel('mayajaal/system')
+          .invokeMethod<bool>('enableShortcuts') ?? false;
+    } catch (_) {}
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(enabled
+        ? 'Shortcuts added. Touch and hold the MayaJaal launcher icon.'
+        : 'This launcher or Android build does not support these shortcuts.')));
+  }
+
   Future<void> _localTest() async {
     if (_testing) return;
     setState(() => _testing = true);
@@ -228,6 +240,24 @@ class _MayaSystemCenterState extends State<_MayaSystemCenter>
             title: const Text('Test this device'),
             subtitle: const Text('Check Android notification display without using the internet'),
             onTap: _testing ? null : _localTest,
+          ),
+          const Divider(),
+          Text('Quick access', style: Theme.of(context).textTheme.titleLarge),
+          ListTile(
+            leading: const Icon(Icons.apps),
+            title: const Text('Enable launcher shortcuts'),
+            subtitle: const Text('Touch and hold the MayaJaal icon to open downloads, alerts or settings.'),
+            onTap: _enableShortcuts,
+          ),
+          const ListTile(
+            leading: Icon(Icons.widgets_outlined),
+            title: Text('Home screen widget'),
+            subtitle: Text('Touch and hold an empty area of your home screen, open Widgets and select MayaJaal.'),
+          ),
+          const ListTile(
+            leading: Icon(Icons.dashboard_outlined),
+            title: Text('Quick Settings tile'),
+            subtitle: Text('Edit Android Quick Settings and add the MayaJaal tile.'),
           ),
           const Divider(),
           Text('Device health', style: Theme.of(context).textTheme.titleLarge),
