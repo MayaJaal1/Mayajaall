@@ -2437,7 +2437,7 @@ Future<String?> _premiereMatchingPoster(Map<String,dynamic> row) async {
       (editorial.host=='static.tvmaze.com'&&RegExp(r'^/uploads/images/[A-Za-z0-9_]+/\d+/\d+\.(?:jpg|jpeg|png|webp)$',caseSensitive:false).hasMatch(editorial.path))))return editorial.toString();
   final query = mayaPremiereArtworkQuery(row);
   final normalized = mayaPremiereArtworkKey(query.title);
-  if (normalized.length < 3) return null;
+  if (normalized.length < 2) return null;
   final key = 'v4|${row['category']}|$normalized|${query.year}|${row['premiereGroup']??row['id']}';
   final now = DateTime.now();
   final cached = _premierePosterLookups[key];
