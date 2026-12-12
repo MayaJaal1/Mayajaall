@@ -29,7 +29,7 @@ class UniversalPlayer extends StatefulWidget {
   State<UniversalPlayer> createState() => _UniversalPlayerState();
 }
 
-class _UniversalPlayerState extends State<UniversalPlayer> {
+class _UniversalPlayerState extends State<UniversalPlayer> with WidgetsBindingObserver {
   http.Client? _downloadClient;
   bool _cancelled = false;
   Future<WebViewController>? _webReady;
@@ -38,6 +38,9 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
   VideoPlayerController? _native;
   Future<bool>? _nativeReady;
   bool _useWeb = false;
+  bool _backgroundPlayback = false;
+  bool get _canBackgroundPlayback => Platform.isAndroid &&
+      _httpsUrl(widget.approvedPlaybackUrl) != null && _nativeUri != null;
 
   Uri? get _nativeUri {
     final uri = _httpsUrl(widget.approvedPlaybackUrl ?? widget.embedUrl);
@@ -49,9 +52,11 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final uri = _nativeUri;
     if (uri != null) {
-      final controller = VideoPlayerController.networkUrl(uri);
+      final controller = VideoPlayerController.networkUrl(uri,
+        videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: _canBackgroundPlayback));
       _native = controller;
       _nativeReady = _prepareNative(controller);
     } else if (_httpsUrl(widget.embedUrl) != null) {
@@ -91,6 +96,16 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused && state != AppLifecycleState.hidden) return;
+    if (_backgroundPlayback && _canBackgroundPlayback && !_useWeb) return;
+    final controller = _native;
+    if (controller != null && controller.value.isInitialized && controller.value.isPlaying) {
+      controller.pause().catchError((Object _) {});
+    }
+  }
+
   Future<void> _openWebFallback() async {
     final controller = _native;
     if (controller != null && controller.value.isInitialized) {
@@ -98,6 +113,7 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
     }
     if (mounted && !_useWeb) setState(() {
       _useWeb = true;
+      _backgroundPlayback = false;
       if (_httpsUrl(widget.embedUrl) != null) _webReady ??= _prepareWeb();
     });
   }
@@ -292,6 +308,7 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _cancelDownload();
     final controller = _native;
     _native = null;
@@ -307,6 +324,18 @@ class _UniversalPlayerState extends State<UniversalPlayer> {
       appBar: AppBar(
         title: Text(widget.movieTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
+          if (_canBackgroundPlayback && !_useWeb)
+            IconButton(
+              tooltip: _backgroundPlayback ? 'Disable background playback' : 'Enable background playback',
+              icon: Icon(_backgroundPlayback ? Icons.headphones : Icons.headphones_outlined,
+                color: _backgroundPlayback ? Colors.greenAccent : null),
+              onPressed: () {
+                setState(() => _backgroundPlayback = !_backgroundPlayback);
+                _message(_backgroundPlayback
+                    ? 'Background playback enabled for this video.'
+                    : 'Playback pauses when you leave the app.');
+              },
+            ),
           if (_downloadUri != null)
             IconButton(
               tooltip: 'Download approved video',
