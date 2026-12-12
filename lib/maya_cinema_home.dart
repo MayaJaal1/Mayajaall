@@ -17,62 +17,12 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   String? _preferenceOwner;
   int Function(MayaCatalogTitle)? _preference;
   int _rankingGeneration=0;
-  Timer? _advanceTimer;
-  MayaCinemaSession? _advanceSession;
-  bool _advanceBusy=false;
-  final _recentAdvance=<String, DateTime>{};
-
-  bool get _canAdvance => mounted && widget.active &&
-      WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed &&
-      (ModalRoute.of(context)?.isCurrent??false);
-
-  void _scheduleAdvance() {
-    if (_advanceTimer?.isActive??false) return;
-    _advanceTimer=Timer(const Duration(seconds:4), () => unawaited(_advanceLatest()));
-  }
-
-  Future<void> _advanceLatest() async {
-    final page = _page;
-    final owner=MayaJaalAccount.cachedUid;
-    if (!_canAdvance || _advanceBusy || page == null || owner == null) return;
-    final now = DateTime.now();
-    _recentAdvance.removeWhere((_, at) => now.difference(at) >= const Duration(minutes: 10));
-    final candidates = MayaCatalogDisplay.home(
-      page,
-      catalogHosts: MayaCatalogRepository.shared.playbackHosts,
-      limit: 20,
-    ).where((title) {
-      final key = MayaCatalogDisplay.playbackKey(title.uri);
-      return !MayaPlaybackSources.isPlayable(key) && !_recentAdvance.containsKey(key);
-    });
-    if (candidates.isEmpty) return;
-    final title=candidates.first;
-    _advanceBusy = true;
-    _recentAdvance[MayaCatalogDisplay.playbackKey(title.uri)] = now;
-    try {
-      final detail=await MayaCatalogRepository.shared.libraryDetail(title.uri);
-      if(!_canAdvance || MayaJaalAccount.cachedUid!=owner)return;
-      final target = MayaCinemaEpisodes.start(detail.title.uri, detail);
-      if(!MayaCatalogSource.isWatchUri(target))return;
-      final previous=_advanceSession;
-      if(previous!=null && !previous.isClaimed && previous.source!=target)previous.dispose();
-      final session=MayaCinemaSession.prepare(target);
-      _advanceSession=session;
-      try { await session.media.timeout(const Duration(seconds:45)); }
-      catch (_) { if(identical(_advanceSession,session) && _canAdvance && !session.isClaimed) {session.dispose();_advanceSession=null;} }
-    } catch (_) {
-      // The next published title can be checked independently.
-    } finally {
-      _advanceBusy = false;
-      if (_canAdvance) _scheduleAdvance();
-    }
-  }
+  // Home loads catalog metadata and posters, never entire video streams.
   void _applyShelf(MayaCatalogPage page) {
     if (!mounted || page.items.isEmpty) return;
     _page = page;
     _rebuildShelf();
     unawaited(_loadPreferences(page));
-    _scheduleAdvance();
   }
 
   void _rebuildShelf() {
@@ -81,7 +31,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
     final items = MayaCatalogDisplay.home(page,
       catalogHosts: MayaCatalogRepository.shared.playbackHosts,
       limit: 16,
-      verifiedOnly: true,
+      verifiedOnly: false,
       startIndex: widget.startIndex,
       preference: _preferenceOwner == MayaJaalAccount.cachedUid ? _preference : null);
     setState(() => _visibleItems = items);
@@ -133,7 +83,6 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   @override
   void dispose() {
     _rankingGeneration++;
-    _advanceTimer?.cancel();
     _refresh?.cancel();
     _feed?.cancel();
     _shelfUpdates?.cancel();
@@ -220,7 +169,7 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
       catalogHosts: (widget.repository ?? MayaCatalogRepository.shared).playbackHosts,
       limit: 10,
       requirePoster: true,
-      verifiedOnly: true);
+      verifiedOnly: false);
     setState(() => _items = items);
     _sync();
   }
