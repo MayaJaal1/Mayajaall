@@ -110,6 +110,7 @@
             </intent-filter>
 
         </activity>
+        <service android:name=".MayaTransferService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <service android:name=".MayaSystemTile" android:exported="true"
             android:label="MayaJaal" android:icon="@mipmap/ic_launcher"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
