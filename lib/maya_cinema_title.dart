@@ -25,6 +25,8 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   String _audio='';
   MayaCinemaSession? _earlyPlayback;
   bool _handingOffPlayback = false;
+  String _preparedSize = '', _preparedQuality = '', _preparedDuration = '';
+  bool _preparedFactsReady = false, _preparedFactsFailed = false;
 
   Uri _playTarget([MayaCatalogEpisode? episode]) {
     final detail = _detail;
@@ -40,12 +42,46 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
         (previous.source != target || previous.audioLanguage != _audio)) {
       previous.dispose();
     }
-    _earlyPlayback = MayaCinemaSession.prepare(target, audioLanguage: _audio);
+    final session = MayaCinemaSession.prepare(target, audioLanguage: _audio);
+    if (identical(previous, session)) return;
+    _earlyPlayback = session;
+    setState(() {
+      _preparedSize = ''; _preparedQuality = ''; _preparedDuration = '';
+      _preparedFactsReady = false; _preparedFactsFailed = false;
+    });
+    unawaited(_readPreparedFacts(session));
+  }
+
+  Future<void> _readPreparedFacts(MayaCinemaSession session) async {
+    try {
+      final media = await session.media;
+      if (!mounted || !identical(session, _earlyPlayback) || session.isDisposed) return;
+      final video = session.previewController?.videoPlayerController?.value;
+      final size = video?.size;
+      final duration = (video?.duration ?? Duration.zero) > Duration.zero
+          ? video!.duration : media.duration;
+      setState(() {
+        _preparedFactsReady = true;
+        _preparedSize = media.fileSizeBytes > 0
+          ? VideoMetaResolver.formatSize(media.fileSizeBytes)
+          : media.format == 'hls' ? 'Adaptive stream' : 'Not reported';
+        if (size != null && size.isFinite && !size.isEmpty) {
+          _preparedQuality = '${math.min(size.width,size.height).round()}p';
+        }
+        if (duration > Duration.zero) _preparedDuration = _formatCinemaTime(duration);
+      });
+    } catch (_) {
+      if (mounted && identical(session, _earlyPlayback)) {
+        setState(() => _preparedFactsFailed = true);
+      }
+    }
   }
 
   void _cancelEarly() {
     final session = _earlyPlayback;
     _earlyPlayback = null;
+    _preparedSize = ''; _preparedQuality = ''; _preparedDuration = '';
+    _preparedFactsReady = false; _preparedFactsFailed = false;
     if (!_handingOffPlayback && session != null && !session.isClaimed) session.dispose();
   }
   MayaWatchPoint? _continue;
@@ -272,6 +308,30 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
                     style: const TextStyle(color: Colors.white70, fontSize: 12),
                   )),
                 ]),
+              ),
+            if (_earlyPlayback != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(color: AppThemes.kCardBg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppThemes.kBorder)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(_preparedFactsReady ? 'Video prepared' :
+                      _preparedFactsFailed ? 'Video preparation unsuccessful' : 'Checking video details…',
+                      key: const ValueKey('title_prepared_facts_status'),
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    if (_preparedFactsReady) ...[
+                      const SizedBox(height: 8),
+                      Wrap(spacing: 14, runSpacing: 6, children: [
+                        Text('Size: $_preparedSize'),
+                        if (_preparedQuality.isNotEmpty) Text('Quality: $_preparedQuality'),
+                        if (_preparedDuration.isNotEmpty) Text('Duration: $_preparedDuration'),
+                      ]),
+                    ],
+                  ]),
+                ),
               ),
             if (_loading) const Padding(
               padding: EdgeInsets.all(20), child: LinearProgressIndicator(minHeight: 2)),
