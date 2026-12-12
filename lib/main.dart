@@ -766,7 +766,7 @@ class MayaPosterCache {
     final key = _key(source);
     if (_posterAttempts[key] != null &&
         DateTime.now().difference(_posterAttempts[key]!).inSeconds < 60)
-      return true;
+      return peek(source) != null;
     if (_posterAttempts.length > 120)
       _posterAttempts.remove(_posterAttempts.keys.first);
     _posterAttempts[key] = DateTime.now();
@@ -816,7 +816,7 @@ class MayaPosterCache {
     } finally {
       _metadataBusy = false;
     }
-    return true;
+    return _key(source) == key && peek(source) != null;
   }
 
   static final _memory = <String, String>{};
@@ -832,7 +832,8 @@ class MayaPosterCache {
     if (_memory.containsKey(key)) return _memory[key];
     final prefs = await SharedPreferences.getInstance();
     final value = prefs.getString('media_poster_v3_$key');
-    if (value != null && value.isNotEmpty && _key(source) == key) _put(key, value);
+    if (_key(source) != key) return null;
+    if (value != null && value.isNotEmpty) _put(key, value);
     return value;
   }
 
@@ -1050,7 +1051,14 @@ class _MayaPosterState extends State<_MayaPoster> {
             gaplessPlayback: true,
             frameBuilder:(_,child,frame,wasSync){
               if(frame!=null&&!_persisted&&widget.sourceUrl.isNotEmpty&&(widget.thumb??'').startsWith('https://')){
-                _persisted=true;WidgetsBinding.instance.addPostFrameCallback((_){unawaited(MayaPosterCache.remember(widget.sourceUrl,widget.thumb!));});
+                _persisted=true;
+                final source=widget.sourceUrl, thumb=widget.thumb!;
+                final uid=FirebaseAuth.instance.currentUser?.uid;
+                WidgetsBinding.instance.addPostFrameCallback((_){
+                  if(mounted && widget.sourceUrl==source && FirebaseAuth.instance.currentUser?.uid==uid) {
+                    unawaited(MayaPosterCache.remember(source,thumb));
+                  }
+                });
               }
               if (frame != null) _posterTimer?.cancel();
               return frame == null && !wasSync ? buildAutoThumbnail(widget.title, isSmall: widget.isSmall) : child;
