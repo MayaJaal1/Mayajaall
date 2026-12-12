@@ -423,10 +423,15 @@ class _MayaDoomMeshPainter extends CustomPainter {
       var x=(u-.44)*1.33+hood*.022*math.sin(light*1.7+v*9);
       var y=(.55-v)*2+hood*.012*math.cos(light+u*5);
       if(body){
-        final l=_g(u,v,.25,.38,.16,.17),r=_g(u,v,.87,.29,.15,.16),force=math.max(0.0,lean);
-        x+=(-l*.13+r*.13)*force;
-        y+=(l*.07+r*.10)*force+(l-r)*.025*math.sin(light*1.8);
-        z+=(l+r)*.16*force;
+        final l=_g(u,v,.26,.40,.15,.19),r=_g(u,v,.87,.31,.14,.20);
+        final lp=_g(u,v,.26,.39,.09,.075),rp=_g(u,v,.86,.30,.08,.09);
+        final lf=_g(u,v,.27,.354,.07,.047),rf=_g(u,v,.86,.264,.07,.055);
+        final left=_pulse(.16,.115)*.85+_pulse(.43,.105)+_pulse(.69,.10)*.70;
+        final right=_pulse(.235,.115)*.75+_pulse(.455,.115)+_pulse(.735,.10)*.90;
+        final gripL=_pulse(.30,.11)*.65+_pulse(.48,.13),gripR=_pulse(.34,.11)*.6+_pulse(.50,.12);
+        x+=-.19*l*left+.19*r*right-(u-.26)*lf*gripL*.8-(u-.86)*rf*gripR*.8;
+        y+=.11*l*left+.13*r*right-.07*(lf*gripL+rf*gripR);
+        z+=.24*(lp*left+rp*right)+.08*(l*left+r*right);
       }
       final qx=cy*x+sy*z,qz=-sy*x+cy*z;
       final py=cp*y-sp*qz,pz=sp*y+cp*qz;
@@ -506,6 +511,26 @@ class _MayaRiftEdges extends CustomPainter{
       final v=edge+Offset(side*progress*rect.width*.18,-progress*40);
       final alpha=(1-progress)*amount*.65;
       canvas.drawLine(v,v+Offset(side*(2+progress*7),-3-progress*4),Paint()..color=const Color(0xff8bff5b).withOpacity(alpha)..strokeWidth=(i%4==0?1.8:.8)..strokeCap=StrokeCap.round);
+    }
+    if(fullBody){
+      double pulse(double center,double span)=>math.max(0.0,1-(t-center).abs()/span);
+      final leftForce=pulse(.16,.115)*.85+pulse(.43,.105)+pulse(.69,.10)*.70;
+      final rightForce=pulse(.235,.115)*.75+pulse(.455,.115)+pulse(.735,.10)*.90;
+      for(var i=0;i<6;i++){
+        final rightHand=i>=3,force=rightHand?rightForce:leftForce,side=rightHand?1.0:-1.0;
+        final center=Offset(rect.left+rect.width*((rightHand ? .86 : .26)+side*.09*force),
+          rect.top+rect.height*((rightHand ? .30 : .39)-.045*force));
+        final radius=rect.width*(.045+.055*force),phase=t*12+(i%3)*2.094;
+        final arc=Path();
+        for(var j=0;j<8;j++){
+          final theta=phase+j*.41,r=radius*(1+.20*math.sin(j*9.7+i*2+t*19));
+          final p=center+Offset(math.cos(theta)*r,math.sin(theta)*r*.82);
+          if(j==0){arc.moveTo(p.dx,p.dy);}else{arc.lineTo(p.dx,p.dy);}
+        }
+        final alpha=(amount*math.min(.9,.22+force*.58)).clamp(0.0,1.0).toDouble();
+        canvas.drawPath(arc,Paint()..style=PaintingStyle.stroke..strokeWidth=5..color=const Color(0xff30ff8a).withOpacity(alpha)..maskFilter=const MaskFilter.blur(BlurStyle.normal,4));
+        canvas.drawPath(arc,Paint()..style=PaintingStyle.stroke..strokeWidth=1..color=const Color(0xffcbffdc).withOpacity(alpha));
+      }
     }
     for(var i=0;i<14;i++){
       final progress=((t-.08-i*.007)/.24).clamp(0.0,1.0).toDouble(),side=i.isEven?1.0:-1.0;
