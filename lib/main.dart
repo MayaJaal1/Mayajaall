@@ -3832,12 +3832,14 @@ Future<void> main() async {
 
   try {
     OneSignal.Debug.setLogLevel(OSLogLevel.warn);
-    // Suppress unfinished remote welcome templates; push notifications stay enabled.
-    OneSignal.initialize(oneSignalAppId);
-    // Do not wait on the optional in-app-message bridge before painting Flutter.
+    // Start the SDK alongside Flutter and let registration await its readiness.
     unawaited(() async {
-      try { await OneSignal.InAppMessages.paused(true); }
-      catch (e) { debugPrint('Maya push template pause: ${e.runtimeType}'); }
+      try {
+        await _mayaEnsurePushInitialized();
+        await OneSignal.InAppMessages.paused(true);
+      } catch (e) {
+        debugPrint('Maya push startup: ${e.runtimeType}');
+      }
     }());
     OneSignal.User.pushSubscription.addObserver((_) {
       final uid = FirebaseAuth.instance.currentUser?.uid;
