@@ -81,6 +81,22 @@ class MainActivity : FlutterActivity() {
                 } else if (call.method == "enableShortcuts") {
                     try { result.success(enableMayaShortcuts()) }
                     catch (_: Exception) { result.error("SHORTCUTS", "Launcher shortcuts unavailable", null) }
+                } else if (call.method == "offlineAudioStop") {
+                    stopService(Intent(this, MayaOfflineAudioService::class.java))
+                    result.success(true)
+                } else if (call.method == "offlineAudioStart") {
+                    try {
+                        val path = call.argument<String>("path") ?: error("Missing path")
+                        val root = File(filesDir, "downloads").canonicalFile
+                        val file = File(path).canonicalFile
+                        require(hasWindowFocus() && file.path.startsWith(root.path + File.separator) &&
+                            file.isFile && file.length() > 0 &&
+                            file.extension.lowercase() in setOf("mp4","mkv","webm","mov","mp3","m4a","aac","ogg","opus","wav","flac"))
+                        val playback = Intent(this, MayaOfflineAudioService::class.java)
+                            .setAction(MayaOfflineAudioService.PLAY_FILE).putExtra("path", file.path)
+                        if (Build.VERSION.SDK_INT >= 26) startForegroundService(playback) else startService(playback)
+                        result.success(true)
+                    } catch (_: Exception) { result.success(false) }
                 } else if (call.method == "transferProgress") {
                     val count = call.argument<Int>("count") ?: 0
                     val progress = call.argument<Int>("progress") ?: -1
