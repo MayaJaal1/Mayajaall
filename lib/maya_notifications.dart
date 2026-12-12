@@ -254,9 +254,9 @@ Future<bool> _mayaSyncPhonePush(
   if (!_mayaAuthorized(uid)) return false;
   _mayaPhoneAlerts.value = enabled;
   _mayaUpdatePhonePushState(uid);
-  if (choice != null || _mayaPushSyncedUid != uid) {
+  if (choice != null || (enabled && _mayaPushSyncedUid != uid)) {
     try {
-      final push = wantsPush;
+      final push = choice ?? enabled;
       final result = await MayaChannelsApi.request(
         '/account/notification-preferences',
         method: 'PATCH',
