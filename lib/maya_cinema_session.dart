@@ -53,7 +53,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   static Future<MayaCinemaSession> prepareAuthorizedProvider(
     Uri source, MayaAuthorizedProvider provider, String assetId,
   ) async {
-    final media = await provider.resolve(assetId);
+    final media = await provider.resolveVerified(assetId);
     return prepareAuthorizedDirect(source, media);
   }
 
