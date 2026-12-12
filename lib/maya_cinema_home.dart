@@ -346,12 +346,66 @@ class _MayaDoomVideoStageState extends State<_MayaDoomVideoStage> {
     final duration=_video.value.duration.inMilliseconds/1000.0;
     final fade=math.min(t/.45,(duration-t)/.65).clamp(0.0,1.0).toDouble();
     return IgnorePointer(child:ExcludeSemantics(child:LayoutBuilder(builder:(_,box){
-      final width=math.min(box.maxWidth,box.maxHeight*.72*16/9);
+      final width=math.min(box.maxWidth,box.maxHeight*.87*16/9);
       final height=width*9/16;
+      final q=(t/math.max(duration,.001)).clamp(0.0,1.0).toDouble();
       return Center(child:Opacity(opacity:fade,child:RepaintBoundary(child:
-        SizedBox(width:width,height:height,child:VideoPlayer(_video)))));
+        SizedBox(width:width,height:height,child:Stack(fit:StackFit.expand,children:[
+          ClipPath(clipper:_MayaCinematicTearClip(q),child:VideoPlayer(_video)),
+          CustomPaint(painter:_MayaCinematicTearEdge(q)),
+        ])))));
     })));
   }
+}
+
+// Shared animated aperture geometry: original footage remains unchanged.
+const _mayaCinematicRows=<List<double>>[
+ [.025,.49,.51],[.09,.36,.63],[.16,.29,.73],[.23,.19,.81],
+ [.32,.11,.91],[.42,.045,.965],[.52,.025,.98],[.63,.05,.95],
+ [.74,.12,.91],[.84,.17,.82],[.92,.28,.72],[.975,.46,.55],
+];
+double _mayaCinematicOpen(double q){
+ double smooth(double n){final x=n.clamp(0.0,1.0).toDouble();return x*x*(3-2*x);}
+ return smooth((q-.035)/.28)*(1-smooth((q-.83)/.17));
+}
+List<Offset> _mayaCinematicPoints(Size size,double q){
+ final a=_mayaCinematicOpen(q);
+ final pulse=(math.exp(-math.pow((q-.47)/.055,2))+.5*math.exp(-math.pow((q-.72)/.08,2)))*.05;
+ final left=<Offset>[],right=<Offset>[];
+ for(var i=0;i<_mayaCinematicRows.length;i++){
+  final row=_mayaCinematicRows[i],seam=.5+.018*math.sin(i*2.3);
+  left.add(Offset(size.width*(seam+(row[1]-seam)*a-pulse*a),size.height*row[0]));
+  right.add(Offset(size.width*(seam+(row[2]-seam)*a+pulse*a),size.height*row[0]));
+ }
+ return [...left,...right.reversed];
+}
+class _MayaCinematicTearClip extends CustomClipper<Path>{
+ const _MayaCinematicTearClip(this.q);
+ final double q;
+ @override Path getClip(Size size)=>Path()..addPolygon(_mayaCinematicPoints(size,q),true);
+ @override bool shouldReclip(covariant _MayaCinematicTearClip old)=>old.q!=q;
+}
+class _MayaCinematicTearEdge extends CustomPainter{
+ const _MayaCinematicTearEdge(this.q);
+ final double q;
+ @override void paint(Canvas canvas,Size size){
+  final a=_mayaCinematicOpen(q),points=_mayaCinematicPoints(size,q);
+  final inner=Path()..addPolygon(points,true);
+  final center=Offset(size.width/2,size.height/2);
+  final outer=Path()..addPolygon(points.map((p)=>center+Offset((p.dx-center.dx)*(1+.065*a),(p.dy-center.dy)*1.035)).toList(),true);
+  canvas.drawPath(inner,Paint()..style=PaintingStyle.stroke..strokeWidth=12..color=const Color(0x99000000)..maskFilter=const MaskFilter.blur(BlurStyle.normal,5));
+  canvas.drawPath(Path.combine(PathOperation.difference,outer,inner),Paint()..color=const Color(0xff263c35));
+  canvas.drawPath(inner,Paint()..style=PaintingStyle.stroke..strokeWidth=.85..color=const Color(0xff8be8b6));
+  final cracks=Path();
+  for(final i in [3,5,7,9,14,16,18,20]){
+   final p=points[i],side=p.dx<center.dx?-1.0:1.0;
+   cracks.moveTo(p.dx,p.dy);cracks.relativeLineTo(side*size.width*.04*a,-size.height*.026*a);
+   cracks.relativeLineTo(side*size.width*.022*a,size.height*.021*a);
+   cracks.relativeLineTo(side*size.width*.034*a,-size.height*.037*a);
+  }
+  canvas.drawPath(cracks,Paint()..style=PaintingStyle.stroke..strokeWidth=1..color=const Color(0xff589681));
+ }
+ @override bool shouldRepaint(covariant _MayaCinematicTearEdge old)=>old.q!=q;
 }
 
 class _MayaRiftStage extends StatefulWidget {
