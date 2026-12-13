@@ -12448,6 +12448,20 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId);
     if(!mounted || !identical(controller,_betterPlayerController))return;
     setState(()=>_audioPresent=tracks.isNotEmpty?true:null);
+    // Apply the requested language to the actual decoder track, not only
+    // the source resolver. Never select an unadvertised language.
+    final wanted = (_chosenAudio ?? '').trim().toLowerCase().split('-').first;
+    if (wanted.isNotEmpty && tracks.isNotEmpty) {
+      final matching = tracks.where((track) {
+        final code = track.language.trim().toLowerCase().replaceAll('_', '-').split('-').first;
+        return code == wanted || (wanted == 'hi' && code == 'hin');
+      }).toList();
+      if (matching.isNotEmpty && !matching.any((track) => track.selected)) {
+        await MayaNativeMediaTracks.select(
+          controller.videoPlayerController?.textureId, matching.first);
+        if (!mounted || !identical(controller, _betterPlayerController)) return;
+      }
+    }
     if(tracks.isNotEmpty || !_social || _audioRecoveryTried)return;
     _audioRecoveryTried=true;
     try{
