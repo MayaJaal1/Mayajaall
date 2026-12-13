@@ -27,7 +27,15 @@ class MayaNativeMediaTracks {
   }
   static Future<bool> select(int? textureId, MayaNativeAudioTrack track) async {
     if (textureId == null) return false;
-    return await channel.invokeMethod<bool>('mayaSelectAudioTrack', {'textureId': textureId,
-      'renderer': track.renderer, 'group': track.group, 'track': track.track}).timeout(const Duration(seconds: 3)) == true;
+    try {
+      return await channel.invokeMethod<bool>('mayaSelectAudioTrack', {'textureId': textureId,
+        'renderer': track.renderer, 'group': track.group, 'track': track.track}).timeout(const Duration(seconds: 3)) == true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    } on Exception {
+      return false;
+    }
   }
 }
