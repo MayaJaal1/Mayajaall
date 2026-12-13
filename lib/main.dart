@@ -15206,6 +15206,16 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _setSpeed(_playbackSpeed);
         // Initialization restores position before playing, including rollback.
       }
+    } catch (_) {
+      // A failed source switch must not strand the player on a broken URL.
+      _qualityUrl = previous;
+      _selectedQuality = previousLabel;
+      if (mounted) {
+        try {
+          await _initVideo(startPosition: position, playWhenReady: wasPlaying);
+        } catch (_) {}
+        if (mounted) _showFeedback('Quality switch failed; restored previous stream');
+      }
     } finally {
       _qualityChanging = false;
     }
