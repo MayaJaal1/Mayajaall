@@ -258,8 +258,12 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                         update(() => nativeSelected = track.key);
                         final code = _mayaAudioCode(track.language, track.label);
                         final prefs = await SharedPreferences.getInstance();
-                        await prefs.setString('maya_preferred_audio', code);
-                        onAudioChanged?.call(code);
+                        if (code.isNotEmpty) {
+                          if (code.isNotEmpty) {
+                            await prefs.setString('maya_preferred_audio', code);
+                            onAudioChanged?.call(code);
+                          }
+                        }
                       }));
                     }),
                 for (var i = 0; i < manifestAudio.length; i++)
