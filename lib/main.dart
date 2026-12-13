@@ -15089,7 +15089,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   void _showQualityDialog() {
-    if(widget.resolvePremiereEdition!=null&&widget.premiereEditions.length>1){_showPremiereEditionMenu(language:false);return;}
+    // Quality must remain independent of edition/server selection.
+    // The existing player quality control only shows verified stream variants.
     final variants = _activeVariants;
     showModalBottomSheet<void>(
       context: context,
