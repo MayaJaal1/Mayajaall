@@ -13877,7 +13877,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       liveStream: widget.liveMode,
       videoFormat: isHls ? BetterPlayerVideoFormat.hls : (widget.liveMode && (_playbackFormat == 'dash' || stream.path.toLowerCase().endsWith('.mpd')) ? BetterPlayerVideoFormat.dash : null),
       headers: headers,
-      useAsmsAudioTracks: !headers.containsKey(MayaCinemaSession.mediaHeader),
+      // Keep HLS alternate audio renditions discoverable even for cinema proxy streams.
+      useAsmsAudioTracks: true,
       bufferingConfiguration: const BetterPlayerBufferingConfiguration(
         minBufferMs: 8000, maxBufferMs: 20000,
         bufferForPlaybackMs: 1000, bufferForPlaybackAfterRebufferMs: 2500,
