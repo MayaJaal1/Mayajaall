@@ -248,6 +248,8 @@ class _MayaDoomRiftState extends State<_MayaDoomRift> with WidgetsBindingObserve
   static const _fullBodyArt=NetworkImage('https://www.mayajaal.online/assets/doom-fullbody-reference.webp');
   static bool _played=false;
   bool _loading=false;
+  int _attempts=0;
+  Timer? _retry;
   OverlayEntry? _entry;
   bool get _eligible {
     final now=DateTime.now().toUtc();
@@ -264,19 +266,22 @@ class _MayaDoomRiftState extends State<_MayaDoomRift> with WidgetsBindingObserve
     if(!widget.active)_remove();else if(!oldWidget.active)_schedule();
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
-    if(state!=AppLifecycleState.resumed)_remove();else _schedule();
+    if(state!=AppLifecycleState.resumed){_retry?.cancel();_remove();}else{_attempts=0;_schedule();}
   }
   void _schedule(){
     WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)unawaited(_show());});
   }
   Future<void> _show() async {
-    if(!_eligible||_loading)return;
+    if(!_eligible||_loading||_entry!=null||_attempts>=3)return;
     _loading=true;
     try {
       final overlay=Overlay.maybeOf(context,rootOverlay:true);
       if(overlay==null||!_eligible)return;
-      _played=true;
-      _entry=OverlayEntry(builder:(_)=>Positioned.fill(child:_MayaDoomVideoStage(onDone:_remove)));
+      _attempts++;
+      _entry=OverlayEntry(builder:(_)=>Positioned.fill(child:_MayaDoomVideoStage(
+        onStarted:(){_played=true;},
+        onDone:(){_remove();if(mounted&&!_played&&_attempts<3){_retry?.cancel();_retry=Timer(const Duration(seconds:2),_schedule);}},
+      )));
       overlay.insert(_entry!);
     }finally{_loading=false;}
   }
@@ -284,20 +289,20 @@ class _MayaDoomRiftState extends State<_MayaDoomRift> with WidgetsBindingObserve
     final entry=_entry;_entry=null;
     if(entry!=null){entry.remove();entry.dispose();}
   }
-  @override void dispose(){WidgetsBinding.instance.removeObserver(this);_remove();super.dispose();}
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);_retry?.cancel();_remove();super.dispose();}
   @override Widget build(BuildContext context)=>const SizedBox.shrink();
 }
 
 // Actual user-supplied cinematic footage; no still-image fallback.
 class _MayaDoomVideoStage extends StatefulWidget {
-  const _MayaDoomVideoStage({required this.onDone});
-  final VoidCallback onDone;
+  const _MayaDoomVideoStage({required this.onDone,required this.onStarted});
+  final VoidCallback onDone,onStarted;
   @override State<_MayaDoomVideoStage> createState()=>_MayaDoomVideoStageState();
 }
 class _MayaDoomVideoStageState extends State<_MayaDoomVideoStage> {
   final _video=VideoPlayerController.networkUrl(Uri.parse(
     'https://www.mayajaal.online/assets/doom-cinematic-v1.mp4'));
-  bool _ready=false,_finished=false;
+  bool _ready=false,_finished=false,_started=false;
   Timer? _watchdog;
   List<List<double>> _motion=const [];
   @override void initState(){
@@ -307,14 +312,14 @@ class _MayaDoomVideoStageState extends State<_MayaDoomVideoStage> {
   Future<void> _prepare() async {
     try{
       final motionFuture=_mayaLoadDoomMotion();
-      await _video.initialize().timeout(const Duration(seconds:8));
+      await _video.initialize().timeout(const Duration(seconds:15));
       _motion=await motionFuture;
       if(!mounted||_finished)return;
       await _video.setVolume(0);
       if(!mounted||_finished)return;
       _video.addListener(_tick);
       setState(()=>_ready=true);
-      _watchdog=Timer(const Duration(seconds:12),_finish);
+      _watchdog=Timer(const Duration(seconds:25),_finish);
       await _video.play();
     }catch(_){if(mounted)_finish();}
   }
@@ -322,6 +327,7 @@ class _MayaDoomVideoStageState extends State<_MayaDoomVideoStage> {
     if(!mounted||_finished)return;
     final value=_video.value;
     if(value.hasError||value.isCompleted){_finish();return;}
+    if(!_started&&value.position.inMilliseconds>100){_started=true;widget.onStarted();}
     final duration=value.duration.inMilliseconds;
     if(duration<=0)return;
     final t=(value.position.inMilliseconds/duration).clamp(0.0,1.0).toDouble();
