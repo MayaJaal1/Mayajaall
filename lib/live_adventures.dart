@@ -1,11 +1,10 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
+import 'package:better_player/better_player.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
-import 'package:video_player/video_player.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'maya_matchdekho_live.dart';
@@ -45,14 +44,22 @@ Future<Map<String,dynamic>> _request(String method,{String id='',Map<String,dyna
   }finally{client.close();}
 }
 class _LiveStream{
-  const _LiveStream(this.id,this.title,this.url,this.poster,this.kind,this.language,this.event);
+  const _LiveStream(this.id,this.title,this.url,this.poster,this.kind,this.language,this.event,{this.channels=const []});
   factory _LiveStream.matchDekho(MayaMatchDekhoMatch match) => _LiveStream(
     match.page.toString(),match.title,match.page.toString(),match.poster,'matchdekho','',match.title,
+    channels:match.channels,
   );
   final String id,title,url,poster,kind,language,event;
+  final List<MayaMatchDekhoChannel> channels;
   String get groupKey=>isMatchDekho||event.isEmpty?id:event.toLowerCase();
   bool get isMatchDekho=>kind=='matchdekho';
-  bool get isEmbed=>kind=='embed'||isMatchDekho;
+  bool get isEmbed=>kind=='embed';
+  bool get isMatchDekhoEmbed=>isEmbed&&Uri.tryParse(url)?.host==MayaMatchDekhoMatch.home.host;
+  List<MayaMatchDekhoChannel> get nativeChannels{
+    if(isMatchDekho)return channels;
+    final address=Uri.parse(url);
+    return [MayaMatchDekhoChannel(address,title,language,address.path.toLowerCase().endsWith('.m3u8')?'hls':'dash')];
+  }
   static List<_LiveStream> read(Map<String,dynamic> data){
     final rows=data['streams'];
     if(rows is! List)return [];
@@ -80,7 +87,7 @@ class _LivePoster extends StatelessWidget{
     Padding(padding:const EdgeInsets.symmetric(horizontal:8),child:Text(stream.title,maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center)),
   ])));
   @override Widget build(BuildContext context)=>Stack(fit:StackFit.expand,children:[
-    if(_publicUrl(stream.poster))Image.network(stream.poster,fit:BoxFit.cover,
+    if(_publicUrl(stream.poster))Image.network(stream.poster,fit:stream.isMatchDekho?BoxFit.contain:BoxFit.cover,
       frameBuilder:(_,child,frame,sync)=>frame==null&&!sync?fallback():child,errorBuilder:(_,__,___)=>fallback())
     else fallback(),
     const Positioned(top:8,left:8,child:DecoratedBox(decoration:BoxDecoration(color:Colors.red,borderRadius:BorderRadius.all(Radius.circular(5))),
@@ -125,7 +132,21 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     }
     if(!mounted||selected==null)return;
     final chosen=selected;
-    await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>chosen.isEmbed?_LiveWebPlayer(chosen):_LivePlayer(chosen)));
+    final route=chosen.isEmbed
+      ?_LiveWebPlayer(chosen)
+      :MayaLivePlayer(
+        title:chosen.title,
+        sourceName:Uri.parse(chosen.url).host,
+        channels:chosen.nativeChannels,
+        checkLive:()async{
+          if(chosen.isMatchDekho){
+            final matches=await MayaMatchDekhoFeed.shared.load();
+            return matches.any((match)=>match.page.toString()==chosen.url);
+          }
+          return _LiveStream.read(await _request('GET')).any((stream)=>stream.id==chosen.id);
+        },
+      );
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>route));
   }
   _LiveStream? get _initialMatch{
     final target=Uri.tryParse(widget.initialLink);
@@ -165,7 +186,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     try{
       final data=await _request('GET');
       if(mounted&&FirebaseAuth.instance.currentUser?.uid==_uid){
-        setState((){_streams=_LiveStream.read(data);if(!_availableLanguages.contains(_language))_language='All';_serverAdmin=data['admin']==true;_error=null;});
+        setState((){_streams=_LiveStream.read(data).where((stream)=>!stream.isMatchDekhoEmbed).toList();if(!_availableLanguages.contains(_language))_language='All';_serverAdmin=data['admin']==true;_error=null;});
         _openInitialMatch();
       }
     }catch(_){if(mounted)setState(()=>_error='Live service unavailable. Pull down to retry.');}
@@ -174,7 +195,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     try{
       final matches=await MayaMatchDekhoFeed.shared.load(refresh:force);
       if(!mounted)return;
-      setState((){_matches=matches.map(_LiveStream.matchDekho).toList();_matchError=null;});
+      setState((){_matches=matches.where((match)=>match.channels.isNotEmpty).map(_LiveStream.matchDekho).toList();_matchError=null;});
       _openInitialMatch();
     }catch(_){
       if(mounted)setState((){_matches=[];_matchError='MatchDekho could not refresh. Pull down to retry.';});
@@ -193,7 +214,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       IconButton(tooltip:'Refresh',onPressed:()=>_refresh(forceMatches:true),icon:const Icon(Icons.refresh)),
     ]),
     body:RefreshIndicator(onRefresh:()=>_refresh(forceMatches:true),color:_mint,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[
-      Text('${visible.length} live events',style:const TextStyle(color:_mint,fontWeight:FontWeight.w700,fontSize:17)),
+      Text('${visible.length} live ${visible.length==1?'event':'events'}',style:const TextStyle(color:_mint,fontWeight:FontWeight.w700,fontSize:17)),
       if(_streams.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(vertical:10),child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
         for(final lang in _availableLanguages)Padding(padding:const EdgeInsets.only(right:7),child:ChoiceChip(label:Text(lang),selected:_language==lang,onSelected:(_)=>setState(()=>_language=lang))),
       ]))),
@@ -212,7 +233,10 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
             Expanded(child:_LivePoster(item)),
             Padding(padding:const EdgeInsets.all(9),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
               Text(item.event.isEmpty?item.title:item.event,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
-              Text(item.isMatchDekho?'Choose language or channel':_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
+              Text(item.isMatchDekho
+                  ? (item.channels.length==1?'Watch live':'${item.channels.length} channels')
+                  :_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),
+                maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
               Text(Uri.parse(item.url).host,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white54,fontSize:11)),
             ])),
           ])));})),
@@ -325,48 +349,229 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
       ]else if(!_busy)const Text('Admin access is unavailable.'),
     ]));
 }
-class _LivePlayer extends StatefulWidget{
-  const _LivePlayer(this.stream);
-  final _LiveStream stream;
-  @override State<_LivePlayer> createState()=>_LivePlayerState();
-}
-class _LivePlayerState extends State<_LivePlayer> with WidgetsBindingObserver{
-  VideoPlayerController? _player;String? _error;bool _loading=true;int _generation=0;Timer? _timer;
-  bool _removed=false,_checking=false;
-  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);unawaited(_start());_timer=Timer.periodic(const Duration(seconds:20),(_)=>unawaited(_check()));}
-  Future<void> _check()async{
-    if(_checking||_removed||!mounted||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
-    _checking=true;
-    try{final data=await _request('GET');if(mounted&&!_LiveStream.read(data).any((s)=>s.id==widget.stream.id)){
-      _removed=true;_generation++;final p=_player;_player=null;await p?.dispose();
-      if(mounted)setState((){_loading=false;_error='This live stream has ended or was removed.';});
-    }}catch(_){}finally{_checking=false;}
-  }
-  Future<void> _start()async{
-    if(_removed)return;final g=++_generation;
-    final old=_player;_player=null;setState((){_loading=true;_error=null;});await old?.dispose();
-    if(!mounted||g!=_generation)return;
-    final uri=Uri.parse(widget.stream.url);
-    final p=VideoPlayerController.networkUrl(uri,formatHint:uri.path.toLowerCase().endsWith('.m3u8')?VideoFormat.hls:VideoFormat.dash);
-    _player=p;
-    try{await p.initialize().timeout(const Duration(seconds:25));
-      if(!mounted||g!=_generation)return;
-      p.addListener(_changed);
-      if(WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)await p.play();
-      if(mounted&&g==_generation)setState(()=>_loading=false);
-    }catch(_){if(mounted&&g==_generation)setState((){_loading=false;_error='Live stream could not play. Retry or choose another.';});}
-  }
-  void _changed(){if(mounted&&_player?.value.hasError==true&&_error==null)setState(()=>_error='Live stream interrupted. Retry.');}
-  @override void didChangeAppLifecycleState(AppLifecycleState state){if(state!=AppLifecycleState.resumed)unawaited(_player?.pause()??Future<void>.value());else if(!_removed&&_player?.value.isInitialized==true){unawaited(_check());unawaited(_player!.play());}}
-  @override void dispose(){_generation++;_timer?.cancel();WidgetsBinding.instance.removeObserver(this);_player?.removeListener(_changed);unawaited(_player?.dispose()??Future<void>.value());super.dispose();}
-  @override Widget build(BuildContext context)=>Scaffold(backgroundColor:Colors.black,appBar:AppBar(title:const _LiveBrand()),body:Column(children:[
-    Expanded(child:Center(child:_error!=null?Column(mainAxisSize:MainAxisSize.min,children:[Padding(padding:const EdgeInsets.all(20),child:Text(_error!,textAlign:TextAlign.center)),if(!_removed)TextButton(onPressed:_start,child:const Text('Retry'))]):
-      _loading?const CircularProgressIndicator(color:_mint):AspectRatio(aspectRatio:_player!.value.aspectRatio>0?_player!.value.aspectRatio:16/9,child:VideoPlayer(_player!)))),
-    Padding(padding:const EdgeInsets.all(18),child:Row(children:[const Text('LIVE',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold)),const SizedBox(width:10),Expanded(child:Text(widget.stream.title,style:const TextStyle(fontSize:17,fontWeight:FontWeight.bold))),if(!_loading&&_error==null)IconButton(onPressed:_start,icon:const Icon(Icons.refresh),tooltip:'Reconnect')])),
-  ]));
+class MayaLivePlayer extends StatefulWidget {
+  const MayaLivePlayer({
+    super.key,
+    required this.title,
+    required this.sourceName,
+    required this.channels,
+    this.checkLive,
+  });
+
+  final String title;
+  final String sourceName;
+  final List<MayaMatchDekhoChannel> channels;
+  final Future<bool> Function()? checkLive;
+
+  @override
+  State<MayaLivePlayer> createState() => _MayaLivePlayerState();
 }
 
-// The provider's page owns playback. MatchDekho channels use its public buttons.
+class _MayaLivePlayerState extends State<MayaLivePlayer> with WidgetsBindingObserver {
+  BetterPlayerController? _player;
+  Timer? _timer;
+  String? _error;
+  bool _loading = true, _ended = false, _checking = false;
+  int _generation = 0, _selected = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_start());
+    if (widget.checkLive != null) {
+      _timer = Timer.periodic(const Duration(seconds: 20), (_) => unawaited(_check()));
+    }
+  }
+
+  bool _current(int generation) => mounted && generation == _generation;
+
+  void _releasePlayer() {
+    final current = _player;
+    _player = null;
+    current?.dispose(forceDispose: true);
+  }
+
+  Future<void> _check() async {
+    final check = widget.checkLive;
+    if (check == null || _checking || _ended || !mounted ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    _checking = true;
+    try {
+      if (await check() || !mounted) return;
+      _generation++;
+      _releasePlayer();
+      setState(() {
+        _ended = true;
+        _loading = false;
+        _error = 'This live event has ended.';
+      });
+    } catch (_) {
+      // A temporary catalog outage does not interrupt a playing stream.
+    } finally {
+      _checking = false;
+    }
+  }
+
+  Future<void> _start({int? channel}) async {
+    if (!mounted || _ended) return;
+    final g = ++_generation;
+    final choices = widget.channels;
+    _releasePlayer();
+    if (choices.isEmpty) {
+      setState(() {
+        _loading = false;
+        _error = 'A playable live channel is unavailable.';
+      });
+      return;
+    }
+    final first = channel ?? _selected;
+    setState(() {
+      _selected = first;
+      _loading = true;
+      _error = null;
+    });
+    final order = [first, if (channel == null) ...choices.asMap().keys.where((index) => index != first)];
+    for (final index in order) {
+      if (!_current(g)) return;
+      final choice = choices[index];
+      final player = BetterPlayerController(const BetterPlayerConfiguration(
+        autoDispose: false,
+        autoPlay: false,
+        allowedScreenSleep: false,
+        aspectRatio: 16 / 9,
+        fit: BoxFit.contain,
+        controlsConfiguration: BetterPlayerControlsConfiguration(
+          loadingColor: _mint,
+          enableProgressBar: false,
+          enableProgressText: false,
+          enableSkips: false,
+          enablePlaybackSpeed: false,
+          enableSubtitles: false,
+          enableRetry: false,
+        ),
+      ));
+      _player = player;
+      final ready = Completer<void>();
+      unawaited(ready.future.catchError((Object _) {}));
+      player.addEventsListener((event) {
+        if (!_current(g) || !identical(_player, player)) return;
+        if (event.betterPlayerEventType == BetterPlayerEventType.initialized && !ready.isCompleted) {
+          ready.complete();
+        }
+        if (event.betterPlayerEventType == BetterPlayerEventType.exception) {
+          if (!ready.isCompleted) {
+            ready.completeError(StateError('Live channel could not initialize'));
+          } else if (!_loading && _error == null) {
+            setState(() => _error = 'Live playback was interrupted.');
+          }
+        }
+      });
+      try {
+        await Future.wait<void>([
+          player.setupDataSource(BetterPlayerDataSource(
+            BetterPlayerDataSourceType.network,
+            choice.url.toString(),
+            liveStream: true,
+            videoFormat: switch (choice.format) {
+              'hls' => BetterPlayerVideoFormat.hls,
+              'dash' => BetterPlayerVideoFormat.dash,
+              _ => null,
+            },
+            bufferingConfiguration: const BetterPlayerBufferingConfiguration(
+              minBufferMs: 5000, maxBufferMs: 18000,
+              bufferForPlaybackMs: 750, bufferForPlaybackAfterRebufferMs: 1500,
+            ),
+          )),
+          ready.future,
+        ], eagerError: true).timeout(Duration(seconds: choices.length == 1 ? 18 : 8));
+        if (!_current(g)) return;
+        final video = player.videoPlayerController?.value;
+        if (video?.hasError == true) throw StateError('Live channel could not initialize');
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        if (lifecycle == null || lifecycle == AppLifecycleState.resumed) await player.play();
+        if (_current(g)) setState(() { _selected = index; _loading = false; });
+        return;
+      } catch (_) {
+        if (!_current(g)) return;
+        _releasePlayer();
+      }
+    }
+    if (_current(g)) setState(() {
+      _loading = false;
+      _error = 'Live playback is unavailable. Try reconnecting.';
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_check());
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _releasePlayer();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final player = _player;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        title: const _LiveBrand(),
+        actions: [
+          if (!_ended) IconButton(icon: const Icon(Icons.refresh), tooltip: 'Reconnect', onPressed: _loading ? null : _start),
+        ],
+      ),
+      body: SafeArea(
+        top: false,
+        child: Column(children: [
+          Expanded(child: Center(child: _error != null
+            ? Padding(padding: const EdgeInsets.all(20), child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text(_error!, textAlign: TextAlign.center),
+                if (!_ended) TextButton(onPressed: _start, child: const Text('Retry')),
+              ]))
+            : _loading || player == null
+              ? const CircularProgressIndicator(color: _mint)
+              : AspectRatio(aspectRatio: 16 / 9, child: BetterPlayer(key: ObjectKey(player), controller: player)),
+          )),
+          if (!_ended && widget.channels.length > 1)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Row(children: [
+                for (final option in widget.channels.indexed)
+                  Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(
+                    label: Text(option.$2.language.isEmpty || option.$2.language == 'Unspecified'
+                        ? option.$2.name : option.$2.language + ' · ' + option.$2.name),
+                    selected: _selected == option.$1,
+                    onSelected: (selected) { if (selected) unawaited(_start(channel: option.$1)); },
+                  )),
+              ]),
+            ),
+          Padding(padding: const EdgeInsets.all(16), child: Row(children: [
+            if (!_ended) const Padding(padding: EdgeInsets.only(right: 10), child: Text(
+              'LIVE', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+            )),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(widget.title, maxLines: 2, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
+              Text(widget.sourceName, style: const TextStyle(color: Colors.white54, fontSize: 12)),
+            ])),
+          ])),
+        ]),
+      ),
+    );
+  }
+}
+
+ // Provider-approved web players retain the provider's own playback controls.
+ // No stream extraction, injected JS, credentials, or proxying.
 class _LiveWebPlayer extends StatefulWidget {
   const _LiveWebPlayer(this.stream);
   final _LiveStream stream;
@@ -375,12 +580,9 @@ class _LiveWebPlayer extends StatefulWidget {
 }
 class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObserver {
   WebViewController? _controller;
-  Timer? _timer,_pageTimeout;
+  Timer? _timer;
   String? _error;
   bool _loading=true,_removed=false,_checking=false;
-  bool _switchingChannel=false;
-  List<MayaMatchDekhoChannel> _channels=const [];
-  String? _preferredChannel;
   int _generation=0;
   @override
   void initState(){
@@ -390,67 +592,21 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
     _timer=Timer.periodic(const Duration(seconds:15),(_)=>unawaited(_check()));
   }
   Future<void> _check() async {
-    if(_checking||_removed||!mounted||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
+    if(_checking||_removed||!mounted)return;
     _checking=true;
     try {
-      final available=widget.stream.isMatchDekho
-          ?(await MayaMatchDekhoFeed.shared.load()).any((match)=>match.page.toString()==widget.stream.url)
-          :_LiveStream.read(await _request('GET')).any((s)=>s.id==widget.stream.id&&s.url==widget.stream.url);
-      if(mounted&&!available){
+      final data=await _request('GET');
+      if(mounted&&!_LiveStream.read(data).any((s)=>s.id==widget.stream.id&&s.url==widget.stream.url)){
         _generation++;
-        _releasePage();
-        setState((){_removed=true;_loading=false;_error='This live stream has ended or was removed.';});
+        setState((){_removed=true;_controller=null;_loading=false;_error='This live stream has ended or was removed.';});
       }
     }catch(_){ }finally{_checking=false;}
-  }
-  void _releasePage(){
-    _pageTimeout?.cancel();
-    final controller=_controller;
-    _controller=null;
-    if(controller!=null)unawaited(controller.loadHtmlString('').catchError((Object _){}));
-  }
-  bool _current(int generation)=>mounted&&generation==_generation;
-  Future<List<MayaMatchDekhoChannel>> _readChannels(WebViewController controller,{int? select,bool chooseDefault=false})async{
-    final result=await controller.runJavaScriptReturningResult(mayaMatchDekhoChannelsScript(select:select,chooseDefault:chooseDefault));
-    return MayaMatchDekhoChannel.read(result);
-  }
-  Future<void> _loadMatchChannels(WebViewController controller,int generation)async{
-    try{
-      for(var i=0;i<10&&_current(generation);i++){
-        var channels=await _readChannels(controller);
-        if(!_current(generation))return;
-        if(channels.isNotEmpty){
-          final preferred=channels.where((channel)=>channel.name==_preferredChannel).firstOrNull;
-          channels=await _readChannels(controller,select:preferred?.index,chooseDefault:preferred==null);
-          if(_current(generation))setState(()=>_channels=channels);
-          return;
-        }
-        await Future<void>.delayed(const Duration(milliseconds:400));
-      }
-    }catch(_){}
-  }
-  Future<void> _selectChannel(MayaMatchDekhoChannel channel)async{
-    final controller=_controller;
-    if(controller==null||_switchingChannel||channel.selected)return;
-    final generation=_generation;
-    setState(()=>_switchingChannel=true);
-    try{
-      final channels=await _readChannels(controller,select:channel.index);
-      if(!_current(generation))return;
-      if(channels.any((item)=>item.index==channel.index&&item.selected))_preferredChannel=channel.name;
-      setState(()=>_channels=channels);
-    }catch(_){
-      if(_current(generation))ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Could not switch channel. Try again.')));
-    }finally{
-      if(_current(generation))setState(()=>_switchingChannel=false);
-    }
   }
   Future<void> _open() async {
     if(!mounted||_removed)return;
     final g=++_generation;
     final uri=Uri.parse(widget.stream.url);
-    _releasePage();
-    setState((){_loading=true;_error=null;_channels=const [];_switchingChannel=false;});
+    setState((){_controller=null;_loading=true;_error=null;});
     try {
       final controller=WebViewController();
       await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
@@ -462,44 +618,19 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
         onNavigationRequest:(request){
           final target=Uri.tryParse(request.url);
           if(!request.isMainFrame)return NavigationDecision.navigate;
-          if(widget.stream.isMatchDekho){
-            return MayaMatchDekhoMatch.watchPage(target)==uri?NavigationDecision.navigate:NavigationDecision.prevent;
-          }
           return target!=null&&target.scheme=='https'&&target.origin==uri.origin&&target.userInfo.isEmpty
               ?NavigationDecision.navigate:NavigationDecision.prevent;
         },
-        onPageFinished:(url){
-          if(!_current(g)||_error!=null)return;
-          _pageTimeout?.cancel();
-          setState(()=>_loading=false);
-          if(widget.stream.isMatchDekho&&MayaMatchDekhoMatch.watchPage(Uri.tryParse(url))==uri){
-            unawaited(_loadMatchChannels(controller,g));
-          }
-        },
+        onPageFinished:(_){if(mounted&&g==_generation)setState(()=>_loading=false);},
         onWebResourceError:(error){
-          if(_current(g)&&error.isForMainFrame==true){
-            _pageTimeout?.cancel();
-            setState((){_loading=false;_error='The provider page could not load. Retry.';});
-          }
+          if(mounted&&g==_generation&&error.isForMainFrame==true)setState((){_loading=false;_error='The provider page could not load. Retry.';});
         },
       ));
-      if(!_current(g))return;
+      if(!mounted||g!=_generation)return;
       setState(()=>_controller=controller);
-      if(widget.stream.isMatchDekho){
-        _pageTimeout=Timer(const Duration(seconds:18),(){
-          if(_current(g)&&_loading){
-            _generation++;
-            _releasePage();
-            setState((){_loading=false;_error='The provider page is taking too long. Retry.';});
-          }
-        });
-      }
       await controller.loadRequest(uri).timeout(const Duration(seconds:20));
     }catch(_){
-      if(_current(g)){
-        _releasePage();
-        setState((){_loading=false;_error='Could not open this live player. Retry.';});
-      }
+      if(mounted&&g==_generation)setState((){_loading=false;_error='Could not open this live player. Retry.';});
     }
   }
   @override
@@ -507,8 +638,7 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
     if(!mounted||_removed)return;
     if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){
       _generation++;
-      _releasePage();
-      setState((){_loading=true;_channels=const [];});
+      setState((){_controller=null;_loading=true;});
     }else if(state==AppLifecycleState.resumed&&_controller==null){
       unawaited(_check());
       unawaited(_open());
@@ -518,7 +648,6 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
   void dispose(){
     _generation++;
     _timer?.cancel();
-    _releasePage();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -536,16 +665,6 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
         if(_controller!=null)WebViewWidget(controller:_controller!),
         if(_loading)const IgnorePointer(child:Align(alignment:Alignment.topCenter,child:LinearProgressIndicator(color:_mint))),
       ])),
-      if(_channels.isNotEmpty&&_error==null)Padding(
-        padding:const EdgeInsets.fromLTRB(12,6,12,0),
-        child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
-          for(final channel in _channels)Padding(
-            padding:const EdgeInsets.only(right:8),
-            child:ChoiceChip(label:Text(channel.name),selected:channel.selected,
-              onSelected:_switchingChannel?null:(_)=>_selectChannel(channel)),
-          ),
-        ])),
-      ),
       Padding(padding:const EdgeInsets.all(12),child:Row(children:[
         const Text('LIVE',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold)),
         const SizedBox(width:10),

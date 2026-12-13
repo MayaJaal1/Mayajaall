@@ -3,18 +3,23 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'maya_cinema_media.dart';
+
 class MayaMatchDekhoMatch {
-  const MayaMatchDekhoMatch(this.page, this.title, this.poster);
+  const MayaMatchDekhoMatch(this.page, this.title, this.poster, this.channels);
 
   final Uri page;
   final String title;
   final String poster;
+  final List<MayaMatchDekhoChannel> channels;
 
   static final home = Uri.https('matchdekho.in', '/');
   static final schedule = Uri.https('allrounderlive.live', '/api/cricket.json');
   static final _watchPath = RegExp(r'^/live/([a-z0-9]+(?:-[a-z0-9]+)*)/?$');
-  static final _fixtureSlug =
-      RegExp(r'^[a-z0-9]+(?:-[a-z0-9]+)*$', caseSensitive: false);
+  static final _fixtureSlug = RegExp(
+    r'^[a-z0-9]+(?:-[a-z0-9]+)*$',
+    caseSensitive: false,
+  );
   static const _fixtureAliases = {
     'aus-vs-nz': 'australia-vs-new-zealand',
     'sa-vs-ban': 'south-africa-vs-bangladesh',
@@ -29,12 +34,11 @@ class MayaMatchDekhoMatch {
 
   static Uri? watchPage(Uri? uri) {
     if (uri == null ||
-        uri.scheme != 'https' ||
         uri.host != home.host ||
-        uri.port != 443 ||
-        uri.userInfo.isNotEmpty) return null;
+        !MayaCinemaMedia.publicHttps(uri))
+      return null;
     final path = _watchPath.firstMatch(uri.path);
-    if (path != null) return home.resolve('/live/${path.group(1)!}');
+    if (path != null) return home.resolve('/live/' + path.group(1)!);
     if (uri.path != '/cricket' && uri.path != '/cricket/') return null;
     final slug = uri.queryParameters['slug'];
     return slug == null || !_fixtureSlug.hasMatch(slug)
@@ -62,41 +66,55 @@ class MayaMatchDekhoMatch {
           slug.length > 120 ||
           !_fixtureSlug.hasMatch(slug) ||
           title.isEmpty ||
-          title.length > 120) continue;
+          title.length > 120)
+        continue;
+
       final fixture = row['event'];
-      final channels = [
+      final groups = [
         row['dashStreams'],
         row['hlsStreams'],
         row['streams'],
         if (fixture is Map) ...[fixture['dashStreams'], fixture['hlsStreams']],
       ];
-      if (!channels.whereType<List>().any((list) => list.isNotEmpty)) continue;
+      if (!groups.whereType<List>().any((list) => list.isNotEmpty)) continue;
+      final channels = <Uri, MayaMatchDekhoChannel>{};
+      for (final group in groups.whereType<List>()) {
+        for (final option in group.whereType<Map>()) {
+          final channel = MayaMatchDekhoChannel.fromListing(option);
+          if (channel != null) channels.putIfAbsent(channel.url, () => channel);
+        }
+      }
+
       final key = slug.toLowerCase();
-      final page = key == _fixtureAliases['ind-vs-srl']
-          ? home.resolve('/live/ind-vs-srl')
-          : _fixturePage(slug);
-      final logo = fixture is Map
-          ? Uri.tryParse(fixture['logo']?.toString() ?? '')
-          : null;
-      final poster = logo != null &&
-              logo.scheme == 'https' &&
-              logo.host.isNotEmpty &&
-              logo.port == 443 &&
-              logo.userInfo.isEmpty
-          ? logo.toString()
-          : '';
-      matches.putIfAbsent(key, () => MayaMatchDekhoMatch(page, title, poster));
+      final page =
+          key == _fixtureAliases['ind-vs-srl']
+              ? home.resolve('/live/ind-vs-srl')
+              : _fixturePage(slug);
+      final logo =
+          fixture is Map
+              ? Uri.tryParse(fixture['logo']?.toString() ?? '')
+              : null;
+      final poster = MayaCinemaMedia.publicHttps(logo) ? logo.toString() : '';
+      matches.putIfAbsent(
+        key,
+        () => MayaMatchDekhoMatch(
+          page,
+          title,
+          poster,
+          List.unmodifiable(channels.values),
+        ),
+      );
     }
     return List.unmodifiable(matches.values);
   }
 }
 
-/// The source's public schedule is shared by the directory and active player.
-/// A short cache keeps polling the live tab from reloading the page each time.
+/// Keep a scheduled fixture in the result during temporary media outages so
+/// the player can distinguish an interruption from a confirmed end.
 class MayaMatchDekhoFeed {
   MayaMatchDekhoFeed({http.Client? client, DateTime Function()? clock})
-      : _client = client,
-        _clock = clock ?? DateTime.now;
+    : _client = client,
+      _clock = clock ?? DateTime.now;
 
   static final shared = MayaMatchDekhoFeed();
   final http.Client? _client;
@@ -114,98 +132,202 @@ class MayaMatchDekhoFeed {
         _clock().difference(updated) < const Duration(seconds: 45)) {
       return Future.value(_matches);
     }
-    return _pending = _fetch().then((matches) {
-      _matches = matches;
-      _updated = _clock();
-      return matches;
-    }).onError((Object error, StackTrace stack) {
-      _updated = null;
-      Error.throwWithStackTrace(error, stack);
-    }).whenComplete(() => _pending = null);
+    return _pending = _fetch()
+        .then((matches) {
+          _matches = matches;
+          _updated = _clock();
+          return matches;
+        })
+        .onError((Object error, StackTrace stack) {
+          _updated = null;
+          Error.throwWithStackTrace(error, stack);
+        })
+        .whenComplete(() => _pending = null);
   }
 
   Future<List<MayaMatchDekhoMatch>> _fetch() async {
     final client = _client ?? http.Client();
     try {
-      final request = http.Request('GET', MayaMatchDekhoMatch.schedule)
-        ..followRedirects = false
-        ..headers['Accept'] = 'application/json';
-      final body = await client.send(request).then((response) async {
-        const limit = 768 * 1024;
-        if (response.statusCode != 200 ||
-            (response.contentLength ?? 0) > limit) {
-          throw const FormatException('MatchDekho match list unavailable');
-        }
-        final bytes = BytesBuilder(copy: false);
-        await for (final chunk in response.stream) {
-          bytes.add(chunk);
-          if (bytes.length > limit)
-            throw const FormatException(
-              'MatchDekho match list unavailable',
-            );
-        }
-        return bytes.takeBytes();
-      }).timeout(const Duration(seconds: 9));
-      return MayaMatchDekhoMatch.parse(utf8.decode(body, allowMalformed: true));
+      final (body, _) = await _read(
+        client,
+        MayaMatchDekhoMatch.schedule,
+        accept: 'application/json',
+        limit: 768 * 1024,
+      ).timeout(const Duration(seconds: 9));
+      return await Future.wait(
+        MayaMatchDekhoMatch.parse(body).map((match) async {
+          final checked = await Future.wait(
+            match.channels
+                .take(12)
+                .map(
+                  (channel) async =>
+                      await _isPlayable(client, channel) ? channel : null,
+                ),
+          );
+          return MayaMatchDekhoMatch(
+            match.page,
+            match.title,
+            match.poster,
+            List.unmodifiable(checked.whereType<MayaMatchDekhoChannel>()),
+          );
+        }),
+      );
     } finally {
       if (_client == null) client.close();
+    }
+  }
+
+  static Future<(String, Uri)> _read(
+    http.Client client,
+    Uri uri, {
+    String accept = '*/*',
+    int limit = 512 * 1024,
+    int redirects = 0,
+  }) async {
+    final response = await client.send(
+      http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers['Accept'] = accept,
+    );
+    final location = response.headers['location'];
+    if (redirects > 0 &&
+        location != null &&
+        const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+      await response.stream.listen((_) {}).cancel();
+      final target = uri.resolve(location);
+      if (!MayaCinemaMedia.publicHttps(target))
+        throw const FormatException('Live source unavailable');
+      return _read(
+        client,
+        target,
+        accept: accept,
+        limit: limit,
+        redirects: redirects - 1,
+      );
+    }
+    if (response.statusCode != 200 || (response.contentLength ?? 0) > limit) {
+      await response.stream.listen((_) {}).cancel();
+      throw const FormatException('Live source unavailable');
+    }
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response.stream) {
+      bytes.add(chunk);
+      if (bytes.length > limit)
+        throw const FormatException('Live source unavailable');
+    }
+    return (utf8.decode(bytes.takeBytes(), allowMalformed: true).trim(), uri);
+  }
+
+  static Future<bool> _isPlayable(
+    http.Client client,
+    MayaMatchDekhoChannel channel,
+  ) async {
+    Future<bool> verify() async {
+      final (manifest, address) = await _read(
+        client,
+        channel.url,
+        redirects: 2,
+      );
+      if (!MayaMatchDekhoChannel.clearLiveManifest(manifest, channel.format))
+        return false;
+      if (channel.format != 'hls') return true;
+      final variant = RegExp(
+        r'^#EXT-X-STREAM-INF:[^\r\n]+\r?\n([^#\r\n]+)',
+        multiLine: true,
+      ).firstMatch(manifest);
+      if (variant == null) return true;
+      final uri = Uri.tryParse(variant.group(1)!.trim());
+      if (uri == null) return false;
+      final media = address.resolveUri(uri);
+      if (!MayaCinemaMedia.publicHttps(media)) return false;
+      final (playlist, _) = await _read(client, media, redirects: 2);
+      return MayaMatchDekhoChannel.clearLiveManifest(playlist, 'hls');
+    }
+
+    try {
+      return await verify().timeout(const Duration(seconds: 7));
+    } catch (_) {
+      return false;
     }
   }
 }
 
 class MayaMatchDekhoChannel {
-  const MayaMatchDekhoChannel(this.index, this.name, this.selected);
+  const MayaMatchDekhoChannel(this.url, this.name, this.language, this.format);
 
-  final int index;
+  final Uri url;
   final String name;
-  final bool selected;
+  final String language;
+  final String format;
 
-  static List<MayaMatchDekhoChannel> read(Object result) {
-    try {
-      var data = jsonDecode(result.toString());
-      if (data is String) data = jsonDecode(data);
-      if (data is! List) return const [];
-      final channels = <MayaMatchDekhoChannel>[];
-      for (final row in data.take(40).whereType<Map>()) {
-        final index = int.tryParse(row['index'].toString());
-        final name = row['name'];
-        if (index == null ||
-            index < 0 ||
-            index >= 40 ||
-            name is! String ||
-            name.trim().isEmpty ||
-            name.length > 80) continue;
-        channels.add(
-          MayaMatchDekhoChannel(index, name.trim(), row['selected'] == true),
-        );
-      }
-      return channels;
-    } on FormatException {
-      return const [];
+  static MayaMatchDekhoChannel? fromListing(Map option) {
+    const accessFields = [
+      'key',
+      'clearKey',
+      'clearkey',
+      'keys',
+      'drm',
+      'license',
+      'licenseUrl',
+      'authorization',
+    ];
+    if (accessFields.any((field) => _specified(option[field]))) return null;
+    final url = Uri.tryParse(
+      (option['url'] ?? option['streamUrl'] ?? option['src'] ?? '')
+          .toString()
+          .trim(),
+    );
+    if (url == null || !MayaCinemaMedia.publicHttps(url) || url.hasFragment)
+      return null;
+    final path = url.path.toLowerCase();
+    final type = (option['type'] ?? '').toString().trim().toLowerCase();
+    final format =
+        path.endsWith('.m3u8')
+            ? 'hls'
+            : path.endsWith('.mpd')
+            ? 'dash'
+            : switch (type) {
+              'hls' || 'm3u8' => 'hls',
+              'dash' || 'mpd' => 'dash',
+              _ => '',
+            };
+    if (format.isEmpty) return null;
+    final name = (option['title'] ?? option['name'] ?? '').toString().trim();
+    if (name.isEmpty || name.length > 80) return null;
+    final rawLanguage =
+        (option['language'] ?? option['lang'] ?? '').toString().trim();
+    final language = rawLanguage.length <= 40 ? rawLanguage : '';
+    return MayaMatchDekhoChannel(url, name, language, format);
+  }
+
+  static bool _specified(Object? value) => switch (value) {
+    null || false => false,
+    String value => value.trim().isNotEmpty,
+    List value => value.isNotEmpty,
+    Map value => value.isNotEmpty,
+    _ => true,
+  };
+
+  static bool clearLiveManifest(String manifest, String format) {
+    if (format == 'hls') {
+      return manifest.startsWith('#EXTM3U') &&
+          (manifest.contains('#EXT-X-STREAM-INF:') ||
+              manifest.contains('#EXTINF:')) &&
+          !manifest.contains('#EXT-X-ENDLIST') &&
+          !manifest.contains('#EXT-X-PLAYLIST-TYPE:VOD') &&
+          !RegExp(
+            r'^#EXT-X-(?:SESSION-)?KEY:(?![^\r\n]*\bMETHOD=NONE(?:[, \r\n]|$))',
+            multiLine: true,
+          ).hasMatch(manifest);
     }
+    return format == 'dash' &&
+        RegExp(
+          r'''<MPD\b[^>]*\btype\s*=\s*["']dynamic["']''',
+          caseSensitive: false,
+        ).hasMatch(manifest) &&
+        !RegExp(
+          r'ContentProtection|<[^>]*:pssh',
+          caseSensitive: false,
+        ).hasMatch(manifest);
   }
 }
-
-// Use the channel buttons the match page renders for viewers. Indexes are
-// read again on each selection because the provider replaces the buttons.
-String mayaMatchDekhoChannelsScript({
-  int? select,
-  bool chooseDefault = false,
-}) =>
-    '''
-(() => {
-  const options = () => Array.from(document.querySelectorAll('#channelsGrid button[data-index]:not(:disabled)'));
-  const name = button => (button.getAttribute('aria-label') || '').replace(/, currently selected\$/i, '').replace(/ channel\$/i, '').trim();
-  const index = ${select ?? -1};
-  if (index >= 0) {
-    options().find(button => Number(button.dataset.index) === index)?.click();
-  } else if ($chooseDefault) {
-    options().find(button => /^all device\$/i.test(name(button)))?.click();
-  }
-  return JSON.stringify(options().map(button => ({
-    index: button.dataset.index,
-    name: name(button),
-    selected: button.getAttribute('aria-pressed') === 'true'
-  })));
-})()
-''';

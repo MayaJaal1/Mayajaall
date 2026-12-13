@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'live_wait.dart';
 import 'package:better_player/better_player.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +13,7 @@ import 'package:mayajaal/maya_cinema_session.dart';
 import 'package:mayajaal/maya_cinema_episodes.dart';
 import 'package:mayajaal/maya_media_tracks.dart';
 import 'package:mayajaal/maya_matchdekho_live.dart';
+import 'package:mayajaal/live_adventures.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async {
@@ -51,41 +51,47 @@ Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async 
 void main() {
   final catalog=MayaCatalogSource.canonicalUri(MayaCatalogSource.base);
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('MatchDekho channel selection uses the rendered web player controls', (tester) async {
-    final controller = WebViewController();
-    final loaded = Completer<void>();
-    await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
-    await controller.setNavigationDelegate(NavigationDelegate(onPageFinished: (_) {
-      if (!loaded.isCompleted) loaded.complete();
-    }));
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WebViewWidget(controller: controller))));
-    await controller.loadHtmlString('''
-      <div id="channelsGrid">
-        <button data-index="0" aria-label="Hindi channel, currently selected" aria-pressed="true">Hindi</button>
-        <button data-index="1" aria-label="All Device channel" aria-pressed="false">All Device</button>
-        <button data-index="2" aria-label="English" aria-pressed="false">English</button>
-      </div>
-      <script>
-        document.getElementById('channelsGrid').addEventListener('click', event => {
-          const buttons = document.querySelectorAll('#channelsGrid button');
-          for (const button of buttons) {
-            button.setAttribute('aria-pressed', String(event.target === button));
-          }
-        });
-      </script>
-    ''');
-    await waitWithLiveFrames(tester, loaded.future, timeout: const Duration(seconds: 12));
-    Future<List<MayaMatchDekhoChannel>> select(String script) async {
-      final result = await waitWithLiveFrames(tester, controller.runJavaScriptReturningResult(script),
-          timeout: const Duration(seconds: 8));
-      return MayaMatchDekhoChannel.read(result);
+  testWidgets('MayaJaal Live renders video and switches channels in the native player', (tester) async {
+    const revision = String.fromEnvironment('MAYA_CINEMA_TEST_REV', defaultValue: 'main');
+    final clip = Uri.https('raw.githubusercontent.com',
+        '/MayaJaal1/Mayajaall/$revision/integration_test/assets/dual_audio.mp4');
+    await tester.pumpWidget(MaterialApp(home: MayaLivePlayer(
+      title: 'Live fixture',
+      sourceName: 'Controlled source',
+      channels: [
+        MayaMatchDekhoChannel(clip, 'Channel One', 'Hindi', 'mp4'),
+        MayaMatchDekhoChannel(clip, 'Channel Two', 'English', 'mp4'),
+      ],
+    )));
+
+    final playerFinder = find.byType(BetterPlayer);
+    Future<BetterPlayerController> waitForPlayer() async {
+      final deadline = Stopwatch()..start();
+      while (!tester.any(playerFinder) && deadline.elapsed < const Duration(seconds: 20)) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(playerFinder, findsOneWidget);
+      return tester.widget<BetterPlayer>(playerFinder).controller;
     }
-    final starting = await select(mayaMatchDekhoChannelsScript(chooseDefault: true));
-    expect(starting.singleWhere((channel) => channel.selected).name, 'All Device');
-    final changed = await select(mayaMatchDekhoChannelsScript(select: 2));
-    expect(changed.singleWhere((channel) => channel.selected).name, 'English');
+    final first = await waitForPlayer();
+    for (var i = 0; i < 28; i++) {
+      await tester.pump(const Duration(milliseconds: 250));
+      if ((first.videoPlayerController?.value.position ?? Duration.zero) > const Duration(milliseconds: 500)) break;
+    }
+    expect(first.videoPlayerController!.value.position, greaterThan(const Duration(milliseconds: 500)));
+    expect(await MayaNativeMediaTracks.audio(first.videoPlayerController?.textureId), isNotEmpty);
+    expect(find.byType(WebViewWidget), findsNothing);
+    expect(find.textContaining('WhatsApp'), findsNothing);
+
+    final english = find.widgetWithText(ChoiceChip, 'English · Channel Two');
+    await tester.tap(english);
+    await tester.pump();
+    final second = await waitForPlayer();
+    expect(identical(first, second), isFalse);
+    expect(tester.widget<ChoiceChip>(english).selected, isTrue);
+    expect(find.byType(WebViewWidget), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
-  }, timeout: const Timeout(Duration(seconds: 35)));
+  }, timeout: const Timeout(Duration(seconds: 65)));
 
   testWidgets('rendered catalog follows public card routes and keeps their posters',(tester) async {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking public catalog cards'))));
