@@ -82,7 +82,10 @@ String _mayaAudioCode(String language,String label){
 Future<void> mayaRestorePlaybackLanguages(BetterPlayerController controller,{String? preferred}) async {
   try {
     final prefs = await SharedPreferences.getInstance();
-    final selected = MayaContentLanguage.code((preferred?.trim().isNotEmpty==true?preferred:prefs.getString('maya_preferred_audio'))??'');
+    final savedAudio = prefs.getString('maya_preferred_audio');
+    final requestedAudio = preferred?.trim().isNotEmpty == true ? preferred! : savedAudio;
+    // Use Hindi only as a fallback; never override a user's saved choice.
+    final selected = MayaContentLanguage.code(requestedAudio ?? 'hi');
     var nativeSelected = false;
     if (selected.isNotEmpty) {
       for(var attempt=0;attempt<3&&!nativeSelected;attempt++){
