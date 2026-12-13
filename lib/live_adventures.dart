@@ -5,8 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
-import 'package:webview_flutter/webview_flutter.dart';
-import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'maya_matchdekho_live.dart';
 
 const _mint=Color(0xff00e676);
@@ -57,6 +55,7 @@ class _LiveStream{
   bool get isMatchDekhoEmbed=>isEmbed&&Uri.tryParse(url)?.host==MayaMatchDekhoMatch.home.host;
   List<MayaMatchDekhoChannel> get nativeChannels{
     if(isMatchDekho)return channels;
+    if(isEmbed||!_publicUrl(url,stream:true))return const [];
     final address=Uri.parse(url);
     return [MayaMatchDekhoChannel(address,title,language,address.path.toLowerCase().endsWith('.m3u8')?'hls':'dash')];
   }
@@ -132,12 +131,10 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     }
     if(!mounted||selected==null)return;
     final chosen=selected;
-    final route=chosen.isEmbed
-      ?_LiveWebPlayer(chosen)
-      :MayaLivePlayer(
+    final route=MayaLivePlayer(
         title:chosen.title,
         sourceName:Uri.parse(chosen.url).host,
-        channels:chosen.nativeChannels,
+        channels:chosen.isMatchDekho ? chosen.nativeChannels : (variants.isEmpty ? chosen.nativeChannels : [for(final variant in [chosen,...variants.where((v)=>v.id!=chosen.id)]) ...variant.nativeChannels]),
         checkLive:()async{
           if(chosen.isMatchDekho){
             final matches=await MayaMatchDekhoFeed.shared.load();
@@ -186,7 +183,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     try{
       final data=await _request('GET');
       if(mounted&&FirebaseAuth.instance.currentUser?.uid==_uid){
-        setState((){_streams=_LiveStream.read(data).where((stream)=>!stream.isMatchDekhoEmbed).toList();if(!_availableLanguages.contains(_language))_language='All';_serverAdmin=data['admin']==true;_error=null;});
+        setState((){_streams=_LiveStream.read(data).where((stream)=>!stream.isEmbed).toList();if(!_availableLanguages.contains(_language))_language='All';_serverAdmin=data['admin']==true;_error=null;});
         _openInitialMatch();
       }
     }catch(_){if(mounted)setState(()=>_error='Live service unavailable. Pull down to retry.');}
@@ -266,11 +263,11 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
     if(!mounted||data?.text==null)return;
     final value=data!.text!.trim();
     _url.text=value;
-    setState(()=>_error=_publicUrl(value)?null:'Paste an HTTPS live stream or approved web player URL.');
+    setState(()=>_error=_publicUrl(value,stream:true)?null:'Paste an authorized HTTPS HLS or DASH stream URL.');
   }
   Future<void> _add()async{
     if(_busy||!_allowed||!_admin(FirebaseAuth.instance.currentUser)||!_authorized)return;
-    if(!_publicUrl(_url.text)||(_poster.text.trim().isNotEmpty&&!_publicUrl(_poster.text))){setState(()=>_error='Paste a public HTTPS live or approved web player link.');return;}
+    if(!_publicUrl(_url.text,stream:true)||(_poster.text.trim().isNotEmpty&&!_publicUrl(_poster.text))){setState(()=>_error='Paste an authorized HTTPS HLS or DASH stream URL.');return;}
     setState(()=>_busy=true);
     try{
       final data=await _request('POST',body:{'url':_url.text.trim(),'title':_title.text.trim(),'poster':_poster.text.trim(),'event':_event.text.trim(),'language':_language,'authorized':true});
@@ -294,7 +291,7 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
       if(list is! List||list.isEmpty||list.length>30)throw const FormatException();
       entries=list;
       for(final row in entries){
-        if(row is! Map||!_publicUrl(row['url']?.toString()??''))throw const FormatException();
+        if(row is! Map||!_publicUrl(row['url']?.toString()??'',stream:true))throw const FormatException();
       }
     }catch(_){
       setState(()=>_error='Copy an authorized channel JSON list (1–30 entries), each with url, title, event and language.');
@@ -336,11 +333,11 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
         const Text('Publish a live stream',style:TextStyle(fontSize:20,fontWeight:FontWeight.w800,color:_mint)),
         const SizedBox(height:12),const Text('Published links appear in MayaJaal Live for signed-in users. Live playback opens directly, without the 10-second page.',style:TextStyle(color:Colors.white70)),
         const SizedBox(height:12),TextField(controller:_title,maxLength:120,decoration:const InputDecoration(labelText:'Live title')),
-        TextField(controller:_url,keyboardType:TextInputType.url,decoration:InputDecoration(labelText:'Live link (HLS / DASH / approved web player)',suffixIcon:IconButton(onPressed:_paste,icon:const Icon(Icons.content_paste),tooltip:'Paste'))),
+        TextField(controller:_url,keyboardType:TextInputType.url,decoration:InputDecoration(labelText:'Live link (HLS / DASH)',suffixIcon:IconButton(onPressed:_paste,icon:const Icon(Icons.content_paste),tooltip:'Paste'))),
         TextField(controller:_poster,keyboardType:TextInputType.url,decoration:const InputDecoration(labelText:'Poster URL (optional)')),
         TextField(controller:_event,maxLength:120,decoration:const InputDecoration(labelText:'Event / match name (optional)',helperText:'Use the same event name for alternate languages.')),
         DropdownButtonFormField<String>(value:_language,decoration:const InputDecoration(labelText:'Commentary language'),items:_languages.map((l)=>DropdownMenuItem(value:l,child:Text(l))).toList(),onChanged:_busy?null:(v)=>setState(()=>_language=v??'Unspecified')),
-        CheckboxListTile(value:_authorized,onChanged:_busy?null:(v)=>setState(()=>_authorized=v==true),title:const Text('I have permission to broadcast this stream to MayaJaal users.'),subtitle:const Text('Use public playback or provider-approved embed URLs, not private credentials.')),
+        CheckboxListTile(value:_authorized,onChanged:_busy?null:(v)=>setState(()=>_authorized=v==true),title:const Text('I have permission to broadcast this stream to MayaJaal users.'),subtitle:const Text('Use authorized direct HLS or DASH playback URLs.')),
         FilledButton(onPressed:_busy||!_authorized?null:_add,child:const Text('Publish live')),
         OutlinedButton.icon(onPressed:_busy||!_authorized?null:_bulk,icon:const Icon(Icons.playlist_add),label:const Text('Import channel list from clipboard')),
         const Text('Supports authorized JSON channel lists with url, title, event and language.',style:TextStyle(color:Colors.white70,fontSize:12)),
@@ -570,109 +567,3 @@ class _MayaLivePlayerState extends State<MayaLivePlayer> with WidgetsBindingObse
   }
 }
 
- // Provider-approved web players retain the provider's own playback controls.
- // No stream extraction, injected JS, credentials, or proxying.
-class _LiveWebPlayer extends StatefulWidget {
-  const _LiveWebPlayer(this.stream);
-  final _LiveStream stream;
-  @override
-  State<_LiveWebPlayer> createState()=>_LiveWebPlayerState();
-}
-class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObserver {
-  WebViewController? _controller;
-  Timer? _timer;
-  String? _error;
-  bool _loading=true,_removed=false,_checking=false;
-  int _generation=0;
-  @override
-  void initState(){
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    unawaited(_open());
-    _timer=Timer.periodic(const Duration(seconds:15),(_)=>unawaited(_check()));
-  }
-  Future<void> _check() async {
-    if(_checking||_removed||!mounted)return;
-    _checking=true;
-    try {
-      final data=await _request('GET');
-      if(mounted&&!_LiveStream.read(data).any((s)=>s.id==widget.stream.id&&s.url==widget.stream.url)){
-        _generation++;
-        setState((){_removed=true;_controller=null;_loading=false;_error='This live stream has ended or was removed.';});
-      }
-    }catch(_){ }finally{_checking=false;}
-  }
-  Future<void> _open() async {
-    if(!mounted||_removed)return;
-    final g=++_generation;
-    final uri=Uri.parse(widget.stream.url);
-    setState((){_controller=null;_loading=true;_error=null;});
-    try {
-      final controller=WebViewController();
-      await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
-      await controller.setBackgroundColor(Colors.black);
-      if(controller.platform is AndroidWebViewController){
-        await (controller.platform as AndroidWebViewController).setMediaPlaybackRequiresUserGesture(false);
-      }
-      await controller.setNavigationDelegate(NavigationDelegate(
-        onNavigationRequest:(request){
-          final target=Uri.tryParse(request.url);
-          if(!request.isMainFrame)return NavigationDecision.navigate;
-          return target!=null&&target.scheme=='https'&&target.origin==uri.origin&&target.userInfo.isEmpty
-              ?NavigationDecision.navigate:NavigationDecision.prevent;
-        },
-        onPageFinished:(_){if(mounted&&g==_generation)setState(()=>_loading=false);},
-        onWebResourceError:(error){
-          if(mounted&&g==_generation&&error.isForMainFrame==true)setState((){_loading=false;_error='The provider page could not load. Retry.';});
-        },
-      ));
-      if(!mounted||g!=_generation)return;
-      setState(()=>_controller=controller);
-      await controller.loadRequest(uri).timeout(const Duration(seconds:20));
-    }catch(_){
-      if(mounted&&g==_generation)setState((){_loading=false;_error='Could not open this live player. Retry.';});
-    }
-  }
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state){
-    if(!mounted||_removed)return;
-    if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){
-      _generation++;
-      setState((){_controller=null;_loading=true;});
-    }else if(state==AppLifecycleState.resumed&&_controller==null){
-      unawaited(_check());
-      unawaited(_open());
-    }
-  }
-  @override
-  void dispose(){
-    _generation++;
-    _timer?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-  @override
-  Widget build(BuildContext context)=>Scaffold(
-    backgroundColor:Colors.black,
-    appBar:AppBar(title:const _LiveBrand(),actions:[
-      if(!_removed)IconButton(onPressed:_open,icon:const Icon(Icons.refresh),tooltip:'Reload provider player'),
-    ]),
-    body:Column(children:[
-      Expanded(child:_error!=null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        Padding(padding:const EdgeInsets.all(18),child:Text(_error!,textAlign:TextAlign.center)),
-        if(!_removed)TextButton(onPressed:_open,child:const Text('Retry')),
-      ])):Stack(fit:StackFit.expand,children:[
-        if(_controller!=null)WebViewWidget(controller:_controller!),
-        if(_loading)const IgnorePointer(child:Align(alignment:Alignment.topCenter,child:LinearProgressIndicator(color:_mint))),
-      ])),
-      Padding(padding:const EdgeInsets.all(12),child:Row(children:[
-        const Text('LIVE',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold)),
-        const SizedBox(width:10),
-        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text(widget.stream.title,maxLines:2,overflow:TextOverflow.ellipsis),
-          Text(Uri.parse(widget.stream.url).host,style:const TextStyle(color:Colors.white54,fontSize:12)),
-        ])),
-      ])),
-    ]),
-  );
-}
