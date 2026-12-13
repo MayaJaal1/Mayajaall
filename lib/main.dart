@@ -12918,6 +12918,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final source=Uri.tryParse(widget.sourcePageUrl);
     final point=source==null?null:await MayaWatchProgress.episode(_watchOwner,source);
     if(_chosenAudio==null && source!=null)_chosenAudio=await MayaWatchProgress.audio(_watchOwner,source);
+    // Prefer Hindi when no language was requested or saved; keep manual choices.
+    // The source resolver/player may fall back if Hindi is not available.
+    if (_cinema && (_chosenAudio == null || _chosenAudio!.trim().isEmpty)) {
+      _chosenAudio = 'hi';
+    }
     var resume=point?.resume??Duration.zero;
     if(point==null && _cinema){
       final prefs=await SharedPreferences.getInstance();
