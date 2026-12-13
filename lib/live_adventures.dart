@@ -221,6 +221,40 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
     }catch(e){if(mounted)setState(()=>_error=e is StateError?e.message.toString():'Could not publish.');}
     finally{if(mounted)setState(()=>_busy=false);}
   }
+  Future<void> _bulk() async {
+    if(_busy||!_allowed||!_admin(FirebaseAuth.instance.currentUser)||!_authorized)return;
+    final clipboard=await Clipboard.getData(Clipboard.kTextPlain);
+    if(!mounted)return;
+    final raw=clipboard?.text?.trim()??'';
+    List<dynamic> entries;
+    try{
+      final decoded=jsonDecode(raw);
+      final list=decoded is Map?decoded['channels']:decoded;
+      if(list is! List||list.isEmpty||list.length>30)throw const FormatException();
+      entries=list;
+      for(final row in entries){
+        if(row is! Map||!_publicUrl(row['url']?.toString()??''))throw const FormatException();
+      }
+    }catch(_){
+      setState(()=>_error='Copy an authorized channel JSON list (1–30 entries), each with url, title, event and language.');
+      return;
+    }
+    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Publish authorized channels?'),
+      content:Text('${entries.length} channel entries will be checked before publication. Existing links are skipped.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Import'))],
+    ));
+    if(!mounted||yes!=true)return;
+    setState(()=>_busy=true);
+    try{
+      final data=await _request('POST',body:{'channels':entries,'authorized':true});
+      if(mounted){
+        setState((){_rows=_LiveStream.read(data);_error=null;});
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Imported ${data['imported']??0} • skipped ${data['skipped']??0}')));
+      }
+    }catch(e){if(mounted)setState(()=>_error=e is StateError?e.message.toString():'Could not import channels.');}
+    finally{if(mounted)setState(()=>_busy=false);}
+  }
   Future<void> _remove(_LiveStream item)async{
     if(_busy||!_allowed||!_admin(FirebaseAuth.instance.currentUser))return;
     final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Remove live stream?'),content:Text(item.title),actions:[
@@ -247,6 +281,8 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
         DropdownButtonFormField<String>(value:_language,decoration:const InputDecoration(labelText:'Commentary language'),items:_languages.map((l)=>DropdownMenuItem(value:l,child:Text(l))).toList(),onChanged:_busy?null:(v)=>setState(()=>_language=v??'Unspecified')),
         CheckboxListTile(value:_authorized,onChanged:_busy?null:(v)=>setState(()=>_authorized=v==true),title:const Text('I have permission to broadcast this stream to MayaJaal users.'),subtitle:const Text('Use public playback or provider-approved embed URLs, not private credentials.')),
         FilledButton(onPressed:_busy||!_authorized?null:_add,child:const Text('Publish live')),
+        OutlinedButton.icon(onPressed:_busy||!_authorized?null:_bulk,icon:const Icon(Icons.playlist_add),label:const Text('Import channel list from clipboard')),
+        const Text('Supports authorized JSON channel lists with url, title, event and language.',style:TextStyle(color:Colors.white70,fontSize:12)),
         const SizedBox(height:20),Text('Published streams (${_rows.length})',style:const TextStyle(fontWeight:FontWeight.bold)),
         for(final row in _rows)ListTile(title:Text(row.title),subtitle:Text(row.language),leading:const Icon(Icons.play_arrow_rounded,color:_mint),trailing:IconButton(tooltip:'Remove live',onPressed:_busy?null:()=>_remove(row),icon:const Icon(Icons.delete_outline))),
       ]else if(!_busy)const Text('Admin access is unavailable.'),
