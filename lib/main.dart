@@ -12450,11 +12450,23 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     setState(()=>_audioPresent=tracks.isNotEmpty?true:null);
     // Apply the requested language to the actual decoder track, not only
     // the source resolver. Never select an unadvertised language.
-    final wanted = (_chosenAudio ?? '').trim().toLowerCase().split('-').first;
+    String normalizeAudioLanguage(String raw) {
+      final code = raw.trim().toLowerCase().replaceAll('_', '-').split('-').first;
+      const aliases = <String, String>{
+        'hin': 'hi', 'hindi': 'hi',
+        'tam': 'ta', 'tamil': 'ta',
+        'eng': 'en', 'english': 'en',
+        'tel': 'te', 'telugu': 'te',
+        'mal': 'ml', 'malayalam': 'ml',
+        'kan': 'kn', 'kannada': 'kn',
+      };
+      return aliases[code] ?? code;
+    }
+    final wanted = normalizeAudioLanguage(_chosenAudio ?? '');
     if (wanted.isNotEmpty && tracks.isNotEmpty) {
       final matching = tracks.where((track) {
-        final code = track.language.trim().toLowerCase().replaceAll('_', '-').split('-').first;
-        return code == wanted || (wanted == 'hi' && code == 'hin');
+        final code = normalizeAudioLanguage(track.language);
+        return code == wanted;
       }).toList();
       if (matching.isNotEmpty && !matching.any((track) => track.selected)) {
         await MayaNativeMediaTracks.select(
