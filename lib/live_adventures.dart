@@ -12,6 +12,15 @@ const _mint=Color(0xff00e676);
 const _bg=Color(0xff070a08);
 const _card=Color(0xff0e1511);
 const _languages=['Hindi','English','Tamil','Telugu','Bengali','Kannada','Malayalam','Marathi','Gujarati','Punjabi','Other','Unspecified'];
+// Admin review queue: user-supplied page URLs, not verified live streams.
+const _matchPageDrafts=<Map<String,String>>[
+  {'title':'Australia vs New Zealand','url':'https://matchdekho.in/live/aus-vs-nz'},
+  {'title':'South Africa vs Bangladesh','url':'https://matchdekho.in/live/sa-vs-ban'},
+  {'title':'ILT','url':'https://matchdekho.in/live/ilt'},
+  {'title':'BBL','url':'https://matchdekho.in/live/bbl'},
+  {'title':'India vs South Africa','url':'https://matchdekho.in/live/ind-vs-sa'},
+  {'title':'India vs Sri Lanka','url':'https://matchdekho.in/live/ind-vs-srl'},
+];
 const _adminEmail='mayajaalsupport@gmail.com';
 const _base='https://www.mayajaal.online/api/maya-live';
 bool _admin(User? u)=>u!=null&&u.emailVerified&&
@@ -283,6 +292,27 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
         FilledButton(onPressed:_busy||!_authorized?null:_add,child:const Text('Publish live')),
         OutlinedButton.icon(onPressed:_busy||!_authorized?null:_bulk,icon:const Icon(Icons.playlist_add),label:const Text('Import channel list from clipboard')),
         const Text('Supports authorized JSON channel lists with url, title, event and language.',style:TextStyle(color:Colors.white70,fontSize:12)),
+        const SizedBox(height:20),
+        const Text('Match page drafts (6)',style:TextStyle(fontWeight:FontWeight.bold,color:_mint)),
+        const Text('Review these supplied page links. They are not verified streams and are not visible to viewers until an authorized player is published.',style:TextStyle(color:Colors.white70,fontSize:12)),
+        for(final draft in _matchPageDrafts)ListTile(
+          contentPadding:EdgeInsets.zero,
+          leading:const Icon(Icons.sports_cricket,color:_mint),
+          title:Text(draft['title']!),
+          subtitle:Text(draft['url']!,maxLines:1,overflow:TextOverflow.ellipsis),
+          trailing:TextButton(onPressed:_busy?null:(){
+            setState((){
+              _url.text=draft['url']!;
+              _title.text=draft['title']!;
+              _event.text=draft['title']!;
+              _poster.clear();
+              _language='Unspecified';
+              _authorized=false;
+              _error=null;
+            });
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Draft loaded. Verify the player and distribution permission before publishing.')));
+          },child:const Text('Review')),
+        ),
         const SizedBox(height:20),Text('Published streams (${_rows.length})',style:const TextStyle(fontWeight:FontWeight.bold)),
         for(final row in _rows)ListTile(title:Text(row.title),subtitle:Text(row.language),leading:const Icon(Icons.play_arrow_rounded,color:_mint),trailing:IconButton(tooltip:'Remove live',onPressed:_busy?null:()=>_remove(row),icon:const Icon(Icons.delete_outline))),
       ]else if(!_busy)const Text('Admin access is unavailable.'),
