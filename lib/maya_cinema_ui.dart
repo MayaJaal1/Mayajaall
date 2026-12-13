@@ -185,10 +185,17 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
         final activeSub = controller?.betterPlayerSubtitlesSource;
         // Native tracks are authoritative; keep distinct manifest languages visible
         // even when the native engine has not exposed those tracks yet.
-        final nativeCodes = nativeAudio.map((t) => _mayaAudioCode(t.language, t.label)).where((code) => code.isNotEmpty).toSet();
+        // Match an identical native rendition by language AND label, not just
+        // language. Different commentary/descriptive tracks may share a code.
+        String renditionKey(String language, String label) =>
+            '${language.trim().toLowerCase()}|${label.trim().toLowerCase()}';
+        final nativeRenditions = nativeAudio.map((t) =>
+            renditionKey(t.language, t.label)).toSet();
         final manifestAudio = nativeAudio.isEmpty ? audio : audio.where((t) {
-          final code = _mayaAudioCode(t.language ?? '', t.label ?? '');
-          return code.isNotEmpty && !nativeCodes.contains(code);
+          final language = t.language ?? '';
+          final label = t.label ?? '';
+          return (language.trim().isNotEmpty || label.trim().isNotEmpty) &&
+              !nativeRenditions.contains(renditionKey(language, label));
         }).toList();
         final count = nativeAudio.length + manifestAudio.length;
         Future<void> change(Future<void> Function() action) async {
