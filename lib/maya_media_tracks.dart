@@ -20,10 +20,30 @@ class MayaNativeMediaTracks {
   static const channel = MethodChannel('better_player_channel');
   static Future<List<MayaNativeAudioTrack>> audio(int? textureId) async {
     if (textureId == null) return const [];
-    try {
-      final result = await channel.invokeMethod<List>('mayaGetAudioTracks', {'textureId': textureId}).timeout(const Duration(seconds: 3));
-      return (result ?? const []).map(MayaNativeAudioTrack.fromMap).whereType<MayaNativeAudioTrack>().toList();
-    } catch (_) { return const []; }
+    // Some adaptive streams publish additional audio renditions shortly after
+    // the first player-ready event. Keep the largest actual native track list.
+    var best = <MayaNativeAudioTrack>[];
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
+      try {
+        final result = await channel.invokeMethod<List>(
+          'mayaGetAudioTracks', {'textureId': textureId},
+        ).timeout(const Duration(seconds: 3));
+        final seen = <String>{};
+        final tracks = (result ?? const [])
+            .map(MayaNativeAudioTrack.fromMap)
+            .whereType<MayaNativeAudioTrack>()
+            .where((track) => seen.add(track.key))
+            .toList();
+        if (tracks.length > best.length) best = tracks;
+        if (tracks.length > 1) return tracks;
+      } catch (_) {
+        // Preserve a previously discovered track list if a later query fails.
+      }
+    }
+    return best;
   }
   static Future<bool> select(int? textureId, MayaNativeAudioTrack track) async {
     if (textureId == null) return false;
