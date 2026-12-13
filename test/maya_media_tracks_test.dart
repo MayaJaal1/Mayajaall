@@ -46,6 +46,22 @@ void main() {
     expect(tracks.last.label, 'Hindi commentary');
   });
 
+  test('late adaptive audio tracks are discovered on a subsequent native query', () async {
+    var requests = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      requests++;
+      return [
+        {'renderer': 1, 'group': 0, 'track': 0, 'label': 'Hindi', 'language': 'hi'},
+        if (requests > 1)
+          {'renderer': 1, 'group': 0, 'track': 1, 'label': 'English', 'language': 'en'},
+      ];
+    });
+    final tracks = await MayaNativeMediaTracks.audio(42);
+    expect(requests, 2);
+    expect(tracks.map((track) => track.language).toList(), ['hi', 'en']);
+  });
+
   test('native audio selection sends the selected renderer group and track', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
