@@ -115,7 +115,15 @@ class MayaPlaybackSources {
     final order = hosts.toSet().toList();
     final counts = _countsFor(order);
     final original = {for (var i = 0; i < order.length; i++) order[i]: i};
+    int priority(String host) {
+      final normalized = host.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+      if (normalized.contains('cineverse')) return 0;
+      if (normalized.contains('vdrift')) return 1;
+      return 2;
+    }
     order.sort((a, b) {
+      final byPriority = priority(a).compareTo(priority(b));
+      if (byPriority != 0) return byPriority;
       final byStarts = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
       return byStarts == 0 ? original[a]!.compareTo(original[b]!) : byStarts;
     });
