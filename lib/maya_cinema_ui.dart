@@ -363,7 +363,10 @@ class _MayaCinemaDownloadSheetState extends State<_MayaCinemaDownloadSheet> {
         ...details.downloads,
       ];
       final seen = <String>{};
-      if (mounted) setState(() => _choices = choices.where((c) => seen.add(c.uri.toString())).toList());
+      if (mounted) setState(() {
+        _choices = choices.where((c) => seen.add(c.uri.toString())).toList();
+        _message = _choices.isEmpty ? 'No downloadable video files were provided for this title.' : '';
+      });
     } catch (_) {
       if (mounted) setState(() => _message = 'Could not refresh available download options. Please retry.');
     } finally {
