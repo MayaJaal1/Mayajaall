@@ -20,6 +20,17 @@ void main(){
     expect(MayaMediaChoices.preferred([silent,audible],silent.url),same(audible));
     expect(MayaMediaChoices.audio({'codec':'source codec / source audio'}),isNull);
   });
+  test('stream manifests and quality routes are never complete standalone files',(){
+    final manifest=MayaPlaybackVariant('1080p',Uri.parse('https://cdn.example.com/master.m3u8'),codec:'h264 / aac',audioAvailable:true);
+    final dash=MayaPlaybackVariant('1080p',Uri.parse('https://cdn.example.com/manifest.mpd'),codec:'h264 / aac',audioAvailable:true);
+    final route=MayaPlaybackVariant('720p',Uri.parse('https://cdn.example.com/q/local/render.mp4'),codec:'h264 / aac',audioAvailable:true);
+    final file=MayaPlaybackVariant('720p',Uri.parse('https://cdn.example.com/movie.MP4?token=example'),codec:'h264 / aac',audioAvailable:true);
+    expect(manifest.completeFile,isFalse);
+    expect(dash.completeFile,isFalse);
+    expect(route.completeFile,isFalse);
+    expect(file.completeFile,isTrue);
+    expect(MayaMediaChoices.preferred([manifest,dash,file],manifest.url),same(file));
+  });
   test('file size uses the complete byte range total instead of the one-byte probe',(){
     final facts=MayaMediaFileFacts.fromHeaders({'content-type':'video/mp4','content-range':'bytes 0-0/6626296','content-length':'1'},206);
     expect(facts.bytes,6626296);expect(facts.label,'6.32 MB');
