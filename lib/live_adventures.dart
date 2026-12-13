@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:video_player/video_player.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 const _mint=Color(0xff00e676);
 const _bg=Color(0xff070a08);
@@ -40,14 +42,15 @@ Future<Map<String,dynamic>> _request(String method,{String id='',Map<String,dyna
   }finally{client.close();}
 }
 class _LiveStream{
-  const _LiveStream(this.id,this.title,this.url,this.poster);
-  final String id,title,url,poster;
+  const _LiveStream(this.id,this.title,this.url,this.poster,this.kind);
+  final String id,title,url,poster,kind;
+  bool get isEmbed=>kind=='embed';
   static List<_LiveStream> read(Map<String,dynamic> data){
     final rows=data['streams'];
     if(rows is! List)return [];
     return rows.whereType<Map>().map((r)=>_LiveStream(
-      r['id']?.toString()??'',r['title']?.toString()??'Live',r['url']?.toString()??'',r['poster']?.toString()??''))
-      .where((r)=>r.id.isNotEmpty&&_publicUrl(r.url,stream:true)).toList();
+      r['id']?.toString()??'',r['title']?.toString()??'Live',r['url']?.toString()??'',r['poster']?.toString()??'',r['kind']?.toString()??'stream'))
+      .where((r)=>r.id.isNotEmpty&&_publicUrl(r.url,stream:!r.isEmbed)).toList();
   }
 }
 class _LiveBrand extends StatelessWidget{
@@ -125,7 +128,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       LayoutBuilder(builder:(context,box)=>GridView.builder(shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),
         gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:box.maxWidth>=650?3:2,crossAxisSpacing:10,mainAxisSpacing:12,childAspectRatio:1.05),
         itemCount:_streams.length,itemBuilder:(context,i){final item=_streams[i];return InkWell(
-          key:ValueKey(item.id),onTap:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>_LivePlayer(item))),
+          key:ValueKey(item.id),onTap:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>item.isEmbed?_LiveWebPlayer(item):_LivePlayer(item))),
           borderRadius:BorderRadius.circular(12),child:Container(decoration:BoxDecoration(color:_card,borderRadius:BorderRadius.circular(12)),
           clipBehavior:Clip.antiAlias,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             Expanded(child:_LivePoster(item)),
@@ -157,11 +160,11 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
     if(!mounted||data?.text==null)return;
     final value=data!.text!.trim();
     _url.text=value;
-    setState(()=>_error=_publicUrl(value,stream:true)?null:'This is a webpage, not a direct live stream. Use an authorized HTTPS HLS (.m3u8) or DASH (.mpd) playback URL.');
+    setState(()=>_error=_publicUrl(value)?null:'Paste an HTTPS live stream or approved web player URL.');
   }
   Future<void> _add()async{
     if(_busy||!_allowed||!_admin(FirebaseAuth.instance.currentUser)||!_authorized)return;
-    if(!_publicUrl(_url.text,stream:true)||(_poster.text.trim().isNotEmpty&&!_publicUrl(_poster.text))){setState(()=>_error='Paste a public HTTPS .m3u8 or .mpd link.');return;}
+    if(!_publicUrl(_url.text)||(_poster.text.trim().isNotEmpty&&!_publicUrl(_poster.text))){setState(()=>_error='Paste a public HTTPS live or approved web player link.');return;}
     setState(()=>_busy=true);
     try{
       final data=await _request('POST',body:{'url':_url.text.trim(),'title':_title.text.trim(),'poster':_poster.text.trim(),'authorized':true});
@@ -193,9 +196,9 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
         const Text('Publish a live stream',style:TextStyle(fontSize:20,fontWeight:FontWeight.w800,color:_mint)),
         const SizedBox(height:12),const Text('Published links appear in MayaJaal Live for signed-in users. Live playback opens directly, without the 10-second page.',style:TextStyle(color:Colors.white70)),
         const SizedBox(height:12),TextField(controller:_title,maxLength:120,decoration:const InputDecoration(labelText:'Live title')),
-        TextField(controller:_url,keyboardType:TextInputType.url,decoration:InputDecoration(labelText:'Public HLS / DASH live link',suffixIcon:IconButton(onPressed:_paste,icon:const Icon(Icons.content_paste),tooltip:'Paste'))),
+        TextField(controller:_url,keyboardType:TextInputType.url,decoration:InputDecoration(labelText:'Live link (HLS / DASH / approved web player)',suffixIcon:IconButton(onPressed:_paste,icon:const Icon(Icons.content_paste),tooltip:'Paste'))),
         TextField(controller:_poster,keyboardType:TextInputType.url,decoration:const InputDecoration(labelText:'Poster URL (optional)')),
-        CheckboxListTile(value:_authorized,onChanged:_busy?null:(v)=>setState(()=>_authorized=v==true),title:const Text('I have permission to broadcast this stream to MayaJaal users.'),subtitle:const Text('Use public playback URLs, not private credentials.')),
+        CheckboxListTile(value:_authorized,onChanged:_busy?null:(v)=>setState(()=>_authorized=v==true),title:const Text('I have permission to broadcast this stream to MayaJaal users.'),subtitle:const Text('Use public playback or provider-approved embed URLs, not private credentials.')),
         FilledButton(onPressed:_busy||!_authorized?null:_add,child:const Text('Publish live')),
         const SizedBox(height:20),Text('Published streams (${_rows.length})',style:const TextStyle(fontWeight:FontWeight.bold)),
         for(final row in _rows)ListTile(title:Text(row.title),leading:const Icon(Icons.play_arrow_rounded,color:_mint),trailing:IconButton(tooltip:'Remove live',onPressed:_busy?null:()=>_remove(row),icon:const Icon(Icons.delete_outline))),
@@ -241,4 +244,111 @@ class _LivePlayerState extends State<_LivePlayer> with WidgetsBindingObserver{
       _loading?const CircularProgressIndicator(color:_mint):AspectRatio(aspectRatio:_player!.value.aspectRatio>0?_player!.value.aspectRatio:16/9,child:VideoPlayer(_player!)))),
     Padding(padding:const EdgeInsets.all(18),child:Row(children:[const Text('LIVE',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold)),const SizedBox(width:10),Expanded(child:Text(widget.stream.title,style:const TextStyle(fontSize:17,fontWeight:FontWeight.bold))),if(!_loading&&_error==null)IconButton(onPressed:_start,icon:const Icon(Icons.refresh),tooltip:'Reconnect')])),
   ]));
+}
+
+ // Provider-approved web players retain the provider's own playback controls.
+ // No stream extraction, injected JS, credentials, or proxying.
+class _LiveWebPlayer extends StatefulWidget {
+  const _LiveWebPlayer(this.stream);
+  final _LiveStream stream;
+  @override
+  State<_LiveWebPlayer> createState()=>_LiveWebPlayerState();
+}
+class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObserver {
+  WebViewController? _controller;
+  Timer? _timer;
+  String? _error;
+  bool _loading=true,_removed=false,_checking=false;
+  int _generation=0;
+  @override
+  void initState(){
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_open());
+    _timer=Timer.periodic(const Duration(seconds:15),(_)=>unawaited(_check()));
+  }
+  Future<void> _check() async {
+    if(_checking||_removed||!mounted)return;
+    _checking=true;
+    try {
+      final data=await _request('GET');
+      if(mounted&&!_LiveStream.read(data).any((s)=>s.id==widget.stream.id&&s.url==widget.stream.url)){
+        _generation++;
+        setState((){_removed=true;_controller=null;_loading=false;_error='This live stream has ended or was removed.';});
+      }
+    }catch(_){ }finally{_checking=false;}
+  }
+  Future<void> _open() async {
+    if(!mounted||_removed)return;
+    final g=++_generation;
+    final uri=Uri.parse(widget.stream.url);
+    setState((){_controller=null;_loading=true;_error=null;});
+    try {
+      final controller=WebViewController();
+      await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+      await controller.setBackgroundColor(Colors.black);
+      if(controller.platform is AndroidWebViewController){
+        await (controller.platform as AndroidWebViewController).setMediaPlaybackRequiresUserGesture(false);
+      }
+      await controller.setNavigationDelegate(NavigationDelegate(
+        onNavigationRequest:(request){
+          final target=Uri.tryParse(request.url);
+          if(!request.isMainFrame)return NavigationDecision.navigate;
+          return target!=null&&target.scheme=='https'&&target.origin==uri.origin&&target.userInfo.isEmpty
+              ?NavigationDecision.navigate:NavigationDecision.prevent;
+        },
+        onPageFinished:(_){if(mounted&&g==_generation)setState(()=>_loading=false);},
+        onWebResourceError:(error){
+          if(mounted&&g==_generation&&error.isForMainFrame==true)setState((){_loading=false;_error='The provider page could not load. Retry.';});
+        },
+      ));
+      if(!mounted||g!=_generation)return;
+      setState(()=>_controller=controller);
+      await controller.loadRequest(uri).timeout(const Duration(seconds:20));
+    }catch(_){
+      if(mounted&&g==_generation)setState((){_loading=false;_error='Could not open this live player. Retry.';});
+    }
+  }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state){
+    if(!mounted||_removed)return;
+    if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){
+      _generation++;
+      setState((){_controller=null;_loading=true;});
+    }else if(state==AppLifecycleState.resumed&&_controller==null){
+      unawaited(_check());
+      unawaited(_open());
+    }
+  }
+  @override
+  void dispose(){
+    _generation++;
+    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context)=>Scaffold(
+    backgroundColor:Colors.black,
+    appBar:AppBar(title:const _LiveBrand(),actions:[
+      if(!_removed)IconButton(onPressed:_open,icon:const Icon(Icons.refresh),tooltip:'Reload provider player'),
+    ]),
+    body:Column(children:[
+      Expanded(child:_error!=null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Padding(padding:const EdgeInsets.all(18),child:Text(_error!,textAlign:TextAlign.center)),
+        if(!_removed)TextButton(onPressed:_open,child:const Text('Retry')),
+      ])):Stack(fit:StackFit.expand,children:[
+        if(_controller!=null)WebViewWidget(controller:_controller!),
+        if(_loading)const IgnorePointer(child:Align(alignment:Alignment.topCenter,child:LinearProgressIndicator(color:_mint))),
+      ])),
+      Padding(padding:const EdgeInsets.all(12),child:Row(children:[
+        const Text('LIVE',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold)),
+        const SizedBox(width:10),
+        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(widget.stream.title,maxLines:2,overflow:TextOverflow.ellipsis),
+          Text(Uri.parse(widget.stream.url).host,style:const TextStyle(color:Colors.white54,fontSize:12)),
+        ])),
+      ])),
+    ]),
+  );
 }
