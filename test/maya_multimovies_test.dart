@@ -85,7 +85,7 @@ void main() {
 
   test('Anime includes movie and series categories and keeps each published cursor', () async {
     final requests = <String>[];
-    final repo = MayaCatalogRepository(persist: false, client: MockClient((request) async {
+    final repo = MayaCatalogRepository(persist: false, clock: () => DateTime.utc(2026), client: MockClient((request) async {
       final genre = request.url.queryParameters['genre'];
       final page = request.url.queryParameters['page'];
       expect(request.url.queryParameters['q'], 'anime');
@@ -244,6 +244,99 @@ void main() {
     expect(active, isEmpty);
     expect(closed, unorderedEquals([1, 2, 3]));
     expect(maximumActive, 2);
+  });
+
+  test('a verified backup replaces a stalled decoder before its full timeout', () async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const codec = StandardMethodCodec();
+    const playerChannel = MethodChannel('better_player_channel');
+    final channels = <MethodChannel>[MayaCinemaSession.bridge, playerChannel];
+    final buffered = <String>[];
+    final released = <int>[];
+    var browserId = 0;
+    var textureId = 0;
+    final addresses = ['https://slow.example/clip.mp4', 'https://ready.example/clip.mp4'];
+
+    messenger.setMockMethodCallHandler(MayaCinemaSession.bridge, (call) async {
+      if (call.method == 'open') {
+        final id = ++browserId;
+        final channel = MethodChannel('mayajaal/cinema_source/$id');
+        channels.add(channel);
+        messenger.setMockMethodCallHandler(channel, (message) async {
+          if (message.method == 'start') {
+            Timer.run(() => unawaited(messenger.handlePlatformMessage(
+              channel.name,
+              codec.encodeMethodCall(MethodCall('media', {
+                'url': addresses[id - 1], 'duration': 180, 'format': 'mp4',
+                'context': 'fixture-$id', 'drm': false,
+              })),
+              (_) {},
+            )));
+          }
+          return null;
+        });
+        return id;
+      }
+      if (call.method == 'probe') {
+        final args = call.arguments as Map;
+        return {
+          'url': args['url'], 'format': 'mp4',
+          'headers': {MayaCinemaSession.mediaHeader: args['context']},
+        };
+      }
+      return null;
+    });
+    messenger.setMockMethodCallHandler(playerChannel, (call) async {
+      if (call.method == 'create') {
+        final id = ++textureId;
+        final events = MethodChannel('better_player_channel/videoEvents$id');
+        channels.add(events);
+        messenger.setMockMethodCallHandler(events, (_) async => null);
+        return {'textureId': id};
+      }
+      if (call.method == 'setDataSource') {
+        final args = call.arguments as Map;
+        final data = args['dataSource'] as Map;
+        final address = data['uri'] as String;
+        buffered.add(address);
+        if (address == addresses.last) {
+          Timer.run(() => unawaited(messenger.handlePlatformMessage(
+            'better_player_channel/videoEvents${args['textureId']}',
+            codec.encodeSuccessEnvelope({
+              'event': 'initialized', 'key': data['key'],
+              'duration': 180000, 'width': 1280, 'height': 720,
+            }),
+            (_) {},
+          )));
+        }
+      }
+      if (call.method == 'dispose') released.add((call.arguments as Map)['textureId'] as int);
+      return null;
+    });
+    addTearDown(() {
+      for (final channel in channels) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+
+    final chips = List.generate(2, (index) => '''
+      <button class="server-chip" data-server-index="$index" data-url="https://mirror-$index.example/player">
+        <span class="server-name">Buffer fixture $index</span>
+      </button>
+    ''').join();
+    final repo = MayaCatalogRepository(persist: false, client: MockClient((_) async =>
+      cinemaResponse('<h1>Buffer fixture</h1><div id="playerServerGrid">$chips</div>', 200)));
+    final session = MayaCinemaSession.prepare(
+      Uri.https('m1.multimovies.bar', '/movie/buffering-fixture'),
+      repository: repo, exclusive: true,
+    );
+    addTearDown(session.dispose);
+    final media = await session.media.timeout(const Duration(seconds: 12));
+    expect(buffered, addresses);
+    expect(media.url.toString(), addresses.last);
+    expect(released, contains(1));
+    session.dispose();
+    await Future<void>.delayed(Duration.zero);
   });
 
   test('episode selection rejects another series and invalid advertised servers', () {

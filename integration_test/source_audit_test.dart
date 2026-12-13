@@ -78,7 +78,9 @@ void main() {
         );
         final started = DateTime.now();
         void stage() => debugPrint(
-          'MAYA_SOURCE_STAGE ${entry.key}: ${session.status.value}; lifecycle=${WidgetsBinding.instance.lifecycleState}',
+          'MAYA_SOURCE_STAGE ${entry.key}: ${session.status.value}; '
+          'elapsedMs=${DateTime.now().difference(started).inMilliseconds}; '
+          'lifecycle=${WidgetsBinding.instance.lifecycleState}',
         );
         session.status.addListener(stage);
         stage();

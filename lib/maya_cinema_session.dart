@@ -253,6 +253,55 @@ class MayaCinemaSession with WidgetsBindingObserver {
       backup.complete(null);
     }) : null;
     var canStartBackup = overlap;
+
+    void recordFailure(_MayaCinemaServerAttempt attempt, Object error) {
+      failure = error;
+      final server = attempt.server;
+      if (server != null) {
+        _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds, failed: true);
+        if (_titleServers[titleKey]?.name == server.name) _titleServers.remove(titleKey);
+      }
+      if (kDebugMode) debugPrint('Cinema source ${source.host}: ${error is MayaCinemaSourceException ? error.message : error.runtimeType}');
+    }
+
+    Future<void> finishAttempt(_MayaCinemaServerAttempt attempt) async {
+      running.remove(attempt);
+      _serverAttempts.remove(attempt);
+      await attempt.close();
+    }
+
+    Future<void> prepareBackup(
+      Completer<_MayaCinemaAttemptResult?> decoderDone,
+      Completer<void> backupReady,
+      Stopwatch decoderClock,
+    ) async {
+      if (canStartBackup) await Future.any([backup.future, decoderDone.future]);
+      while (!_disposed && !decoderDone.isCompleted) {
+        canStartBackup = false;
+        if (running.isEmpty) startNext();
+        if (running.isEmpty) return;
+        final outcome = await Future.any<_MayaCinemaAttemptResult?>([
+          ...running.values, decoderDone.future,
+        ]);
+        if (outcome == null || _disposed || decoderDone.isCompleted) return;
+        if (outcome.media != null) {
+          // Give the active decoder time to finish. Cut its wait short only
+          // when a second server has already supplied a verified stream.
+          final grace = const Duration(seconds: 7) - decoderClock.elapsed;
+          if (grace > Duration.zero) {
+            await Future.any<void>([
+              Future<void>.delayed(grace),
+              decoderDone.future.then<void>((_) {}),
+            ]);
+          }
+          if (!_disposed && !decoderDone.isCompleted) backupReady.complete();
+          return;
+        }
+        recordFailure(outcome.attempt, outcome.error!);
+        await finishAttempt(outcome.attempt);
+      }
+    }
+
     if (overlap) status.value = 'Finding a working video server…';
     startNext();
     try {
@@ -271,11 +320,16 @@ class MayaCinemaSession with WidgetsBindingObserver {
         final attempt = outcome.attempt;
         running.remove(attempt);
         final server = attempt.server;
+        final decoderDone = Completer<_MayaCinemaAttemptResult?>();
+        final backupReady = Completer<void>();
+        Future<void>? preparingBackup;
+        var switchedToBackup = false;
         try {
           final media = outcome.media;
           if (media == null) throw outcome.error!;
           _context = attempt.takeContext();
-          await _resolved(media, onPrepared: () {
+          if (overlap) preparingBackup = prepareBackup(decoderDone, backupReady, Stopwatch()..start());
+          await _resolved(media, backupReady: overlap && !allowSlowerServers ? backupReady.future : null, onPrepared: () {
             if (server != null) {
               _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds);
               _workingServers[data.title.uri.host] = server.name;
@@ -286,19 +340,18 @@ class MayaCinemaSession with WidgetsBindingObserver {
             unawaited(_cancelServerAttempts());
           });
           return;
+        } on _MayaCinemaBackupReady {
+          switchedToBackup = true;
+          if (kDebugMode) debugPrint('Cinema source ${source.host}: switching from a stalled decoder to a verified backup.');
         } catch (error) {
           if (_disposed) return;
-          failure = error;
-          if (server != null) {
-            _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds, failed: true);
-            if (_titleServers[titleKey]?.name == server.name) _titleServers.remove(titleKey);
-          }
-          if (kDebugMode) debugPrint('Cinema source ${source.host}: ${error is MayaCinemaSourceException ? error.message : error.runtimeType}');
+          recordFailure(attempt, error);
         } finally {
-          _serverAttempts.remove(attempt);
-          await attempt.close();
+          decoderDone.complete(null);
+          await preparingBackup;
+          await finishAttempt(attempt);
         }
-        startNext();
+        if (!switchedToBackup) startNext();
       }
       if (!_disposed) throw failure ?? const MayaCinemaSourceException('No playable stream was returned by this title.');
     } finally {
@@ -387,11 +440,11 @@ class MayaCinemaSession with WidgetsBindingObserver {
       await attempt.closeBrowser();
     }
   }
-  Future<void> _resolved(MayaCinemaMedia value, {VoidCallback? onPrepared}) async {
+  Future<void> _resolved(MayaCinemaMedia value, {VoidCallback? onPrepared, Future<void>? backupReady}) async {
     if (_disposed) return;
     resolved = value;
     status.value = 'Buffering your video…';
-    _buffered = _prebuffer(value);
+    _buffered = _prebuffer(value, backupReady: backupReady);
     try { await _buffered; }
     catch (_) {
       _controller?.dispose(forceDispose:true);
@@ -416,7 +469,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       _media.complete(value);
     }
   }
-  Future<void> _prebuffer(MayaCinemaMedia value) async {
+  Future<void> _prebuffer(MayaCinemaMedia value, {Future<void>? backupReady}) async {
     final controller = BetterPlayerController(const BetterPlayerConfiguration(
       autoPlay:false, autoDispose:false, handleLifecycle:false, allowedScreenSleep:false,
       aspectRatio:null, fit:BoxFit.contain,
@@ -431,14 +484,19 @@ class MayaCinemaSession with WidgetsBindingObserver {
     });
     unawaited(ready.future.catchError((Object _) {}));
     // One shared initialization deadline; do not wait twice for the same decoder.
-    await Future.wait<void>([
+    final initialized = Future.wait<void>([
       controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
         headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null,
         bufferingConfiguration:const BetterPlayerBufferingConfiguration(
           minBufferMs:8000,maxBufferMs:20000,bufferForPlaybackMs:1000,bufferForPlaybackAfterRebufferMs:2500,
         ))),
       ready.future,
-    ],eagerError:true).timeout(const Duration(seconds:20));
+    ], eagerError: true).then<void>((_) {});
+    final preparing = backupReady == null ? initialized : Future.any<void>([
+      initialized,
+      backupReady.then<void>((_) => throw const _MayaCinemaBackupReady()),
+    ]);
+    await preparing.timeout(const Duration(seconds: 20));
     if (!_disposed) status.value = 'Ready to play';
   }
   Future<BetterPlayerController?> takeController() async {
@@ -469,6 +527,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
     _context = '';
     if (identical(_sessions[cacheKey],this)) _sessions.remove(cacheKey);
   }
+}
+
+class _MayaCinemaBackupReady implements Exception {
+  const _MayaCinemaBackupReady();
 }
 
 typedef _MayaCinemaAttemptResult = ({
