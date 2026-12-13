@@ -14848,8 +14848,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       return;
     }
     if (_cinema) {
+      final page = Uri.tryParse(widget.sourcePageUrl);
+      if (page == null || !page.hasAuthority ||
+          (page.scheme != 'https' && page.scheme != 'http')) {
+        _showFeedback('Download unavailable: invalid video source page.');
+        return;
+      }
+      if (_qualityChanging || _premiereChanging) {
+        _showFeedback('Wait for the video quality change before downloading.');
+        return;
+      }
       final stream = Uri.tryParse(_qualityUrl ?? widget.videoUrl);
-      await mayaDownloadCinema(context, Uri.parse(widget.sourcePageUrl), widget.title, widget.thumbnailUrl,
+      await mayaDownloadCinema(context, page, widget.title, widget.thumbnailUrl,
         beforeAd: _pauseForDownloadAd,
         current: stream == null || !MayaCinemaMedia.publicHttps(stream) ? null : MayaCinemaMedia(
           url: stream, headers: _playbackHeaders, format: _playbackFormat, duration: _duration));
