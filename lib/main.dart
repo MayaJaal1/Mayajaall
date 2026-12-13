@@ -6183,6 +6183,8 @@ class _HomeScreenState extends State<HomeScreen>
     Navigator.push(context, MaterialPageRoute(
       builder: (_) => uri == null
           ? MayaCatalogScreen(initialQuery: input)
+          : isMayaLivePageLink(uri)
+              ? LiveAdventuresScreen(initialLink: uri.toString())
           : (_isSocialLink(input) || _fileExtension(uri) != null)
               ? MayaSocialMediaScreen(source: uri)
               : _mayaLinkScreen(input),
