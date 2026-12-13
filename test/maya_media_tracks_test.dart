@@ -28,6 +28,24 @@ void main() {
     expect(tracks.first.selected, isTrue);
   });
 
+  test('native bridge preserves every track with no three-language limit', () async {
+    final languages = ['hi', 'en', 'ta', 'te', 'ml', 'bn', 'mr', 'ja'];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'mayaGetAudioTracks');
+      return [
+        for (var i = 0; i < languages.length; i++)
+          {'renderer': 1, 'group': 0, 'track': i, 'label': languages[i], 'language': languages[i]},
+        {'renderer': 1, 'group': 0, 'track': 8, 'label': 'Hindi commentary', 'language': 'hi'},
+      ];
+    });
+    final tracks = await MayaNativeMediaTracks.audio(42);
+    expect(tracks.length, 9);
+    expect(tracks.map((track) => track.key).toSet().length, 9);
+    expect(tracks.where((track) => track.language == 'hi').length, 2);
+    expect(tracks.last.label, 'Hindi commentary');
+  });
+
   test('native audio selection sends the selected renderer group and track', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
