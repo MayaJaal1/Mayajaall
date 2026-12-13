@@ -15167,10 +15167,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                           variant.label == _selectedQuality
                               ? const Icon(Icons.check, color: AppThemes.kGreen)
                               : null,
-                      onTap: () {
-                        Navigator.pop(sheet);
-                        unawaited(_switchQuality(variant));
-                      },
+                      onTap: _qualityChanging ||
+                              variant.url.toString() == (_qualityUrl ?? widget.videoUrl)
+                          ? null
+                          : () {
+                              Navigator.pop(sheet);
+                              unawaited(_switchQuality(variant));
+                            },
                     ),
                 ],
               ),
