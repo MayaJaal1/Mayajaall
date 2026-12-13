@@ -63,7 +63,7 @@ void main() {
       <div id="channelsGrid">
         <button data-index="0" aria-label="Hindi channel, currently selected" aria-pressed="true">Hindi</button>
         <button data-index="1" aria-label="All Device channel" aria-pressed="false">All Device</button>
-        <button data-index="2" aria-label="English channel" aria-pressed="false">English</button>
+        <button data-index="2" aria-label="English" aria-pressed="false">English</button>
       </div>
       <script>
         document.getElementById('channelsGrid').addEventListener('click', event => {

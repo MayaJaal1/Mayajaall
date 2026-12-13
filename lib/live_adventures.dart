@@ -105,10 +105,11 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   List<String> get _availableLanguages=>['All',..._streams.map((s)=>s.language).toSet()];
   List<_LiveStream> get _visibleStreams {
     final groups= <String,_LiveStream>{if(_language=='All')for(final match in _matches)match.groupKey:match};
+    final fixtureKeys={for(final match in groups.values)MayaMatchDekhoMatch.fixtureKey(Uri.parse(match.url))};
     for(final s in _streams){
       if(_language!='All'&&s.language!=_language)continue;
-      final source=MayaMatchDekhoMatch.watchPage(Uri.tryParse(s.url));
-      if(source!=null&&groups.containsKey(source.toString()))continue;
+      final key=MayaMatchDekhoMatch.fixtureKey(Uri.tryParse(s.url));
+      if(key!=null&&fixtureKeys.contains(key))continue;
       groups.putIfAbsent(s.groupKey,()=>s);
     }
     return groups.values.toList();
@@ -129,8 +130,10 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   _LiveStream? get _initialMatch{
     final target=Uri.tryParse(widget.initialLink);
     if(target==null||widget.initialLink.isEmpty)return null;
-    final matchPage=MayaMatchDekhoMatch.watchPage(target);
-    for(final item in _matches){if(Uri.parse(item.url)==matchPage)return item;}
+    final fixture=MayaMatchDekhoMatch.fixtureKey(target);
+    if(fixture!=null){
+      for(final item in _matches){if(MayaMatchDekhoMatch.fixtureKey(Uri.parse(item.url))==fixture)return item;}
+    }
     for(final item in _streams){if(Uri.tryParse(item.url)==target)return item;}
     return null;
   }
@@ -413,7 +416,7 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
   }
   Future<void> _loadMatchChannels(WebViewController controller,int generation)async{
     try{
-      for(var i=0;i<5&&_current(generation);i++){
+      for(var i=0;i<10&&_current(generation);i++){
         var channels=await _readChannels(controller);
         if(!_current(generation))return;
         if(channels.isNotEmpty){
