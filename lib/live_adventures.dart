@@ -11,6 +11,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 const _mint=Color(0xff00e676);
 const _bg=Color(0xff070a08);
 const _card=Color(0xff0e1511);
+const _languages=['Hindi','English','Tamil','Telugu','Bengali','Kannada','Malayalam','Marathi','Gujarati','Punjabi','Other','Unspecified'];
 const _adminEmail='mayajaalsupport@gmail.com';
 const _base='https://www.mayajaal.online/api/maya-live';
 bool _admin(User? u)=>u!=null&&u.emailVerified&&
@@ -42,14 +43,15 @@ Future<Map<String,dynamic>> _request(String method,{String id='',Map<String,dyna
   }finally{client.close();}
 }
 class _LiveStream{
-  const _LiveStream(this.id,this.title,this.url,this.poster,this.kind);
-  final String id,title,url,poster,kind;
+  const _LiveStream(this.id,this.title,this.url,this.poster,this.kind,this.language,this.event);
+  final String id,title,url,poster,kind,language,event;
+  String get groupKey=>event.isEmpty?id:event.toLowerCase();
   bool get isEmbed=>kind=='embed';
   static List<_LiveStream> read(Map<String,dynamic> data){
     final rows=data['streams'];
     if(rows is! List)return [];
     return rows.whereType<Map>().map((r)=>_LiveStream(
-      r['id']?.toString()??'',r['title']?.toString()??'Live',r['url']?.toString()??'',r['poster']?.toString()??'',r['kind']?.toString()??'stream'))
+      r['id']?.toString()??'',r['title']?.toString()??'Live',r['url']?.toString()??'',r['poster']?.toString()??'',r['kind']?.toString()??'stream',r['language']?.toString()??'Unspecified',r['event']?.toString()??''))
       .where((r)=>r.id.isNotEmpty&&_publicUrl(r.url,stream:!r.isEmbed)).toList();
   }
 }
@@ -92,6 +94,26 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   Timer? _timer;
   String? _uid;
   bool _initialOpened=false;
+  String _language='All';
+  List<String> get _availableLanguages=>['All',..._streams.map((s)=>s.language).toSet()];
+  List<_LiveStream> get _visibleStreams {
+    final groups= <String,_LiveStream>{};
+    for(final s in _streams){if(_language=='All'||s.language==_language)groups.putIfAbsent(s.groupKey,()=>s);}
+    return groups.values.toList();
+  }
+  Future<void> _watch(_LiveStream item) async {
+    final variants=_streams.where((s)=>s.groupKey==item.groupKey).toList();
+    _LiveStream? selected=item;
+    if(variants.length>1){
+      selected=await showModalBottomSheet<_LiveStream>(context:context,builder:(ctx)=>SafeArea(child:ListView(shrinkWrap:true,children:[
+        const ListTile(title:Text('Choose commentary language / channel',style:TextStyle(fontWeight:FontWeight.bold))),
+        for(final s in variants)ListTile(leading:const Icon(Icons.language,color:_mint),title:Text(s.language),subtitle:Text(s.title),trailing:const Icon(Icons.play_arrow),onTap:()=>Navigator.pop(ctx,s)),
+      ])));
+    }
+    if(!mounted||selected==null)return;
+    final chosen=selected;
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>chosen.isEmbed?_LiveWebPlayer(chosen):_LivePlayer(chosen)));
+  }
   _LiveStream? get _initialMatch{
     final target=Uri.tryParse(widget.initialLink);
     if(target==null||widget.initialLink.isEmpty)return null;
@@ -114,11 +136,11 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     try{
       final data=await _request('GET');
       if(mounted&&FirebaseAuth.instance.currentUser?.uid==_uid){
-        setState((){_streams=_LiveStream.read(data);_serverAdmin=data['admin']==true;_error=null;});
+        setState((){_streams=_LiveStream.read(data);if(!_availableLanguages.contains(_language))_language='All';_serverAdmin=data['admin']==true;_error=null;});
         final match=_initialMatch;
         if(!_initialOpened&&match!=null&&ModalRoute.of(context)?.isCurrent==true){
           _initialOpened=true;
-          unawaited(Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>match.isEmbed?_LiveWebPlayer(match):_LivePlayer(match))));
+          unawaited(_watch(match));
         }
       }
     }catch(_){if(mounted)setState(()=>_error='Live service unavailable. Pull down to retry.');}
@@ -137,6 +159,9 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     body:RefreshIndicator(onRefresh:_refresh,color:_mint,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[
       Text('${_streams.length} live streams',style:const TextStyle(color:_mint,fontWeight:FontWeight.w700,fontSize:17)),
       const Text('Tap a live stream to watch directly • No countdown',style:TextStyle(color:Colors.white70,fontSize:12)),
+      if(_streams.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(vertical:10),child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
+        for(final lang in _availableLanguages)Padding(padding:const EdgeInsets.only(right:7),child:ChoiceChip(label:Text(lang),selected:_language==lang,onSelected:(_)=>setState(()=>_language=lang))),
+      ]))),
       if(_canAdmin)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:OutlinedButton.icon(onPressed:_manage,icon:const Icon(Icons.add),label:const Text('Admin Panel • Add live link'))),
       if(widget.initialLink.isNotEmpty&&!_loading&&_error==null&&_initialMatch==null)Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Text(_canAdmin?'This live link is not published. Open Admin Panel to review and publish an authorized player link.':'This live link has not been published by MayaJaal admin.',style:const TextStyle(color:Colors.white70))),
       if(_loading)const Padding(padding:EdgeInsets.all(32),child:Center(child:CircularProgressIndicator(color:_mint))),
@@ -144,13 +169,14 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       if(!_loading&&_streams.isEmpty&&_error==null)const Padding(padding:EdgeInsets.all(32),child:Center(child:Text('No live streams right now.'))),
       LayoutBuilder(builder:(context,box)=>GridView.builder(shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),
         gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:box.maxWidth>=650?3:2,crossAxisSpacing:10,mainAxisSpacing:12,childAspectRatio:1.05),
-        itemCount:_streams.length,itemBuilder:(context,i){final item=_streams[i];return InkWell(
-          key:ValueKey(item.id),onTap:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>item.isEmbed?_LiveWebPlayer(item):_LivePlayer(item))),
+        itemCount:_visibleStreams.length,itemBuilder:(context,i){final item=_visibleStreams[i];return InkWell(
+          key:ValueKey(item.id),onTap:()=>_watch(item),
           borderRadius:BorderRadius.circular(12),child:Container(decoration:BoxDecoration(color:_card,borderRadius:BorderRadius.circular(12)),
           clipBehavior:Clip.antiAlias,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             Expanded(child:_LivePoster(item)),
             Padding(padding:const EdgeInsets.all(9),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
-              Text(item.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
+              Text(item.event.isEmpty?item.title:item.event,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
+              Text(_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
               Text(Uri.parse(item.url).host,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white54,fontSize:11)),
             ])),
           ])));})),
@@ -162,10 +188,11 @@ class _LiveAdminScreen extends StatefulWidget{
   @override State<_LiveAdminScreen> createState()=>_LiveAdminScreenState();
 }
 class _LiveAdminScreenState extends State<_LiveAdminScreen>{
-  final _title=TextEditingController(),_url=TextEditingController(),_poster=TextEditingController();
+  final _title=TextEditingController(),_url=TextEditingController(),_poster=TextEditingController(),_event=TextEditingController();
+  String _language='Unspecified';
   List<_LiveStream> _rows=[];bool _busy=false,_authorized=false,_allowed=false;String? _error;
   @override void initState(){super.initState();_url.text=widget.initialLink;unawaited(_load());}
-  @override void dispose(){_title.dispose();_url.dispose();_poster.dispose();super.dispose();}
+  @override void dispose(){_title.dispose();_url.dispose();_poster.dispose();_event.dispose();super.dispose();}
   Future<void> _load()async{
     if(!_admin(FirebaseAuth.instance.currentUser)||_busy)return;
     setState(()=>_busy=true);
@@ -185,7 +212,7 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
     if(!_publicUrl(_url.text)||(_poster.text.trim().isNotEmpty&&!_publicUrl(_poster.text))){setState(()=>_error='Paste a public HTTPS live or approved web player link.');return;}
     setState(()=>_busy=true);
     try{
-      final data=await _request('POST',body:{'url':_url.text.trim(),'title':_title.text.trim(),'poster':_poster.text.trim(),'authorized':true});
+      final data=await _request('POST',body:{'url':_url.text.trim(),'title':_title.text.trim(),'poster':_poster.text.trim(),'event':_event.text.trim(),'language':_language,'authorized':true});
       if(mounted){
         setState((){_rows=_LiveStream.read(data);_title.clear();_url.clear();_poster.clear();_authorized=false;_error=null;});
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Live published. Viewers can play directly without a countdown.')));
@@ -216,10 +243,12 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
         const SizedBox(height:12),TextField(controller:_title,maxLength:120,decoration:const InputDecoration(labelText:'Live title')),
         TextField(controller:_url,keyboardType:TextInputType.url,decoration:InputDecoration(labelText:'Live link (HLS / DASH / approved web player)',suffixIcon:IconButton(onPressed:_paste,icon:const Icon(Icons.content_paste),tooltip:'Paste'))),
         TextField(controller:_poster,keyboardType:TextInputType.url,decoration:const InputDecoration(labelText:'Poster URL (optional)')),
+        TextField(controller:_event,maxLength:120,decoration:const InputDecoration(labelText:'Event / match name (optional)',helperText:'Use the same event name for alternate languages.')),
+        DropdownButtonFormField<String>(value:_language,decoration:const InputDecoration(labelText:'Commentary language'),items:_languages.map((l)=>DropdownMenuItem(value:l,child:Text(l))).toList(),onChanged:_busy?null:(v)=>setState(()=>_language=v??'Unspecified')),
         CheckboxListTile(value:_authorized,onChanged:_busy?null:(v)=>setState(()=>_authorized=v==true),title:const Text('I have permission to broadcast this stream to MayaJaal users.'),subtitle:const Text('Use public playback or provider-approved embed URLs, not private credentials.')),
         FilledButton(onPressed:_busy||!_authorized?null:_add,child:const Text('Publish live')),
         const SizedBox(height:20),Text('Published streams (${_rows.length})',style:const TextStyle(fontWeight:FontWeight.bold)),
-        for(final row in _rows)ListTile(title:Text(row.title),leading:const Icon(Icons.play_arrow_rounded,color:_mint),trailing:IconButton(tooltip:'Remove live',onPressed:_busy?null:()=>_remove(row),icon:const Icon(Icons.delete_outline))),
+        for(final row in _rows)ListTile(title:Text(row.title),subtitle:Text(row.language),leading:const Icon(Icons.play_arrow_rounded,color:_mint),trailing:IconButton(tooltip:'Remove live',onPressed:_busy?null:()=>_remove(row),icon:const Icon(Icons.delete_outline))),
       ]else if(!_busy)const Text('Admin access is unavailable.'),
     ]));
 }
