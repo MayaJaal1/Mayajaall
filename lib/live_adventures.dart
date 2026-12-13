@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,20 +8,12 @@ import 'package:http/http.dart' as http;
 import 'package:video_player/video_player.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
+import 'maya_matchdekho_live.dart';
 
 const _mint=Color(0xff00e676);
 const _bg=Color(0xff070a08);
 const _card=Color(0xff0e1511);
 const _languages=['Hindi','English','Tamil','Telugu','Bengali','Kannada','Malayalam','Marathi','Gujarati','Punjabi','Other','Unspecified'];
-// Admin review queue: user-supplied page URLs, not verified live streams.
-const _matchPageDrafts=<Map<String,String>>[
-  {'title':'Australia vs New Zealand','url':'https://matchdekho.in/live/aus-vs-nz'},
-  {'title':'South Africa vs Bangladesh','url':'https://matchdekho.in/live/sa-vs-ban'},
-  {'title':'ILT','url':'https://matchdekho.in/live/ilt'},
-  {'title':'BBL','url':'https://matchdekho.in/live/bbl'},
-  {'title':'India vs South Africa','url':'https://matchdekho.in/live/ind-vs-sa'},
-  {'title':'India vs Sri Lanka','url':'https://matchdekho.in/live/ind-vs-srl'},
-];
 const _adminEmail='mayajaalsupport@gmail.com';
 const _base='https://www.mayajaal.online/api/maya-live';
 bool _admin(User? u)=>u!=null&&u.emailVerified&&
@@ -53,15 +46,19 @@ Future<Map<String,dynamic>> _request(String method,{String id='',Map<String,dyna
 }
 class _LiveStream{
   const _LiveStream(this.id,this.title,this.url,this.poster,this.kind,this.language,this.event);
+  factory _LiveStream.matchDekho(MayaMatchDekhoMatch match) => _LiveStream(
+    match.page.toString(),match.title,match.page.toString(),match.poster,'matchdekho','',match.title,
+  );
   final String id,title,url,poster,kind,language,event;
-  String get groupKey=>event.isEmpty?id:event.toLowerCase();
-  bool get isEmbed=>kind=='embed';
+  String get groupKey=>isMatchDekho||event.isEmpty?id:event.toLowerCase();
+  bool get isMatchDekho=>kind=='matchdekho';
+  bool get isEmbed=>kind=='embed'||isMatchDekho;
   static List<_LiveStream> read(Map<String,dynamic> data){
     final rows=data['streams'];
     if(rows is! List)return [];
     return rows.whereType<Map>().map((r)=>_LiveStream(
       r['id']?.toString()??'',r['title']?.toString()??'Live',r['url']?.toString()??'',r['poster']?.toString()??'',r['kind']?.toString()??'stream',r['language']?.toString()??'Unspecified',r['event']?.toString()??''))
-      .where((r)=>r.id.isNotEmpty&&_publicUrl(r.url,stream:!r.isEmbed)).toList();
+      .where((r)=>!r.isMatchDekho&&r.id.isNotEmpty&&_publicUrl(r.url,stream:!r.isEmbed)).toList();
   }
 }
 class _LiveBrand extends StatelessWidget{
@@ -98,16 +95,22 @@ class LiveAdventuresScreen extends StatefulWidget{
 }
 class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindingObserver{
   List<_LiveStream> _streams=[];
+  List<_LiveStream> _matches=[];
   bool _loading=true,_busy=false,_serverAdmin=false;
-  String? _error;
+  String? _error,_matchError;
   Timer? _timer;
   String? _uid;
   bool _initialOpened=false;
   String _language='All';
   List<String> get _availableLanguages=>['All',..._streams.map((s)=>s.language).toSet()];
   List<_LiveStream> get _visibleStreams {
-    final groups= <String,_LiveStream>{};
-    for(final s in _streams){if(_language=='All'||s.language==_language)groups.putIfAbsent(s.groupKey,()=>s);}
+    final groups= <String,_LiveStream>{if(_language=='All')for(final match in _matches)match.groupKey:match};
+    for(final s in _streams){
+      if(_language!='All'&&s.language!=_language)continue;
+      final source=MayaMatchDekhoMatch.watchPage(Uri.tryParse(s.url));
+      if(source!=null&&groups.containsKey(source.toString()))continue;
+      groups.putIfAbsent(s.groupKey,()=>s);
+    }
     return groups.values.toList();
   }
   Future<void> _watch(_LiveStream item) async {
@@ -126,6 +129,8 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   _LiveStream? get _initialMatch{
     final target=Uri.tryParse(widget.initialLink);
     if(target==null||widget.initialLink.isEmpty)return null;
+    final matchPage=MayaMatchDekhoMatch.watchPage(target);
+    for(final item in _matches){if(Uri.parse(item.url)==matchPage)return item;}
     for(final item in _streams){if(Uri.tryParse(item.url)==target)return item;}
     return null;
   }
@@ -140,56 +145,76 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   }
   @override void dispose(){_timer?.cancel();WidgetsBinding.instance.removeObserver(this);super.dispose();}
   @override void didChangeAppLifecycleState(AppLifecycleState state){if(state==AppLifecycleState.resumed)unawaited(_refresh());}
-  Future<void> _refresh()async{
+  Future<void> _refresh({bool forceMatches=false})async{
     if(_busy)return;_busy=true;
+    try{
+      await Future.wait([_refreshDirectory(),_refreshMatches(forceMatches)]);
+    }finally{_busy=false;if(mounted)setState(()=>_loading=false);}
+  }
+  void _openInitialMatch(){
+    final match=_initialMatch;
+    if(!_initialOpened&&match!=null&&ModalRoute.of(context)?.isCurrent==true){
+      _initialOpened=true;
+      unawaited(_watch(match));
+    }
+  }
+  Future<void> _refreshDirectory()async{
     try{
       final data=await _request('GET');
       if(mounted&&FirebaseAuth.instance.currentUser?.uid==_uid){
         setState((){_streams=_LiveStream.read(data);if(!_availableLanguages.contains(_language))_language='All';_serverAdmin=data['admin']==true;_error=null;});
-        final match=_initialMatch;
-        if(!_initialOpened&&match!=null&&ModalRoute.of(context)?.isCurrent==true){
-          _initialOpened=true;
-          unawaited(_watch(match));
-        }
+        _openInitialMatch();
       }
     }catch(_){if(mounted)setState(()=>_error='Live service unavailable. Pull down to retry.');}
-    finally{_busy=false;if(mounted)setState(()=>_loading=false);}
+  }
+  Future<void> _refreshMatches(bool force)async{
+    try{
+      final matches=await MayaMatchDekhoFeed.shared.load(refresh:force);
+      if(!mounted)return;
+      setState((){_matches=matches.map(_LiveStream.matchDekho).toList();_matchError=null;});
+      _openInitialMatch();
+    }catch(_){
+      if(mounted)setState((){_matches=[];_matchError='MatchDekho could not refresh. Pull down to retry.';});
+    }
   }
   Future<void> _manage()async{
     if(!_canAdmin)return;
     await Navigator.of(context).push(MaterialPageRoute(builder:(_)=>_LiveAdminScreen(initialLink:_initialMatch==null?widget.initialLink:'')));
     if(mounted)await _refresh();
   }
-  @override Widget build(BuildContext context)=>Scaffold(backgroundColor:_bg,
+  @override Widget build(BuildContext context){
+    final visible=_visibleStreams;
+    return Scaffold(backgroundColor:_bg,
     appBar:AppBar(backgroundColor:_bg,title:const _LiveBrand(),actions:[
       if(_canAdmin)IconButton(tooltip:'Live admin panel',onPressed:_manage,icon:const Icon(Icons.admin_panel_settings_outlined,color:_mint)),
-      IconButton(tooltip:'Refresh',onPressed:_refresh,icon:const Icon(Icons.refresh)),
+      IconButton(tooltip:'Refresh',onPressed:()=>_refresh(forceMatches:true),icon:const Icon(Icons.refresh)),
     ]),
-    body:RefreshIndicator(onRefresh:_refresh,color:_mint,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[
-      Text('${_streams.length} live streams',style:const TextStyle(color:_mint,fontWeight:FontWeight.w700,fontSize:17)),
-      const Text('Tap a live stream to watch directly • No countdown',style:TextStyle(color:Colors.white70,fontSize:12)),
+    body:RefreshIndicator(onRefresh:()=>_refresh(forceMatches:true),color:_mint,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[
+      Text('${visible.length} live events',style:const TextStyle(color:_mint,fontWeight:FontWeight.w700,fontSize:17)),
       if(_streams.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(vertical:10),child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
         for(final lang in _availableLanguages)Padding(padding:const EdgeInsets.only(right:7),child:ChoiceChip(label:Text(lang),selected:_language==lang,onSelected:(_)=>setState(()=>_language=lang))),
       ]))),
       if(_canAdmin)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:OutlinedButton.icon(onPressed:_manage,icon:const Icon(Icons.add),label:const Text('Admin Panel • Add live link'))),
       if(widget.initialLink.isNotEmpty&&!_loading&&_error==null&&_initialMatch==null)Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Text(_canAdmin?'This live link is not published. Open Admin Panel to review and publish an authorized player link.':'This live link has not been published by MayaJaal admin.',style:const TextStyle(color:Colors.white70))),
-      if(_loading)const Padding(padding:EdgeInsets.all(32),child:Center(child:CircularProgressIndicator(color:_mint))),
-      if(_error!=null)Padding(padding:const EdgeInsets.all(16),child:Text(_error!)),
-      if(!_loading&&_streams.isEmpty&&_error==null)const Padding(padding:EdgeInsets.all(32),child:Center(child:Text('No live streams right now.'))),
+      if(_loading&&visible.isEmpty)const Padding(padding:EdgeInsets.all(32),child:Center(child:CircularProgressIndicator(color:_mint))),
+      if(_error!=null&&_matches.isEmpty)Padding(padding:const EdgeInsets.all(16),child:Text(_error!)),
+      if(_matchError!=null)Padding(padding:const EdgeInsets.all(16),child:Text(_matchError!)),
+      if(!_loading&&visible.isEmpty&&_error==null&&_matchError==null)const Padding(padding:EdgeInsets.all(32),child:Center(child:Text('No live streams right now.'))),
       LayoutBuilder(builder:(context,box)=>GridView.builder(shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),
         gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:box.maxWidth>=650?3:2,crossAxisSpacing:10,mainAxisSpacing:12,childAspectRatio:1.05),
-        itemCount:_visibleStreams.length,itemBuilder:(context,i){final item=_visibleStreams[i];return InkWell(
+        itemCount:visible.length,itemBuilder:(context,i){final item=visible[i];return InkWell(
           key:ValueKey(item.id),onTap:()=>_watch(item),
           borderRadius:BorderRadius.circular(12),child:Container(decoration:BoxDecoration(color:_card,borderRadius:BorderRadius.circular(12)),
           clipBehavior:Clip.antiAlias,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             Expanded(child:_LivePoster(item)),
             Padding(padding:const EdgeInsets.all(9),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
               Text(item.event.isEmpty?item.title:item.event,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
-              Text(_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
+              Text(item.isMatchDekho?'Choose language or channel':_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
               Text(Uri.parse(item.url).host,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white54,fontSize:11)),
             ])),
           ])));})),
     ])));
+  }
 }
 class _LiveAdminScreen extends StatefulWidget{
   const _LiveAdminScreen({this.initialLink=''});
@@ -292,27 +317,6 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
         FilledButton(onPressed:_busy||!_authorized?null:_add,child:const Text('Publish live')),
         OutlinedButton.icon(onPressed:_busy||!_authorized?null:_bulk,icon:const Icon(Icons.playlist_add),label:const Text('Import channel list from clipboard')),
         const Text('Supports authorized JSON channel lists with url, title, event and language.',style:TextStyle(color:Colors.white70,fontSize:12)),
-        const SizedBox(height:20),
-        const Text('Match page drafts (6)',style:TextStyle(fontWeight:FontWeight.bold,color:_mint)),
-        const Text('Review these supplied page links. They are not verified streams and are not visible to viewers until an authorized player is published.',style:TextStyle(color:Colors.white70,fontSize:12)),
-        for(final draft in _matchPageDrafts)ListTile(
-          contentPadding:EdgeInsets.zero,
-          leading:const Icon(Icons.sports_cricket,color:_mint),
-          title:Text(draft['title']!),
-          subtitle:Text(draft['url']!,maxLines:1,overflow:TextOverflow.ellipsis),
-          trailing:TextButton(onPressed:_busy?null:(){
-            setState((){
-              _url.text=draft['url']!;
-              _title.text=draft['title']!;
-              _event.text=draft['title']!;
-              _poster.clear();
-              _language='Unspecified';
-              _authorized=false;
-              _error=null;
-            });
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Draft loaded. Verify the player and distribution permission before publishing.')));
-          },child:const Text('Review')),
-        ),
         const SizedBox(height:20),Text('Published streams (${_rows.length})',style:const TextStyle(fontWeight:FontWeight.bold)),
         for(final row in _rows)ListTile(title:Text(row.title),subtitle:Text(row.language),leading:const Icon(Icons.play_arrow_rounded,color:_mint),trailing:IconButton(tooltip:'Remove live',onPressed:_busy?null:()=>_remove(row),icon:const Icon(Icons.delete_outline))),
       ]else if(!_busy)const Text('Admin access is unavailable.'),
@@ -359,8 +363,7 @@ class _LivePlayerState extends State<_LivePlayer> with WidgetsBindingObserver{
   ]));
 }
 
- // Provider-approved web players retain the provider's own playback controls.
- // No stream extraction, injected JS, credentials, or proxying.
+// The provider's page owns playback. MatchDekho channels use its public buttons.
 class _LiveWebPlayer extends StatefulWidget {
   const _LiveWebPlayer(this.stream);
   final _LiveStream stream;
@@ -369,9 +372,12 @@ class _LiveWebPlayer extends StatefulWidget {
 }
 class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObserver {
   WebViewController? _controller;
-  Timer? _timer;
+  Timer? _timer,_pageTimeout;
   String? _error;
   bool _loading=true,_removed=false,_checking=false;
+  bool _switchingChannel=false;
+  List<MayaMatchDekhoChannel> _channels=const [];
+  String? _preferredChannel;
   int _generation=0;
   @override
   void initState(){
@@ -381,21 +387,67 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
     _timer=Timer.periodic(const Duration(seconds:15),(_)=>unawaited(_check()));
   }
   Future<void> _check() async {
-    if(_checking||_removed||!mounted)return;
+    if(_checking||_removed||!mounted||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
     _checking=true;
     try {
-      final data=await _request('GET');
-      if(mounted&&!_LiveStream.read(data).any((s)=>s.id==widget.stream.id&&s.url==widget.stream.url)){
+      final available=widget.stream.isMatchDekho
+          ?(await MayaMatchDekhoFeed.shared.load()).any((match)=>match.page.toString()==widget.stream.url)
+          :_LiveStream.read(await _request('GET')).any((s)=>s.id==widget.stream.id&&s.url==widget.stream.url);
+      if(mounted&&!available){
         _generation++;
-        setState((){_removed=true;_controller=null;_loading=false;_error='This live stream has ended or was removed.';});
+        _releasePage();
+        setState((){_removed=true;_loading=false;_error='This live stream has ended or was removed.';});
       }
     }catch(_){ }finally{_checking=false;}
+  }
+  void _releasePage(){
+    _pageTimeout?.cancel();
+    final controller=_controller;
+    _controller=null;
+    if(controller!=null)unawaited(controller.loadHtmlString('').catchError((Object _){}));
+  }
+  bool _current(int generation)=>mounted&&generation==_generation;
+  Future<List<MayaMatchDekhoChannel>> _readChannels(WebViewController controller,{int? select,bool chooseDefault=false})async{
+    final result=await controller.runJavaScriptReturningResult(mayaMatchDekhoChannelsScript(select:select,chooseDefault:chooseDefault));
+    return MayaMatchDekhoChannel.read(result);
+  }
+  Future<void> _loadMatchChannels(WebViewController controller,int generation)async{
+    try{
+      for(var i=0;i<5&&_current(generation);i++){
+        var channels=await _readChannels(controller);
+        if(!_current(generation))return;
+        if(channels.isNotEmpty){
+          final preferred=channels.where((channel)=>channel.name==_preferredChannel).firstOrNull;
+          channels=await _readChannels(controller,select:preferred?.index,chooseDefault:preferred==null);
+          if(_current(generation))setState(()=>_channels=channels);
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds:400));
+      }
+    }catch(_){}
+  }
+  Future<void> _selectChannel(MayaMatchDekhoChannel channel)async{
+    final controller=_controller;
+    if(controller==null||_switchingChannel||channel.selected)return;
+    final generation=_generation;
+    setState(()=>_switchingChannel=true);
+    try{
+      final channels=await _readChannels(controller,select:channel.index);
+      if(!_current(generation))return;
+      if(channels.any((item)=>item.index==channel.index&&item.selected))_preferredChannel=channel.name;
+      setState(()=>_channels=channels);
+    }catch(_){
+      if(_current(generation))ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Could not switch channel. Try again.')));
+    }finally{
+      if(_current(generation))setState(()=>_switchingChannel=false);
+    }
   }
   Future<void> _open() async {
     if(!mounted||_removed)return;
     final g=++_generation;
     final uri=Uri.parse(widget.stream.url);
-    setState((){_controller=null;_loading=true;_error=null;});
+    _releasePage();
+    setState((){_loading=true;_error=null;_channels=const [];_switchingChannel=false;});
     try {
       final controller=WebViewController();
       await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
@@ -407,19 +459,44 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
         onNavigationRequest:(request){
           final target=Uri.tryParse(request.url);
           if(!request.isMainFrame)return NavigationDecision.navigate;
+          if(widget.stream.isMatchDekho){
+            return MayaMatchDekhoMatch.watchPage(target)==uri?NavigationDecision.navigate:NavigationDecision.prevent;
+          }
           return target!=null&&target.scheme=='https'&&target.origin==uri.origin&&target.userInfo.isEmpty
               ?NavigationDecision.navigate:NavigationDecision.prevent;
         },
-        onPageFinished:(_){if(mounted&&g==_generation)setState(()=>_loading=false);},
+        onPageFinished:(url){
+          if(!_current(g)||_error!=null)return;
+          _pageTimeout?.cancel();
+          setState(()=>_loading=false);
+          if(widget.stream.isMatchDekho&&MayaMatchDekhoMatch.watchPage(Uri.tryParse(url))==uri){
+            unawaited(_loadMatchChannels(controller,g));
+          }
+        },
         onWebResourceError:(error){
-          if(mounted&&g==_generation&&error.isForMainFrame==true)setState((){_loading=false;_error='The provider page could not load. Retry.';});
+          if(_current(g)&&error.isForMainFrame==true){
+            _pageTimeout?.cancel();
+            setState((){_loading=false;_error='The provider page could not load. Retry.';});
+          }
         },
       ));
-      if(!mounted||g!=_generation)return;
+      if(!_current(g))return;
       setState(()=>_controller=controller);
+      if(widget.stream.isMatchDekho){
+        _pageTimeout=Timer(const Duration(seconds:18),(){
+          if(_current(g)&&_loading){
+            _generation++;
+            _releasePage();
+            setState((){_loading=false;_error='The provider page is taking too long. Retry.';});
+          }
+        });
+      }
       await controller.loadRequest(uri).timeout(const Duration(seconds:20));
     }catch(_){
-      if(mounted&&g==_generation)setState((){_loading=false;_error='Could not open this live player. Retry.';});
+      if(_current(g)){
+        _releasePage();
+        setState((){_loading=false;_error='Could not open this live player. Retry.';});
+      }
     }
   }
   @override
@@ -427,7 +504,8 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
     if(!mounted||_removed)return;
     if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){
       _generation++;
-      setState((){_controller=null;_loading=true;});
+      _releasePage();
+      setState((){_loading=true;_channels=const [];});
     }else if(state==AppLifecycleState.resumed&&_controller==null){
       unawaited(_check());
       unawaited(_open());
@@ -437,6 +515,7 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
   void dispose(){
     _generation++;
     _timer?.cancel();
+    _releasePage();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -454,6 +533,16 @@ class _LiveWebPlayerState extends State<_LiveWebPlayer> with WidgetsBindingObser
         if(_controller!=null)WebViewWidget(controller:_controller!),
         if(_loading)const IgnorePointer(child:Align(alignment:Alignment.topCenter,child:LinearProgressIndicator(color:_mint))),
       ])),
+      if(_channels.isNotEmpty&&_error==null)Padding(
+        padding:const EdgeInsets.fromLTRB(12,6,12,0),
+        child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
+          for(final channel in _channels)Padding(
+            padding:const EdgeInsets.only(right:8),
+            child:ChoiceChip(label:Text(channel.name),selected:channel.selected,
+              onSelected:_switchingChannel?null:(_)=>_selectChannel(channel)),
+          ),
+        ])),
+      ),
       Padding(padding:const EdgeInsets.all(12),child:Row(children:[
         const Text('LIVE',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold)),
         const SizedBox(width:10),

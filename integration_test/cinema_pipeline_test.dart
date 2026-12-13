@@ -13,6 +13,8 @@ import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_cinema_session.dart';
 import 'package:mayajaal/maya_cinema_episodes.dart';
 import 'package:mayajaal/maya_media_tracks.dart';
+import 'package:mayajaal/maya_matchdekho_live.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async {
   debugPrint('Cinema test lifecycle: ${WidgetsBinding.instance.lifecycleState}');
@@ -49,6 +51,42 @@ Future<void> verifyPlaying(WidgetTester tester,MayaCinemaSession session) async 
 void main() {
   final catalog=MayaCatalogSource.canonicalUri(MayaCatalogSource.base);
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('MatchDekho channel selection uses the rendered web player controls', (tester) async {
+    final controller = WebViewController();
+    final loaded = Completer<void>();
+    await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+    await controller.setNavigationDelegate(NavigationDelegate(onPageFinished: (_) {
+      if (!loaded.isCompleted) loaded.complete();
+    }));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WebViewWidget(controller: controller))));
+    await controller.loadHtmlString('''
+      <div id="channelsGrid">
+        <button data-index="0" aria-label="Hindi channel, currently selected" aria-pressed="true">Hindi</button>
+        <button data-index="1" aria-label="All Device channel" aria-pressed="false">All Device</button>
+        <button data-index="2" aria-label="English channel" aria-pressed="false">English</button>
+      </div>
+      <script>
+        document.getElementById('channelsGrid').addEventListener('click', event => {
+          const buttons = document.querySelectorAll('#channelsGrid button');
+          for (const button of buttons) {
+            button.setAttribute('aria-pressed', String(event.target === button));
+          }
+        });
+      </script>
+    ''');
+    await waitWithLiveFrames(tester, loaded.future, timeout: const Duration(seconds: 12));
+    Future<List<MayaMatchDekhoChannel>> select(String script) async {
+      final result = await waitWithLiveFrames(tester, controller.runJavaScriptReturningResult(script),
+          timeout: const Duration(seconds: 8));
+      return MayaMatchDekhoChannel.read(result);
+    }
+    final starting = await select(mayaMatchDekhoChannelsScript(chooseDefault: true));
+    expect(starting.singleWhere((channel) => channel.selected).name, 'All Device');
+    final changed = await select(mayaMatchDekhoChannelsScript(select: 2));
+    expect(changed.singleWhere((channel) => channel.selected).name, 'English');
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, timeout: const Timeout(Duration(seconds: 35)));
+
   testWidgets('rendered catalog follows public card routes and keeps their posters',(tester) async {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Checking public catalog cards'))));
     const home='https://7reels.cc/';
