@@ -177,6 +177,75 @@ void main() {
     expect(requests, [source]);
   });
 
+  test('MultiMovies replaces a failed backup and closes both slots on exit', () async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final active = <int>{};
+    final opened = <int>[];
+    final closed = <int>[];
+    final channels = <MethodChannel>[];
+    final started = List.generate(4, (_) => Completer<void>());
+    final stopped = Completer<void>();
+    var maximumActive = 0;
+    messenger.setMockMethodCallHandler(MayaCinemaSession.bridge, (call) async {
+      if (call.method == 'open') {
+        final id = opened.length + 1;
+        opened.add(id);
+        active.add(id);
+        if (active.length > maximumActive) maximumActive = active.length;
+        final channel = MethodChannel('mayajaal/cinema_source/$id');
+        channels.add(channel);
+        messenger.setMockMethodCallHandler(channel, (message) async {
+          if (message.method == 'start') started[id - 1].complete();
+          return null;
+        });
+        return id;
+      }
+      if (call.method == 'close') {
+        final id = (call.arguments as Map)['id'] as int;
+        closed.add(id);
+        active.remove(id);
+        if (closed.length == 3) stopped.complete();
+      }
+      return null;
+    });
+    addTearDown(() {
+      for (final channel in channels) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+      messenger.setMockMethodCallHandler(MayaCinemaSession.bridge, null);
+    });
+    final chips = List.generate(4, (index) => '''
+      <button class="server-chip" data-server-index="$index" data-url="https://server-$index.example/watch">
+        <span class="server-name">Mirror $index</span>
+      </button>
+    ''').join();
+    final repo = MayaCatalogRepository(persist: false, client: MockClient((_) async =>
+        cinemaResponse('<h1>Slow start fixture</h1><div id="playerServerGrid">$chips</div>', 200)));
+    final session = MayaCinemaSession.prepare(
+      Uri.https('m1.multimovies.bar', '/movie/slow-start-fixture'),
+      repository: repo, exclusive: true,
+    );
+    addTearDown(session.dispose);
+    await started[0].future.timeout(const Duration(seconds: 3));
+    expect(opened, [1]);
+    await started[1].future.timeout(const Duration(seconds: 4));
+    expect(opened, [1, 2]);
+    expect(active, {1, 2});
+    await messenger.handlePlatformMessage(
+      channels[1].name,
+      const StandardMethodCodec().encodeMethodCall(const MethodCall('sourceFailed')),
+      (_) {},
+    );
+    await started[2].future.timeout(const Duration(seconds: 3));
+    expect(opened, [1, 2, 3]);
+    expect(active, {1, 3});
+    session.dispose();
+    await stopped.future.timeout(const Duration(seconds: 3));
+    expect(active, isEmpty);
+    expect(closed, unorderedEquals([1, 2, 3]));
+    expect(maximumActive, 2);
+  });
+
   test('episode selection rejects another series and invalid advertised servers', () {
     final source = Uri.https('m1.multimovies.bar', '/series/example/season/2/episode/1');
     final markup = cinemaSeries.replaceFirst('</body>', '''

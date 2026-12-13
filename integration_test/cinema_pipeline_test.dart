@@ -103,21 +103,50 @@ void main() {
   // than depending on the availability of a third-party movie provider.
   // The Android WebView, native decoder, playback surface and audio track
   // assertions are still exercised by verifyPlaying.
-  testWidgets('a controlled movie source reaches the native decoder with audio',(tester) async {
+  testWidgets('a backup mirror reaches the native decoder while the first movie server stalls',(tester) async {
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Preparing movie fixture'))));
     const revision=String.fromEnvironment('MAYA_CINEMA_TEST_REV',defaultValue:'main');
     final video='https://raw.githubusercontent.com/MayaJaal1/Mayajaall/$revision/integration_test/assets/dual_audio.mp4';
     final source=catalog.resolve('/movie/maya-controlled-movie');
-    const frame='https://movie-fixture.maya-integration.invalid/player';
+    const stalled = 'https://slow-mirror.maya-integration.invalid/player';
+    const frame = 'https://movie-fixture.maya-integration.invalid/player';
+    const mirrors = '''
+      <div id="playerServerGrid">
+        <button class="server-chip" data-server-index="0" data-url="$stalled" onclick="selectMirror(this)">
+          <span class="server-name">Stalled fixture</span>
+        </button>
+        <button class="server-chip" data-server-index="1" data-url="$frame" onclick="selectMirror(this)">
+          <span class="server-name">Playable fixture</span>
+        </button>
+      </div>
+    ''';
     final repo=MayaCatalogRepository(persist:false,client:MockClient((request) async {
       if(request.url!=source)throw StateError('Unexpected movie fixture request: ${request.url}');
-      return http.Response('<h1 class="cinejoy-detail-title">Maya movie fixture</h1>'
-        '<div id="playerServerGrid"><button class="server-chip" data-server-index="0" data-url="$frame">'
-        '<span class="server-name">Test fixture</span></button></div>',200);
+      return http.Response('<h1 class="cinejoy-detail-title">Maya movie fixture</h1>$mirrors', 200);
     }));
     final session=MayaCinemaSession.prepare(source,force:true,repository:repo,
       debugMinimumDuration:.25,debugDocuments:{
-        source.toString():'<html><body><iframe src="$frame"></iframe></body></html>',
+        source.toString(): '''
+          <html><body>
+            <script>
+              function selectMirror(button) {
+                document.querySelectorAll('.server-chip').forEach(chip =>
+                  chip.classList.toggle('active', chip === button));
+                document.getElementById('mainPlayerIframe').src = button.dataset.url;
+              }
+              function openPlayer() {
+                document.getElementById('cinejoyPlayerArea').style.display = 'block';
+                selectMirror(document.querySelector('.server-chip'));
+              }
+            </script>
+            <button class="cinejoy-btn-play" onclick="openPlayer()">Play</button>
+            <div id="cinejoyPlayerArea" style="display:none">
+              <iframe id="mainPlayerIframe"></iframe>
+              $mirrors
+            </div>
+          </body></html>
+        ''',
+        stalled: '<html><body>Waiting for video</body></html>',
         frame:'<html><body><video autoplay muted preload="auto" src="$video"></video></body></html>',
       });
     addTearDown(session.dispose);

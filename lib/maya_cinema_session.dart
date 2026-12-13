@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'maya_catalog_data.dart';
 import 'maya_catalog_player_script.dart';
+import 'maya_cinema_episodes.dart';
 import 'maya_cinema_links.dart';
 import 'maya_cinema_media.dart';
 import 'maya_cinema_observer.dart';
@@ -38,6 +39,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
   static final _sessions = <String, MayaCinemaSession>{};
   static final _workingServers=<String,String>{};
+  static final _titleServers = <String, ({String name, DateTime at})>{};
   static final _serverTiming=<String,({int ms,DateTime at})>{};
   static String _timingKey(Uri source,MayaCatalogServer server)=>'${source.host}|${server.name}|${server.index}';
   static void _recordServer(Uri source,MayaCatalogServer server,int elapsed,{bool failed=false}) {
@@ -54,11 +56,14 @@ class MayaCinemaSession with WidgetsBindingObserver {
   /// Keep the normal fallback order, trying the last successful source first.
   /// Nightflix's third advertised server passed the public playback check;
   /// its first two returned explicit player and upstream errors.
-  static List<MayaCatalogServer> orderedServers(Uri source,List<MayaCatalogServer> servers,{String? lastWorking}) {
+  static List<MayaCatalogServer> orderedServers(Uri source,List<MayaCatalogServer> servers,{String? lastWorking, String? titleServer}) {
     bool preferred(MayaCatalogServer server)=>lastWorking!=null?server.name==lastWorking:
       source.host=='nightflix.st'&&server.index==2;
     final indexed=servers.asMap().entries.toList();
     indexed.sort((a,b){
+      if ((a.value.name == titleServer) != (b.value.name == titleServer)) {
+        return a.value.name == titleServer ? -1 : 1;
+      }
       final x=_recentTiming(source,a.value),y=_recentTiming(source,b.value);
       if(x!=null&&y!=null&&x!=y)return x.compareTo(y);
       // Treat an unmeasured server as a possible fallback rather than
@@ -72,9 +77,12 @@ class MayaCinemaSession with WidgetsBindingObserver {
     return indexed.map((e)=>e.value).toList();
   }
   static MayaCinemaSession prepare(Uri source, {bool force = false, MayaCatalogRepository? repository,
-      Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage='', bool exclusive=false, Set<String> skipHosts=const {}}) {
-    if (exclusive || skipHosts.isNotEmpty) {
-      final session=MayaCinemaSession._(source,repository ?? MayaCatalogRepository.shared,debugDocuments,debugMinimumDuration,audioLanguage:audioLanguage,skipHosts:skipHosts);
+      Map<String,String>? debugDocuments, double? debugMinimumDuration,String audioLanguage='', bool exclusive=false,
+      Set<String> skipHosts=const {}, bool allowSlowerServers = false}) {
+    if (exclusive || skipHosts.isNotEmpty || allowSlowerServers) {
+      final session = MayaCinemaSession._(source, repository ?? MayaCatalogRepository.shared,
+        debugDocuments, debugMinimumDuration, audioLanguage: audioLanguage, skipHosts: skipHosts,
+        allowSlowerServers: allowSlowerServers);
       WidgetsBinding.instance.addObserver(session);
       unawaited(session._start());
       return session;
@@ -90,9 +98,11 @@ class MayaCinemaSession with WidgetsBindingObserver {
     unawaited(session._start());
     return session;
   }
-  MayaCinemaSession._(this.source, this.repository, this._debugDocuments, this._debugMinimum,{this.audioLanguage='', this.skipHosts=const {}});
+  MayaCinemaSession._(this.source, this.repository, this._debugDocuments, this._debugMinimum,
+    {this.audioLanguage = '', this.skipHosts = const {}, this.allowSlowerServers = false});
   final String audioLanguage;
   final Set<String> skipHosts;
+  final bool allowSlowerServers;
   String get cacheKey=>source.toString()+'|audio='+audioLanguage;
   final Uri source;
   final MayaCatalogRepository repository;
@@ -119,8 +129,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   MayaCatalogDetail? detail;
   bool _disposed = false, _claimed = false;
   bool _failed = false;
-  int? _nativeId;
-  MethodChannel? _channel;
+  final _serverAttempts = <_MayaCinemaServerAttempt>{};
   String _context = '';
   // Consume errors even if a user leaves the countdown before opening playback.
   void _fail(Object error, [StackTrace? stack]) {
@@ -187,11 +196,16 @@ class MayaCinemaSession with WidgetsBindingObserver {
     } catch (error, stack) {
       if (!_disposed) _fail(error, stack);
     } finally {
-      await _closeNative();
+      await _cancelServerAttempts();
     }
   }
   Future<void> _attempt(MayaCatalogDetail data) async {
-      final choices = orderedServers(data.title.uri,data.servers,lastWorking:_workingServers[data.title.uri.host]);
+      final titleKey = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
+      final remembered = _titleServers[titleKey];
+      final choices = orderedServers(data.title.uri, data.servers,
+        lastWorking: _workingServers[data.title.uri.host],
+        titleServer: remembered != null && DateTime.now().difference(remembered.at) < const Duration(hours: 2)
+            ? remembered.name : null);
       if (!data.browserPlayback || data.servers.any((s) => s.direct)) {
         Object? rejectedFile;
         final files = MayaCinemaLinkResolver.playableFiles([
@@ -211,31 +225,95 @@ class MayaCinemaSession with WidgetsBindingObserver {
           throw rejectedFile ?? const MayaCinemaSourceException('A playable file is not available for this title right now.');
         }
       }
-      Object? failure;
       final attempts = choices.isEmpty ? <MayaCatalogServer?>[null] : choices.cast<MayaCatalogServer?>();
-      for (final choice in attempts) {
+      await _attemptBrowser(data, attempts, titleKey);
+  }
+
+  Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
+    final overlap = servers.length > 1 && MayaCatalogSource.sameOrigin(data.title.uri);
+    final remaining = servers.iterator;
+    final running = <_MayaCinemaServerAttempt, Future<_MayaCinemaAttemptResult>>{};
+    Object? failure;
+
+    void startNext() {
+      if (_disposed || !remaining.moveNext()) return;
+      final attempt = _MayaCinemaServerAttempt(remaining.current);
+      _serverAttempts.add(attempt);
+      running[attempt] = _observe(attempt, data, quick: overlap).then(
+        (media) => (attempt: attempt, media: media, error: null),
+        onError: (Object error, StackTrace _) => (attempt: attempt, media: null, error: error),
+      );
+    }
+
+    final backup = Completer<_MayaCinemaAttemptResult?>();
+    final timer = overlap ? Timer.periodic(const Duration(seconds: 2), (timer) {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+      timer.cancel();
+      backup.complete(null);
+    }) : null;
+    var canStartBackup = overlap;
+    if (overlap) status.value = 'Finding a working video server…';
+    startNext();
+    try {
+      while (!_disposed && running.isNotEmpty) {
+        final outcome = await Future.any<_MayaCinemaAttemptResult?>([
+          ...running.values,
+          if (canStartBackup) backup.future,
+        ]);
         if (_disposed) return;
-        final clock=Stopwatch()..start();
+        if (outcome == null) {
+          canStartBackup = false;
+          startNext();
+          continue;
+        }
+
+        final attempt = outcome.attempt;
+        running.remove(attempt);
+        final server = attempt.server;
         try {
-          final found = await _observe(choice, data);
-          if (_disposed) return;
-          await _resolved(found);
-          if(choice!=null&&!_disposed){_recordServer(data.title.uri,choice,clock.elapsedMilliseconds);_workingServers[data.title.uri.host]=choice.name;}
+          final media = outcome.media;
+          if (media == null) throw outcome.error!;
+          _context = attempt.takeContext();
+          await _resolved(media, onPrepared: () {
+            if (server != null) {
+              _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds);
+              _workingServers[data.title.uri.host] = server.name;
+              _titleServers.remove(titleKey);
+              _titleServers[titleKey] = (name: server.name, at: DateTime.now());
+              if (_titleServers.length > 128) _titleServers.remove(_titleServers.keys.first);
+            }
+            unawaited(_cancelServerAttempts());
+          });
           return;
         } catch (error) {
-          if(_disposed)return;
+          if (_disposed) return;
           failure = error;
-          if(choice!=null)_recordServer(data.title.uri,choice,clock.elapsedMilliseconds,failed:true);
-          if(kDebugMode)debugPrint('Cinema source ${source.host}: ${error is MayaCinemaSourceException?error.message:error.runtimeType}');
+          if (server != null) {
+            _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds, failed: true);
+            if (_titleServers[titleKey]?.name == server.name) _titleServers.remove(titleKey);
+          }
+          if (kDebugMode) debugPrint('Cinema source ${source.host}: ${error is MayaCinemaSourceException ? error.message : error.runtimeType}');
+        } finally {
+          _serverAttempts.remove(attempt);
+          await attempt.close();
         }
+        startNext();
       }
-      throw failure ?? const MayaCinemaSourceException('No playable stream was returned by this title.');
+      if (!_disposed) throw failure ?? const MayaCinemaSourceException('No playable stream was returned by this title.');
+    } finally {
+      timer?.cancel();
+      await _cancelServerAttempts();
+    }
   }
-  Future<MayaCinemaMedia> _observe(MayaCatalogServer? server, MayaCatalogDetail data) async {
-    await _closeNative();
-    if(_disposed)throw const MayaCinemaSourceException('Video preparation was closed.');
-    status.value='Connecting to ${server?.name??'video source'}…';
-    final found = Completer<MayaCinemaMedia>();
+
+  Future<MayaCinemaMedia> _observe(_MayaCinemaServerAttempt attempt, MayaCatalogDetail data, {required bool quick}) async {
+    if (_disposed) throw const MayaCinemaSourceException('Video preparation was closed.');
+    final server = attempt.server;
+    if (!quick) status.value = 'Connecting to ${server?.name ?? 'video source'}…';
+    final found = attempt.result;
+    // The user can leave before Android finishes opening the WebView.
+    unawaited(found.future.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     bool checking = false;
     final page = MayaCatalogProviders.playbackPage(data.title.uri);
     final minimum = kDebugMode && _debugMinimum != null ? _debugMinimum! : 120.0;
@@ -249,15 +327,16 @@ class MayaCinemaSession with WidgetsBindingObserver {
       'serverOrigins': data.servers.map((s) => s.uri.origin).toSet().toList(),
       if (kDebugMode && _debugDocuments != null) 'debugDocuments': _debugDocuments,
     });
-    if (id == null || _disposed) {
-      if (id != null) await bridge.invokeMethod<void>('close', {'id': id});
+    attempt.nativeId = id;
+    if (id == null || attempt.closed) {
+      await attempt.closeBrowser();
       throw const MayaCinemaSourceException('Video preparation was closed.');
     }
-    _nativeId = id;
-    final channel = MethodChannel('mayajaal/cinema_source/$id');_channel = channel;
+    final channel = MethodChannel('mayajaal/cinema_source/$id');
+    attempt.channel = channel;
     channel.setMethodCallHandler((call) async {
-      if (_disposed || found.isCompleted) return;
-      if (call.method == 'status') { status.value = '${call.arguments}'; return; }
+      if (attempt.closed || found.isCompleted) return;
+      if (call.method == 'status') { if (!quick) status.value = '${call.arguments}'; return; }
       if(call.method=='diagnostic'){if(kDebugMode)debugPrint('Cinema: ${call.arguments}');return;}
       if(call.method=='sourceFailed'){
         found.completeError(const MayaCinemaSourceException('This server is unavailable. Trying another source.'));
@@ -265,46 +344,53 @@ class MayaCinemaSession with WidgetsBindingObserver {
         found.completeError(MayaCinemaSourceException(call.arguments == 'protected'
           ? 'This source requires protected playback.' : 'The video source could not connect.'));
       } else if (call.method == 'media' && !checking) {
+        final event = call.arguments;
+        final context = event is Map ? (event['context']?.toString() ?? '') : '';
+        attempt.context = context;
         final candidate = MayaCinemaMedia.fromEvent(call.arguments, minimumDuration: minimum);
         if (candidate == null) return;
         checking = true;
         try {
-          status.value = 'Checking video and audio…';
-          final context = '${(call.arguments as Map)['context'] ?? ''}';
+          if (!quick) status.value = 'Checking video and audio…';
           MayaCinemaMedia checked;
           if (context.isNotEmpty) {
             final raw = await bridge.invokeMapMethod<String,dynamic>('probe', {'context':context,'url':candidate.url.toString()}).timeout(const Duration(seconds:12));
             final address = Uri.tryParse('${raw?['url'] ?? ''}');
             if (!MayaCinemaMedia.publicHttps(address)) throw const MayaCinemaSourceException('Invalid video response.');
-            _context = context;
             checked = MayaCinemaMedia(url:address!,headers:Map<String,String>.from(raw?['headers'] ?? {}),
               format:'${raw?['format'] ?? ''}',duration:candidate.duration,
               fileSizeBytes: (raw?['fileSizeBytes'] as num?)?.toInt() ?? 0);
           } else { checked = await MayaCinemaProbe.verify(candidate); }
-          if (!found.isCompleted && !_disposed) found.complete(checked);
+          if (!found.isCompleted && !attempt.closed) found.complete(checked);
         } catch (error) {
           if(kDebugMode)debugPrint('Cinema probe ${candidate.url.host}: ${error.runtimeType}');
-          if (!found.isCompleted) await channel.invokeMethod<void>('rejectMedia', candidate.url.toString());
+          if (!found.isCompleted && !attempt.closed) {
+            await channel.invokeMethod<void>('rejectMedia', candidate.url.toString()).catchError((Object _) {});
+          }
         } finally { checking = false; }
       }
     });
-    await channel.invokeMethod<void>('start');
     var activeTicks = 0;
     final deadline = Timer.periodic(const Duration(milliseconds:250), (timer) {
       if (found.isCompleted) { timer.cancel(); return; }
       final lifecycle=WidgetsBinding.instance.lifecycleState;
-      if (_disposed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= 72)) {
+      final limit = quick && !allowSlowerServers && !checking ? 44 : 72;
+      if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
       }
     });
-    return found.future.whenComplete(deadline.cancel);
+    try {
+      await channel.invokeMethod<void>('start');
+      return await found.future;
+    } finally {
+      deadline.cancel();
+      await attempt.closeBrowser();
+    }
   }
-  Future<void> _resolved(MayaCinemaMedia value) async {
+  Future<void> _resolved(MayaCinemaMedia value, {VoidCallback? onPrepared}) async {
     if (_disposed) return;
     resolved = value;
     status.value = 'Buffering your video…';
-    await _closeNative();
-    if(_disposed)return;
     _buffered = _prebuffer(value);
     try { await _buffered; }
     catch (_) {
@@ -314,12 +400,11 @@ class MayaCinemaSession with WidgetsBindingObserver {
       _buffered=null;
       final context = _context;
       _context = '';
-      if (context.isNotEmpty) {
-        unawaited(bridge.invokeMethod<void>('forget', {'context': context}).catchError((Object _) {}));
-      }
+      unawaited(_forgetContext(context));
       rethrow;
     }
     if (!_disposed && !_media.isCompleted) {
+      onPrepared?.call();
       final source = detail?.title.uri;
       final video = _controller?.videoPlayerController?.value;
       final size = video?.size;
@@ -365,19 +450,65 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final controller = _controller;_controller=null;
     return controller;
   }
-  Future<void> _closeNative() async {
-    final id = _nativeId;_nativeId=null;
-    _channel?.setMethodCallHandler(null);_channel=null;
-    if (id != null) { try { await bridge.invokeMethod<void>('close',{'id':id}); } catch (_) {} }
+  static Future<void> _forgetContext(String context) async {
+    if (context.isEmpty) return;
+    try { await bridge.invokeMethod<void>('forget', {'context': context}); } catch (_) {}
+  }
+  Future<void> _cancelServerAttempts() async {
+    final attempts = _serverAttempts.toList();
+    _serverAttempts.clear();
+    await Future.wait(attempts.map((attempt) => attempt.close()));
   }
   void dispose() {
     if (_disposed) return;_disposed=true;
     WidgetsBinding.instance.removeObserver(this);
     _fail(const MayaCinemaSourceException('Video preparation closed.'));
     _controller?.dispose(forceDispose:true);_controller=null;
-    unawaited(_closeNative());
-    if (_context.isNotEmpty) unawaited(bridge.invokeMethod<void>('forget',{'context':_context}).catchError((Object _) {}));
+    unawaited(_cancelServerAttempts());
+    unawaited(_forgetContext(_context));
+    _context = '';
     if (identical(_sessions[cacheKey],this)) _sessions.remove(cacheKey);
+  }
+}
+
+typedef _MayaCinemaAttemptResult = ({
+  _MayaCinemaServerAttempt attempt, MayaCinemaMedia? media, Object? error,
+});
+
+class _MayaCinemaServerAttempt {
+  _MayaCinemaServerAttempt(this.server);
+
+  final MayaCatalogServer? server;
+  final clock = Stopwatch()..start();
+  final result = Completer<MayaCinemaMedia>();
+  MethodChannel? channel;
+  int? nativeId;
+  String context = '';
+  bool closed = false;
+
+  String takeContext() {
+    final value = context;
+    context = '';
+    return value;
+  }
+
+  Future<void> closeBrowser() async {
+    final id = nativeId;
+    nativeId = null;
+    channel?.setMethodCallHandler(null);
+    channel = null;
+    if (id == null) return;
+    try { await MayaCinemaSession.bridge.invokeMethod<void>('close', {'id': id}); } catch (_) {}
+  }
+
+  Future<void> close() async {
+    if (closed) return;
+    closed = true;
+    if (!result.isCompleted) {
+      result.completeError(const MayaCinemaSourceException('Video preparation closed.'));
+    }
+    await closeBrowser();
+    await MayaCinemaSession._forgetContext(takeContext());
   }
 }
 

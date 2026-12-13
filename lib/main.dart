@@ -13306,7 +13306,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       if (_cinema) {
         // Resolve a fresh stream within the same player.
         _cinemaSession?.dispose();
-        _cinemaSession = MayaCinemaSession.prepare(Uri.parse(widget.sourcePageUrl),force:true,audioLanguage:_chosenAudio??'',exclusive:true);
+        _cinemaSession = MayaCinemaSession.prepare(
+          Uri.parse(widget.sourcePageUrl), force: true, audioLanguage: _chosenAudio ?? '',
+          exclusive: true, allowSlowerServers: !automatic,
+        );
         _qualityUrl = null;
       }
       if (_social) {

@@ -54,6 +54,7 @@ void main() {
                 'https://beta3.luxedrive.dad/file/ab45ab7db7169669',
           };
   final cases = {
+    'MultiMovies Colombiana': 'https://m1.multimovies.bar/movie/colombiana',
     'MultiMovies The Paradise': 'https://m1.multimovies.bar/movie/the-paradise-176946',
     ...relatedCases,
   };
