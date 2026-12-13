@@ -14801,7 +14801,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final check=widget.telegramDownloadAllowed;
       final uid=FirebaseAuth.instance.currentUser?.uid;
       final current=Uri.tryParse(_qualityUrl??widget.videoUrl);
-      if(check==null||uid==null||uid!=_watchOwner||current==null||current.scheme!='http'||current.host!='127.0.0.1'||_qualityChanging||_premiereChanging)return;
+      if(check==null||uid==null||uid!=_watchOwner||current==null||current.scheme!='http'||current.host!='127.0.0.1'||_qualityChanging||_premiereChanging){
+        _showFeedback('Telegram download unavailable for this video or account.');
+        return;
+      }
       try{
         if(!await check(_premiereEditionId)||!mounted||FirebaseAuth.instance.currentUser?.uid!=uid)throw StateError('Download unavailable');
         if(widget.telegramAdsAllowed)await MayaAds.videoTransition(context,placement:'before Telegram download',beforeDisplay:_pauseForDownloadAd);
@@ -14875,7 +14878,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         return;
       }
       final uid = FirebaseAuth.instance.currentUser?.uid;
-      if (uid == null) return;
+      if (uid == null) {
+        _showFeedback('Sign in to download this TeraBox file.');
+        return;
+      }
       await MayaAds.videoTransition(context, placement: 'before download',
         beforeDisplay: _pauseForDownloadAd);
       if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid ||
