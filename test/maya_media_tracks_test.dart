@@ -1,0 +1,47 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
+import 'package:mayajaal/maya_media_tracks.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('better_player_channel');
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+
+  test('native audio bridge returns every available language track', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'mayaGetAudioTracks');
+      expect(call.arguments, {'textureId': 42});
+      return [
+        {'renderer': 1, 'group': 0, 'track': 0, 'label': 'Hindi', 'language': 'hi', 'selected': true},
+        {'renderer': 1, 'group': 0, 'track': 1, 'label': 'English', 'language': 'en'},
+        {'renderer': 1, 'group': 0, 'track': 2, 'label': 'Tamil', 'language': 'ta'},
+      ];
+    });
+    final tracks = await MayaNativeMediaTracks.audio(42);
+    expect(tracks.map((track) => track.language).toList(), ['hi', 'en', 'ta']);
+    expect(tracks.map((track) => track.key).toSet().length, 3);
+    expect(tracks.first.selected, isTrue);
+  });
+
+  test('native audio selection sends the selected renderer group and track', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'mayaSelectAudioTrack');
+      expect(call.arguments, {'textureId': 42, 'renderer': 1, 'group': 0, 'track': 2});
+      return true;
+    });
+    const tamil = MayaNativeAudioTrack(renderer: 1, group: 0, track: 2, label: 'Tamil', language: 'ta');
+    expect(await MayaNativeMediaTracks.select(42, tamil), isTrue);
+  });
+
+  test('invalid track entries cannot become fake language choices', () {
+    expect(MayaNativeAudioTrack.fromMap({'renderer': -1, 'group': 0, 'track': 0}), isNull);
+    expect(MayaNativeAudioTrack.fromMap({'renderer': 1, 'group': 0, 'track': '2'}), isNull);
+    expect(MayaNativeAudioTrack.fromMap(null), isNull);
+  });
+}
