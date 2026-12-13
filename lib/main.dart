@@ -14825,7 +14825,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       try {
         final post = await MayaChannelsApi.request(_channelPostPath);
         final url = _mediaLink('${post['media'] ?? ''}');
-        if (url == null || !mounted) return;
+        if (url == null || !mounted) {
+          if (mounted) _showFeedback('This channel post has no downloadable media file.');
+          return;
+        }
         await MayaAds.videoTransition(
           context,
           placement: 'before download',
@@ -14902,7 +14905,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         url,
         widget.title,
         thumbnail: widget.thumbnailUrl,
-        headers: _openFile ? _playbackHeaders : const {},
+        headers: _playbackHeaders,
         verifiedFormat: _openFile ? _playbackFormat : '',
       ),
     );
