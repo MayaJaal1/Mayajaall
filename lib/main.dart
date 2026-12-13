@@ -12349,6 +12349,7 @@ Future<void> _mayaKeepAwake(bool enabled) async {
 }
 
 class NativeVideoPlayerScreen extends StatefulWidget {
+  final bool liveMode;
   final String videoUrl;
   final String title;
   final String uploader;
@@ -12381,6 +12382,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
 
   const NativeVideoPlayerScreen({
     super.key,
+    this.liveMode = false,
     required this.videoUrl,
     required this.title,
     required this.uploader,
@@ -12429,7 +12431,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool? _audioPresent;
   bool _audioRecoveryTried=false;
   Future<void> _saveWatchProgress({bool force=false}) async {
-    if(widget.privateTelegram || !_isInitialized || widget.sourcePageUrl.isEmpty || _duration<=Duration.zero)return;
+    if(widget.liveMode || widget.privateTelegram || !_isInitialized || widget.sourcePageUrl.isEmpty || _duration<=Duration.zero)return;
     final now=DateTime.now();
     if(!force && now.difference(_watchSavedAt)<const Duration(seconds:5))return;
     _watchSavedAt=now;
@@ -12808,12 +12810,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     if (_cinema) unawaited(_loadNextEpisode());
     if (widget.startFullscreen) WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)_toggleSmartFullscreen();});
-    if ((!widget.privateTelegram && !_channelVideo)||widget.telegramHistorySource.isNotEmpty) _loadUserPrefs();
-    if (!widget.privateTelegram||_premiereCommunity||widget.telegramReaction!=null) unawaited(_loadCommunity());
+    if (!widget.liveMode && ((!widget.privateTelegram && !_channelVideo)||widget.telegramHistorySource.isNotEmpty)) _loadUserPrefs();
+    if (!widget.liveMode && (!widget.privateTelegram||_premiereCommunity||widget.telegramReaction!=null)) unawaited(_loadCommunity());
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => unawaited(_startInitialPlayback()),
     );
-    if (widget.privateTelegram) {
+    if (widget.liveMode) {
+      // Live has no VOD metadata or related-video lookup.
+    } else if (widget.privateTelegram) {
       unawaited(_loadRelatedVideos());
     } else if (!_social && !_channelVideo && !_cinema && !_openFile) {
       _startStatsListeners();
@@ -12910,7 +12914,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _startInitialPlayback() async {
-    if(widget.privateTelegram){if(mounted&&_playbackAttempt==0)await _initVideo();return;}
+    if(widget.liveMode||widget.privateTelegram){if(mounted&&_playbackAttempt==0)await _initVideo();return;}
     final source=Uri.tryParse(widget.sourcePageUrl);
     final point=source==null?null:await MayaWatchProgress.episode(_watchOwner,source);
     if(_chosenAudio==null && source!=null)_chosenAudio=await MayaWatchProgress.audio(_watchOwner,source);
@@ -12980,7 +12984,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       'title':widget.title,'uploader':'Telegram','thumbnail':_telegramPoster,'streamUrl':'','time':DateTime.now().toIso8601String()};
   }
   Future<void> _recordStarted() async {
-    if (_recordedPlayback) return;
+    if (widget.liveMode || _recordedPlayback) return;
     _recordedPlayback = true;
     if (widget.privateTelegram) {
       if(widget.telegramHistorySource.isNotEmpty&&FirebaseAuth.instance.currentUser?.uid==_watchOwner){
@@ -13357,6 +13361,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _retryVideo({bool automatic = false}) async {
+    if (widget.liveMode) { await _initVideo(); return; }
     if (_refreshingSocialLink) return;
     _refreshingSocialLink = true;
     if (!automatic) {
@@ -13869,7 +13874,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final dataSource = BetterPlayerDataSource(
       BetterPlayerDataSourceType.network,
       realVideoUrl,
-      videoFormat: isHls ? BetterPlayerVideoFormat.hls : null,
+      liveStream: widget.liveMode,
+      videoFormat: isHls ? BetterPlayerVideoFormat.hls : (widget.liveMode && (_playbackFormat == 'dash' || stream.path.toLowerCase().endsWith('.mpd')) ? BetterPlayerVideoFormat.dash : null),
       headers: headers,
       useAsmsAudioTracks: !headers.containsKey(MayaCinemaSession.mediaHeader),
       bufferingConfiguration: const BetterPlayerBufferingConfiguration(
@@ -14214,7 +14220,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Slider(
+                          if (!widget.liveMode) Slider(
                             value:
                                 _position.inMilliseconds
                                     .toDouble()
@@ -14240,7 +14246,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                             children: [
                               Expanded(
                                 child: Text(
-                                  '${_formatDuration(_position)} / ${_formatDuration(_duration)}',
+                                  widget.liveMode ? '● LIVE' : '${_formatDuration(_position)} / ${_formatDuration(_duration)}',
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 11,
@@ -14383,6 +14389,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _seekTo(Duration position) async {
+    if (widget.liveMode) return;
     if (_resumeAdBusy) return;
     _resumeAdTimer?.cancel();
     _resumeAdPosition = null;
@@ -14761,6 +14768,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool _downloadOpening = false;
 
   Future<void> _startInAppDownload() async {
+    if (widget.liveMode) return;
     if (_downloadOpening || !mounted) return;
     _downloadOpening = true;
     try {
@@ -15114,7 +15122,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (_qualityChanging ||
         variant.url.toString() == (_qualityUrl ?? widget.videoUrl))
       return;
-    final position = _position;
+    final position = widget.liveMode ? Duration.zero : _position;
     final wasPlaying = _playing || _resumeAdPosition != null;
     _resumeAdTimer?.cancel();
     _resumeAdPosition = null;
@@ -15123,6 +15131,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final previousLabel = _selectedQuality;
     _qualityChanging = true;
     _qualityUrl = variant.url.toString();
+    if (widget.liveMode) _playbackFormat = variant.codec;
     _selectedQuality = variant.label;
     try {
       await _initVideo(startPosition: position, playWhenReady: wasPlaying);
@@ -15298,13 +15307,20 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           ),
           if (widget.onTelegramShare != null) IconButton(tooltip: 'Share video',
             icon: const Icon(Icons.share_outlined), onPressed: () => unawaited(widget.onTelegramShare!(context))),
-          if (!widget.privateTelegram) IconButton(
+          if (!widget.liveMode && !widget.privateTelegram) IconButton(
             onPressed: _shareVideoLink,
             icon: const Icon(Icons.share_outlined),
           ),
         ],
       ),
-      body: Column(
+      body: widget.liveMode ? Column(children: [
+        AspectRatio(aspectRatio: 16/9, child: _buildUnifiedPlayback()),
+        Expanded(child: ListView(padding: const EdgeInsets.all(16), children: [
+          const Text('● LIVE', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
+          Text(widget.title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          for (final variant in _activeVariants) ListTile(title: Text(variant.label), trailing: Icon(variant.url.toString() == (_qualityUrl ?? widget.videoUrl) ? Icons.check_circle : Icons.play_arrow), onTap: () => unawaited(_switchQuality(variant))),
+        ])),
+      ]) : Column(
         children: [
           SizedBox(
             height: (MediaQuery.of(context).size.width*9/16).clamp(180.0,MediaQuery.of(context).size.height*.40).toDouble(),
