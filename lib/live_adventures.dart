@@ -117,6 +117,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     ]),
     body:RefreshIndicator(onRefresh:_refresh,color:_mint,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[
       Text('${_streams.length} live streams',style:const TextStyle(color:_mint,fontWeight:FontWeight.w700,fontSize:17)),
+      const Text('Tap a live stream to watch directly • No countdown',style:TextStyle(color:Colors.white70,fontSize:12)),
       if(_canAdmin)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:OutlinedButton.icon(onPressed:_manage,icon:const Icon(Icons.add),label:const Text('Admin Panel • Add live link'))),
       if(_loading)const Padding(padding:EdgeInsets.all(32),child:Center(child:CircularProgressIndicator(color:_mint))),
       if(_error!=null)Padding(padding:const EdgeInsets.all(16),child:Text(_error!)),
@@ -128,7 +129,10 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
           borderRadius:BorderRadius.circular(12),child:Container(decoration:BoxDecoration(color:_card,borderRadius:BorderRadius.circular(12)),
           clipBehavior:Clip.antiAlias,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             Expanded(child:_LivePoster(item)),
-            Padding(padding:const EdgeInsets.all(9),child:Text(item.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700))),
+            Padding(padding:const EdgeInsets.all(9),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+              Text(item.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
+              Text(Uri.parse(item.url).host,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white54,fontSize:11)),
+            ])),
           ])));})),
     ])));
 }
@@ -148,14 +152,24 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
     catch(_){if(mounted)setState(()=>_error='Could not load admin panel.');}
     finally{if(mounted)setState(()=>_busy=false);}
   }
-  Future<void> _paste()async{final data=await Clipboard.getData(Clipboard.kTextPlain);if(mounted&&data?.text!=null)_url.text=data!.text!.trim();}
+  Future<void> _paste()async{
+    final data=await Clipboard.getData(Clipboard.kTextPlain);
+    if(!mounted||data?.text==null)return;
+    final value=data!.text!.trim();
+    _url.text=value;
+    setState(()=>_error=_publicUrl(value,stream:true)?null:'This is a webpage, not a direct live stream. Use an authorized HTTPS HLS (.m3u8) or DASH (.mpd) playback URL.');
+  }
   Future<void> _add()async{
     if(_busy||!_allowed||!_admin(FirebaseAuth.instance.currentUser)||!_authorized)return;
     if(!_publicUrl(_url.text,stream:true)||(_poster.text.trim().isNotEmpty&&!_publicUrl(_poster.text))){setState(()=>_error='Paste a public HTTPS .m3u8 or .mpd link.');return;}
     setState(()=>_busy=true);
     try{
       final data=await _request('POST',body:{'url':_url.text.trim(),'title':_title.text.trim(),'poster':_poster.text.trim(),'authorized':true});
-      if(mounted)setState((){_rows=_LiveStream.read(data);_title.clear();_url.clear();_poster.clear();_authorized=false;_error=null;});
+      if(mounted){
+        setState((){_rows=_LiveStream.read(data);_title.clear();_url.clear();_poster.clear();_authorized=false;_error=null;});
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Live published. Viewers can play directly without a countdown.')));
+        Navigator.of(context).pop();
+      }
     }catch(e){if(mounted)setState(()=>_error=e is StateError?e.message.toString():'Could not publish.');}
     finally{if(mounted)setState(()=>_busy=false);}
   }
@@ -177,6 +191,7 @@ class _LiveAdminScreenState extends State<_LiveAdminScreen>{
       if(_error!=null)Padding(padding:const EdgeInsets.all(8),child:Text(_error!,style:const TextStyle(color:Colors.redAccent))),
       if(_allowed)...[
         const Text('Publish a live stream',style:TextStyle(fontSize:20,fontWeight:FontWeight.w800,color:_mint)),
+        const SizedBox(height:12),const Text('Published links appear in MayaJaal Live for signed-in users. Live playback opens directly, without the 10-second page.',style:TextStyle(color:Colors.white70)),
         const SizedBox(height:12),TextField(controller:_title,maxLength:120,decoration:const InputDecoration(labelText:'Live title')),
         TextField(controller:_url,keyboardType:TextInputType.url,decoration:InputDecoration(labelText:'Public HLS / DASH live link',suffixIcon:IconButton(onPressed:_paste,icon:const Icon(Icons.content_paste),tooltip:'Paste'))),
         TextField(controller:_poster,keyboardType:TextInputType.url,decoration:const InputDecoration(labelText:'Poster URL (optional)')),
