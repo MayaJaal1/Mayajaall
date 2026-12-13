@@ -118,7 +118,7 @@ class MayaPlaybackSources {
     int priority(String host) {
       final normalized = host.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
       if (normalized.contains('cineverse')) return 0;
-      if (normalized.contains('vdrift')) return 1;
+      if (normalized.contains('vidrift') || normalized.contains('vdrift')) return 1;
       return 2;
     }
     order.sort((a, b) {
