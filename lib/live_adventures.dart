@@ -79,8 +79,10 @@ class _LivePoster extends StatelessWidget{
       child:Padding(padding:EdgeInsets.symmetric(horizontal:7,vertical:4),child:Text('LIVE',style:TextStyle(fontSize:11,fontWeight:FontWeight.bold,color:Colors.white))))),
   ]);
 }
+bool isMayaLivePageLink(Uri uri)=>_publicUrl(uri.toString())&&uri.pathSegments.isNotEmpty&&uri.pathSegments.first.toLowerCase()=='live';
 class LiveAdventuresScreen extends StatefulWidget{
-  const LiveAdventuresScreen({super.key});
+  const LiveAdventuresScreen({super.key,this.initialLink=''});
+  final String initialLink;
   @override State<LiveAdventuresScreen> createState()=>_LiveAdventuresState();
 }
 class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindingObserver{
@@ -89,6 +91,13 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   String? _error;
   Timer? _timer;
   String? _uid;
+  bool _initialOpened=false;
+  _LiveStream? get _initialMatch{
+    final target=Uri.tryParse(widget.initialLink);
+    if(target==null||widget.initialLink.isEmpty)return null;
+    for(final item in _streams){if(Uri.tryParse(item.url)==target)return item;}
+    return null;
+  }
   bool get _canAdmin=>_serverAdmin&&_admin(FirebaseAuth.instance.currentUser);
   @override void initState(){
     super.initState();WidgetsBinding.instance.addObserver(this);
@@ -104,13 +113,20 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     if(_busy)return;_busy=true;
     try{
       final data=await _request('GET');
-      if(mounted&&FirebaseAuth.instance.currentUser?.uid==_uid)setState((){_streams=_LiveStream.read(data);_serverAdmin=data['admin']==true;_error=null;});
+      if(mounted&&FirebaseAuth.instance.currentUser?.uid==_uid){
+        setState((){_streams=_LiveStream.read(data);_serverAdmin=data['admin']==true;_error=null;});
+        final match=_initialMatch;
+        if(!_initialOpened&&match!=null&&ModalRoute.of(context)?.isCurrent==true){
+          _initialOpened=true;
+          unawaited(Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>match.isEmbed?_LiveWebPlayer(match):_LivePlayer(match))));
+        }
+      }
     }catch(_){if(mounted)setState(()=>_error='Live service unavailable. Pull down to retry.');}
     finally{_busy=false;if(mounted)setState(()=>_loading=false);}
   }
   Future<void> _manage()async{
     if(!_canAdmin)return;
-    await Navigator.of(context).push(MaterialPageRoute(builder:(_)=>const _LiveAdminScreen()));
+    await Navigator.of(context).push(MaterialPageRoute(builder:(_)=>_LiveAdminScreen(initialLink:_initialMatch==null?widget.initialLink:'')));
     if(mounted)await _refresh();
   }
   @override Widget build(BuildContext context)=>Scaffold(backgroundColor:_bg,
@@ -122,6 +138,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       Text('${_streams.length} live streams',style:const TextStyle(color:_mint,fontWeight:FontWeight.w700,fontSize:17)),
       const Text('Tap a live stream to watch directly • No countdown',style:TextStyle(color:Colors.white70,fontSize:12)),
       if(_canAdmin)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:OutlinedButton.icon(onPressed:_manage,icon:const Icon(Icons.add),label:const Text('Admin Panel • Add live link'))),
+      if(widget.initialLink.isNotEmpty&&!_loading&&_error==null&&_initialMatch==null)Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Text(_canAdmin?'This live link is not published. Open Admin Panel to review and publish an authorized player link.':'This live link has not been published by MayaJaal admin.',style:const TextStyle(color:Colors.white70))),
       if(_loading)const Padding(padding:EdgeInsets.all(32),child:Center(child:CircularProgressIndicator(color:_mint))),
       if(_error!=null)Padding(padding:const EdgeInsets.all(16),child:Text(_error!)),
       if(!_loading&&_streams.isEmpty&&_error==null)const Padding(padding:EdgeInsets.all(32),child:Center(child:Text('No live streams right now.'))),
@@ -140,13 +157,14 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     ])));
 }
 class _LiveAdminScreen extends StatefulWidget{
-  const _LiveAdminScreen();
+  const _LiveAdminScreen({this.initialLink=''});
+  final String initialLink;
   @override State<_LiveAdminScreen> createState()=>_LiveAdminScreenState();
 }
 class _LiveAdminScreenState extends State<_LiveAdminScreen>{
   final _title=TextEditingController(),_url=TextEditingController(),_poster=TextEditingController();
   List<_LiveStream> _rows=[];bool _busy=false,_authorized=false,_allowed=false;String? _error;
-  @override void initState(){super.initState();unawaited(_load());}
+  @override void initState(){super.initState();_url.text=widget.initialLink;unawaited(_load());}
   @override void dispose(){_title.dispose();_url.dispose();_poster.dispose();super.dispose();}
   Future<void> _load()async{
     if(!_admin(FirebaseAuth.instance.currentUser)||_busy)return;
