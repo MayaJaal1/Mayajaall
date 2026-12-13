@@ -13,7 +13,13 @@ class MayaPlaybackVariant {
   const MayaPlaybackVariant(this.label,this.url,{this.codec='',this.duration=Duration.zero,
     this.audioAvailable,this.width=0,this.height=0,this.sizeBytes=0,this.sizeIsEstimate=false});
   int get resolution => width>0 && height>0?(width<height?width:height):height;
-  // Only standalone video files qualify; DASH/HLS manifests and pending\n  // server-side quality routes are not complete playable files.\n  bool get completeFile {\n    final path = url.path.toLowerCase();\n    return const {'.mp4', '.m4v', '.mkv', '.webm'}.any(path.endsWith) &&\n        !path.contains('/q/local/') && !path.contains('/q/hls/');\n  }
+  // Only standalone video files qualify; DASH/HLS manifests and pending
+  // server-side quality routes are not complete playable files.
+  bool get completeFile {
+    final path = url.path.toLowerCase();
+    return const {'.mp4', '.m4v', '.mkv', '.webm'}.any(path.endsWith) &&
+        !path.contains('/q/local/') && !path.contains('/q/hls/');
+  }
   bool get compatibleVideo => RegExp(r'h264|avc',caseSensitive:false).hasMatch(codec);
 }
 
