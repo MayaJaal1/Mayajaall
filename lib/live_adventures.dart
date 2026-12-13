@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'maya_matchdekho_live.dart';
+import 'main.dart' show NativeVideoPlayerScreen;
+import 'maya_media_choices.dart';
 
 const _mint=Color(0xff00e676);
 const _bg=Color(0xff070a08);
@@ -131,18 +133,19 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     }
     if(!mounted||selected==null)return;
     final chosen=selected;
-    final route=MayaLivePlayer(
-        title:chosen.title,
-        sourceName:Uri.parse(chosen.url).host,
-        channels:chosen.isMatchDekho ? chosen.nativeChannels : (variants.isEmpty ? chosen.nativeChannels : [for(final variant in [chosen,...variants.where((v)=>v.id!=chosen.id)]) ...variant.nativeChannels]),
-        checkLive:()async{
-          if(chosen.isMatchDekho){
-            final matches=await MayaMatchDekhoFeed.shared.load();
-            return matches.any((match)=>match.page.toString()==chosen.url);
-          }
-          return _LiveStream.read(await _request('GET')).any((stream)=>stream.id==chosen.id);
-        },
-      );
+    final channels=chosen.isMatchDekho ? chosen.nativeChannels : [for(final variant in [chosen,...variants.where((v)=>v.id!=chosen.id)]) ...variant.nativeChannels];
+    if(channels.isEmpty){
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Authorized live stream unavailable.')));
+      return;
+    }
+    final first=channels.first;
+    final route=NativeVideoPlayerScreen(
+      liveMode:true, videoUrl:first.url.toString(), title:chosen.title,
+      uploader:Uri.parse(chosen.url).host, sourcePageUrl:'', videoId:chosen.id,
+      thumbnailUrl:chosen.poster, playbackFormat:first.format,
+      variants:[for(final c in channels) MayaPlaybackVariant(
+        c.language.isEmpty||c.language=='Unspecified'?c.name:'${c.language} · ${c.name}',c.url,codec:c.format)],
+    );
     await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>route));
   }
   _LiveStream? get _initialMatch{
