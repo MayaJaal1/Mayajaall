@@ -132,8 +132,13 @@ class MayaPlaybackSources {
 
   static String? primary(Iterable<String> hosts) {
     final order = preferred(hosts);
-    if (order.isEmpty || (_countsFor(order)[order.first] ?? 0) <= 0)
-      return null;
-    return order.first;
+    if (order.isEmpty) return null;
+    final counts = _countsFor(order);
+    // Preference alone is not evidence that a server has ever played.
+    // Choose the first preferred host with a confirmed successful start.
+    for (final host in order) {
+      if ((counts[host] ?? 0) > 0) return host;
+    }
+    return null;
   }
 }
