@@ -14769,11 +14769,21 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool _downloadOpening = false;
 
   Future<void> _startInAppDownload() async {
-    if (widget.liveMode) return;
-    if (_downloadOpening || !mounted) return;
+    if (!mounted || _downloadOpening) return;
+    if (widget.liveMode) {
+      _showFeedback('Live streams cannot be downloaded');
+      return;
+    }
     _downloadOpening = true;
     try {
       await _startInAppDownloadImpl();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Download could not start. Please retry or choose another source.')),
+        );
+      }
+      debugPrint('MayaJaal download failed: ${error.runtimeType}');
     } finally {
       _downloadOpening = false;
       if (mounted) _queueAdResume();
