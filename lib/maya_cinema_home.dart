@@ -100,6 +100,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
           final title = _visibleItems[index];
           return _MayaDoomPageMotion(index:80+index,child:SizedBox(key:ValueKey(title.uri),width:118,child:InkWell(borderRadius:BorderRadius.circular(13),
             onTap:()=>_mayaOpenCatalogTitle(context, title),
+            onLongPress:()=>_mayaCatalogShareSheet(context,title.uri,title.title),
             child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
               ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:118,height:161,child:_MayaPoster(
                 thumb:title.poster,title:title.title,isSmall:false,sourceUrl:title.uri.toString(),
@@ -203,6 +204,7 @@ class _MayaCinemaOrbitState extends State<MayaCinemaOrbit>
             behavior: HitTestBehavior.opaque,
             onHorizontalDragUpdate: (details) => setState(() => _drag += details.delta.dx / (box.maxWidth * 2)),
             onTap: () => _mayaOpenCatalogTitle(context, item),
+            onLongPress: () => _mayaCatalogShareSheet(context,item.uri,item.title),
             child: Semantics(button: true, label: item.title, child: Container(width: 58, height: 87,
               decoration: BoxDecoration(borderRadius: BorderRadius.circular(9), boxShadow: const [BoxShadow(color: Colors.black87, blurRadius: 10, offset: Offset(0, 5))]),
               clipBehavior: Clip.antiAlias, child: _CinemaImage(url: item.poster))),

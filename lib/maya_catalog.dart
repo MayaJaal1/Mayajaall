@@ -459,6 +459,7 @@ class _CinemaPoster extends StatelessWidget {
   Widget build(BuildContext context) => InkWell(
     borderRadius: BorderRadius.circular(14),
     onTap: () => _mayaOpenCatalogTitle(context, item, repository: repository),
+    onLongPress: () => _mayaCatalogShareSheet(context, item.uri, item.title),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Expanded(child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
@@ -856,7 +857,7 @@ Future<({Uri url, bool eligible})> mayaCreateCatalogReferral(Uri source) async {
   final response = await _mayaCatalogRequest(user, (token) =>
     http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
       headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json',
-        'X-Maya-Catalog-Rewards': '1'},
+        'X-Maya-Catalog-Rewards': '1', 'X-Maya-Post-Links': '1'},
       body: jsonEncode({'source': source.toString()})).timeout(const Duration(seconds: 15)));
   String errorCode = '';
   try {
@@ -887,14 +888,24 @@ Future<({Uri url, bool eligible})> mayaCreateCatalogReferral(Uri source) async {
   final data = jsonDecode(response.body);
   if (data is! Map || data['success'] != true) throw const HttpException('Referral service unavailable.');
   final link = Uri.tryParse(data['url']?.toString() ?? '');
-  if (link == null || link.host != 'www.mayajaal.online' || !_mayaCatalogReferralLink(link)) {
-    throw const HttpException('Invalid referral link.');
-  }
-  final signed = _isMayaCatalogAlias(link) || _mayaCatalogReferralLink(link, hostedOnly: true);
-  if (TeraBoxResolver.isTeraBoxLink(source.toString()) && !_isMayaCatalogAlias(link)) {
+  if (link == null || !mayaFullPostLink(link)) {
     throw const FormatException('MayaJaal short-link service is temporarily unavailable. Please retry.');
   }
-  return (url: link, eligible: signed && data['earningsEnabled'] == true);
+  return (url: link, eligible: data['earningsEnabled'] == true);
+}
+
+// New shares must be usable directly by the bulk bot. Older formats are
+// still accepted as input by the deep-link and conversion handlers.
+bool mayaFullPostLink(Uri uri) => _isMayaCatalogAlias(uri) &&
+    uri.host == 'www.mayajaal.online' &&
+    RegExp(r'^9999999999\.[a-f0-9]{32}$').hasMatch(uri.queryParameters['t'] ?? '');
+
+Future<void> _mayaSharePremierePost(BuildContext context, Map row) async {
+  final id = row['id'];
+  if (row['draft'] == true || row['playbackAvailable'] != true ||
+      id is! String || !RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(id)) return;
+  await _mayaCatalogShareSheet(context, Uri.https('www.mayajaal.online','/premiere/$id'),
+      row['title']?.toString() ?? 'MayaJaal Premiere');
 }
 
 Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String title) async {
@@ -920,7 +931,9 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
         ? 'MayaJaal link copied. Verified views may earn.'
         : 'MayaJaal link copied.')));
     } else {
-      await Share.share('$title\n${referral.url}');
+      // A caption may itself contain the old owner's URL.
+      final label = title.replaceAll(RegExp(r'https?://\S+', caseSensitive: false), '').trim();
+      await Share.share('${label.isEmpty ? "MayaJaal" : label}\n${referral.url}');
     }
   } catch (error) {
     if (!context.mounted) return;
@@ -1534,6 +1547,7 @@ class _MayaPremiereEpisodesPageState extends State<_MayaPremiereEpisodesPage>{
             clipBehavior:Clip.antiAlias,
             color:AppThemes.kCardBg,
             child:InkWell(
+              onLongPress:sameAccount&&!_opening?()=>_mayaSharePremierePost(context,first):null,
               onTap:sameAccount&&_load.complete&&!_load.failed&&!_opening?()=>unawaited(_open(group)):null,
               child:Padding(padding:const EdgeInsets.all(10),child:Row(children:[
                 ClipRRect(borderRadius:BorderRadius.circular(10),child:SizedBox(width:108,height:72,child:Stack(fit:StackFit.expand,children:[
@@ -2050,6 +2064,7 @@ class _MayaTelegramCinemaCatalogState extends State<_MayaTelegramCinemaCatalog> 
       }
       final id=row['id'] as String,version=row['thumbnailVersion']?.toString()??'0';
       cards.add(SizedBox(key:ValueKey(id),width:width,child:InkWell(
+        onLongPress:row['draft']==true?null:()=>_mayaSharePremierePost(context,row),
         onTap:()=>_openTelegramNative(row),borderRadius:BorderRadius.circular(13),
         child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:width,height:height,child:Stack(fit:StackFit.expand,children:[
@@ -2298,6 +2313,7 @@ class _MayaPremiereShelfState extends State<_MayaPremiereShelf> with WidgetsBind
                   final transform=Matrix4.identity()..setEntry(3,2,.0015)..translate(0.0,wave*5.0)..rotateY(wave*.20)..scale(0.94+wave*.035);
                   return Transform(transform:transform,alignment:Alignment.center,child:child);
                 },child:Padding(padding:const EdgeInsets.only(right:8),child:Tooltip(message:row['title'] as String,child:InkWell(
+                  onLongPress:row['draft']==true?null:()=>_mayaSharePremierePost(context,row),
                   onTap:()=>_open(row),borderRadius:BorderRadius.circular(8),
                   child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(fit:StackFit.expand,children:[
                     const ColoredBox(color:AppThemes.kBg),
@@ -2700,7 +2716,7 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
           Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(category.$2,style:const TextStyle(color:Colors.white70,fontWeight:FontWeight.w600))),
           SizedBox(height:category.$1=='video'?145:260,child:ListView(scrollDirection:Axis.horizontal,children:[
             for(final row in rows.where((r)=>r['category']==category.$1))
-              Padding(padding:const EdgeInsets.only(right:10),child:SizedBox(width:125,child:InkWell(onTap:()=>_mayaOpenVerifiedPremiere(context,row,_uid!),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Padding(padding:const EdgeInsets.only(right:10),child:SizedBox(width:125,child:InkWell(onLongPress:()=>_mayaSharePremierePost(context,row),onTap:()=>_mayaOpenVerifiedPremiere(context,row,_uid!),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                 ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(children:[
                   _MayaOwnerCatalogThumb(uid:_uid!,id:row['id'] as String,row:row,version:row['thumbnailVersion']?.toString()??'0',ownerPreview:false,width:125,height:category.$1=='video'?72:187.5,fit:BoxFit.contain),
                   const Positioned(right:5,bottom:5,child:Icon(Icons.play_circle_fill,color:Colors.white,size:22)),

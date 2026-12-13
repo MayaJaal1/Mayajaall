@@ -652,26 +652,23 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     int message,
     Map<String, dynamic> post,
   ) async {
-    Uri? source;
-    for (final link in _messageLinks(post)) {
-      if (link.scheme == 'https' && link.port == 443 && !link.hasFragment &&
-          const {'www.mayajaal.online', 'mayajaal.online'}.contains(link.host) &&
-          RegExp(r'^/(?:cinema-share/[a-f0-9]{36}|v/[a-f0-9]{8}|premiere/[A-Za-z0-9_-]{1,100})$')
-            .hasMatch(link.path)) {
-        source = link;
-        break;
-      }
-    }
+    if (!_valid) throw StateError('Telegram session changed');
+    final video = _isVideo(post);
+    final links = _messageLinks(post).where(mayaVideoPostSource).toSet();
+    // A posted video should play the message itself. A single video link on
+    // a text/poster card is the playable source, not the surrounding caption.
+    Uri? source = !video && links.length == 1 ? links.single : null;
     if (source == null) {
       final telegramLink = await _telegramPostLink(chat, message);
       if (telegramLink.path.startsWith('/c/')) {
         final premiere = MayaTelegramUi.premierePostId(chat, message);
-        if (premiere == null) {
+        if (!video || premiere == null) {
           throw const FormatException('This post is members-only. You can copy its Telegram link.');
         }
         source = Uri.https('www.mayajaal.online', '/premiere/$premiere');
       } else {
-        source = telegramLink;
+        source = video ? telegramLink :
+            Uri.https('www.mayajaal.online', '/telegram-post${telegramLink.path}');
       }
     }
     if (!_valid) throw StateError('Telegram session changed');
@@ -682,7 +679,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
 
   Future<void> _copyVideoPostLink(BuildContext page, int chat, int message,
       Map<String, dynamic> post) async {
-    final shareTitle = _videoMedia(post)?['file_name']?.toString() ?? 'MayaJaal video';
+    final shareTitle = _videoMedia(post)?['file_name']?.toString() ?? 'MayaJaal post';
     final action = await showModalBottomSheet<String>(context: page, showDragHandle: true,
       builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
         ListTile(leading: const Icon(Icons.link_rounded), title: const Text('Copy MayaJaal link'),

@@ -15,7 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:handy_tdlib_next/handy_tdlib_next.dart' show TdPlugin;
 import 'package:path_provider/path_provider.dart';
-import 'main.dart' show NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, MayaDownload, MayaDownloadsScreen, MayaPublicDownloads, mayaTelegramLinkScreen, mayaTelegramCanOpenLink, mayaTelegramPostsDeleted, mayaCreateCatalogReferral, mayaShowGramNotice, mayaClearGramNotice;
+import 'main.dart' show NativeVideoPlayerScreen, StreamPreviewScreen, AppThemes, MayaDownloads, MayaDownload, MayaDownloadsScreen, MayaPublicDownloads, mayaTelegramLinkScreen, mayaTelegramCanOpenLink, mayaTelegramPostsDeleted, mayaCreateCatalogReferral, mayaVideoPostSource, mayaShowGramNotice, mayaClearGramNotice;
 import 'maya_ads.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -353,6 +353,7 @@ Uri? mayaPremierePlaybackMessageUrl(Map data) {
 class MayaTelegramNativeScreen extends StatefulWidget {
   final String messageUrl, title, uid;
   final int? initialChatId;
+  final Uri? initialPostLink;
   final bool videosOnly, groupsOnly, premiereAds;
   final String? catalogReferral;
   final Future<String?> Function()? premierePoster;
@@ -364,7 +365,7 @@ class MayaTelegramNativeScreen extends StatefulWidget {
   final VoidCallback? onExit;
   final ValueChanged<bool>? onChatVisibilityChanged;
   const MayaTelegramNativeScreen({super.key, this.messageUrl='',
-    this.title='Telegram', required this.uid,this.initialChatId,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.premierePoster,this.premiereQuality = '',this.premiereInitialId='',this.premiereEditions=const [],this.premierePreviewRow=const {},this.preparePremiere,this.shareVideo,this.onExit,this.onChatVisibilityChanged});
+    this.title='Telegram', required this.uid,this.initialChatId,this.initialPostLink,this.videosOnly=false,this.groupsOnly=false,this.premiereAds=false,this.catalogReferral,this.premierePoster,this.premiereQuality = '',this.premiereInitialId='',this.premiereEditions=const [],this.premierePreviewRow=const {},this.preparePremiere,this.shareVideo,this.onExit,this.onChatVisibilityChanged});
   @override State<MayaTelegramNativeScreen> createState()=>_MayaTelegramNativeScreenState();
 }
 
@@ -1021,6 +1022,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         if(_browse) {
           await _restoreSearchPreferences();
           if(_valid)await _loadChats();
+          final postLink = MayaTelegramUi.postLink(widget.initialPostLink);
+          if (_valid && postLink != null && !postLink.path.startsWith('/c/') && !_openedNoticeChat) {
+            _openedNoticeChat = true;
+            await _openPostLinkOnce(postLink);
+          }
           final chatId=widget.initialChatId;
           if(_valid&&chatId!=null&&!_openedNoticeChat){
             _openedNoticeChat=true;
@@ -2500,8 +2506,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Change thumbnail'),
             onTap: () => Navigator.pop(sheet, 'cover')),
         if (text.isNotEmpty && saveable) ListTile(leading: const Icon(Icons.copy), title: const Text('Copy text'), onTap: () => Navigator.pop(sheet, 'copy')),
+        if (properties['can_get_link'] == true && properties['can_be_forwarded'] == true)
+          ListTile(leading: const Icon(Icons.share_outlined), title: const Text('Copy or share MayaJaal link'),
+            onTap: () => Navigator.pop(sheet, 'maya-post')),
         if (properties['can_get_link'] == true)
-          ListTile(leading: const Icon(Icons.link), title: const Text('Copy post link'),
+          ListTile(leading: const Icon(Icons.link), title: const Text('Copy Telegram post link'),
             onTap: () => Navigator.pop(sheet, 'post-link')),
         if (_isVideo(message) && saveable) ListTile(leading: const Icon(Icons.download), title: const Text('Download video'), onTap: () => Navigator.pop(sheet, 'download')),
         ListTile(leading: const Icon(Icons.add_reaction_outlined), title: const Text('React'), onTap: () => Navigator.pop(sheet, 'react')),
@@ -2516,6 +2525,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       switch (action) {
         case 'reply': setState(() => _replyTo = message);
         case 'copy': await Clipboard.setData(ClipboardData(text: text));
+        case 'maya-post': await _copyVideoPostLink(context, chat, id, message);
         case 'post-link':
           final link = await _telegramPostLink(chat, id);
           if (!_valid || _chatId != chat) return;

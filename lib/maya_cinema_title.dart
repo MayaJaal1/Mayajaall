@@ -148,6 +148,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     final watched=point!=null&&point.duration>Duration.zero?(point.position.inMilliseconds/point.duration.inMilliseconds).clamp(0.0,1.0).toDouble():0.0;
     return Padding(padding:const EdgeInsets.symmetric(horizontal:20,vertical:6),child:Material(color:AppThemes.kCardBg,
       borderRadius:BorderRadius.circular(15),child:InkWell(borderRadius:BorderRadius.circular(15),
+        onLongPress:()=>_mayaCatalogShareSheet(context,_playTarget(episode),'${_title.title} · S${episode.season} E${episode.number}'),
         onTap:_opening||_loading?null:()=>_play(episode),child:Padding(padding:const EdgeInsets.all(12),child:Row(children:[
           SizedBox(width:102,height:62,child:ClipRRect(borderRadius:BorderRadius.circular(10),child:Stack(fit:StackFit.expand,children:[
             _CinemaImage(url:episode.poster.isEmpty?_title.poster:episode.poster),

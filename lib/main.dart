@@ -4432,7 +4432,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (referralId != null) return '$kBackendBaseUrl/cinema-share/$referralId';
     if (MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri)) return uri.toString();
     final channelId = _mayaChannelId(uri);
-    if (channelId != null) return '$kBackendBaseUrl/channel/$channelId';
+    if (channelId != null) return mayaChannelPostLink(uri)
+        ? uri.toString() : '$kBackendBaseUrl/channel/$channelId';
     String videoId = '';
     final token = uri.queryParameters['t'] ?? uri.queryParameters['s'] ?? '';
 
@@ -8248,14 +8249,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     final telegramShare = widget.onTelegramShare;
     if (telegramShare != null) { await telegramShare(context); return; }
     final uri = Uri.tryParse(widget.targetUrl);
-    if (uri != null && (_isCinema || _mayaCatalogReferralLink(uri) ||
-        (_isTeraBox && _streamUrl.isNotEmpty && _resolveError.isEmpty))) {
+    if (uri != null && mayaVideoPostSource(uri)) {
       await _mayaCatalogShareSheet(context, uri, _videoTitle);
-      return;
-    }
-    if (uri != null && uri.scheme == 'https' && uri.userInfo.isEmpty &&
-        uri.port == 443 && !uri.hasFragment && _isMayaVideoLink(uri)) {
-      await Share.share('🚀 Watch this stream on MayaJaal:\n$uri');
       return;
     }
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -8522,6 +8517,40 @@ String? _mayaChannelId(Uri uri) {
       : null;
 }
 
+bool mayaChannelPostLink(Uri uri) =>
+    _mayaChannelId(uri) != null && uri.port == 443 && uri.userInfo.isEmpty &&
+    !uri.hasFragment && !uri.pathSegments.last.startsWith('join_') &&
+    uri.queryParametersAll.length == 1 && uri.queryParametersAll['post']?.length == 1 &&
+    RegExp(r'^(?:[a-f0-9]{32}|[a-f0-9]{64})$').hasMatch(uri.queryParameters['post'] ?? '');
+
+bool _mayaUploadPost(Uri uri) => _isMayaVideoLink(uri) &&
+    RegExp(r'^/v/[a-f0-9]{8}$').hasMatch(uri.path) &&
+    uri.queryParametersAll.length == 1 && uri.queryParametersAll['t']?.length == 1 &&
+    RegExp(r'^\d{9,12}\.[a-f0-9]{6,64}$').hasMatch(uri.queryParameters['t'] ?? '') &&
+    !_isMayaCatalogAlias(uri);
+
+bool mayaVideoPostSource(Uri uri) {
+  if (uri.scheme != 'https' || uri.userInfo.isNotEmpty || uri.port != 443 || uri.hasFragment) return false;
+  if (_mayaCatalogReferralLink(uri) || _mayaUploadPost(uri) || mayaChannelPostLink(uri) ||
+      MayaCatalogSource.isWatchUri(uri) || MayaOpenFileResolver.isShareUri(uri) ||
+      TeraBoxResolver.isTeraBoxLink(uri.toString())) return true;
+  if (uri.host == 'www.mayajaal.online' && !uri.hasQuery &&
+      RegExp(r'^/premiere/[A-Za-z0-9_-]{1,100}$').hasMatch(uri.path)) return true;
+  final host = uri.host.replaceFirst(RegExp(r'^(www|m)\.'), '');
+  switch (host) {
+    case 'youtube.com':
+      return uri.path == '/watch' && RegExp(r'^[\w-]{11}$').hasMatch(uri.queryParameters['v'] ?? '') ||
+          RegExp(r'^/(shorts|live)/[\w-]{11}/?$').hasMatch(uri.path);
+    case 'youtu.be': return RegExp(r'^/[\w-]{11}/?$').hasMatch(uri.path);
+    case 'instagram.com': return RegExp(r'^/(p|reel|tv)/[\w-]{3,64}/?$').hasMatch(uri.path);
+    case 'facebook.com':
+      return RegExp(r'^/watch/?$').hasMatch(uri.path) && RegExp(r'^\d{5,24}$').hasMatch(uri.queryParameters['v'] ?? '') ||
+          RegExp(r'^/(reel|[\w.\-]+/videos)/\d{5,24}/?$').hasMatch(uri.path);
+    case 'fb.watch': return RegExp(r'^/[\w-]{5,64}/?$').hasMatch(uri.path);
+    default: return false;
+  }
+}
+
 String? _mayaCatalogShareId(Uri? uri) {
   if (uri == null || uri.userInfo.isNotEmpty || uri.hasFragment) return null;
   if (uri.scheme == 'https' && uri.port == 443 &&
@@ -8593,6 +8622,17 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
         TeraBoxResolver.isTeraBoxLink(uri.toString())) {
       return (uri: uri, referral: data['rewardMode'] == 'catalog-watch' ? referral : null);
     }
+    final mode = data['playbackMode'];
+    if (data['source'] == raw && mayaVideoPostSource(uri) &&
+        ((mode == 'channel-post' && mayaChannelPostLink(uri)) ||
+         (mode == 'upload-post' && _mayaUploadPost(uri)) ||
+         (mode == 'social-post' && _isSocialLink(uri.toString())) ||
+         (mode == 'openfile-post' && MayaOpenFileResolver.isShareUri(uri)))) {
+      return (uri: uri, referral: data['rewardMode'] == 'catalog-watch' ? referral : null);
+    }
+    if (mode == 'telegram-post' && _mayaPublicTelegramPost(uri)) {
+      return (uri: Uri.https('www.mayajaal.online','/telegram-post${uri.path}'), referral: null);
+    }
     if (!MayaCatalogSource.isWatchUri(uri) && !_mayaPublicTelegramPost(uri)) {
       throw const HttpException('This source cannot be played in the app.');
     }
@@ -8606,10 +8646,20 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
         final (:uri, :referral) = snapshot.data!;
         final target = uri;
         final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (mayaChannelPostLink(target)) {
+          return MayaChannelPostEntry(source: target, shared: true, catalogReferral: referral);
+        }
+        if (uid != null && target.host == 'www.mayajaal.online' && target.path.startsWith('/telegram-post/')) {
+          return MayaTelegramNativeScreen(uid: uid, initialPostLink: Uri.https('t.me',target.path.substring('/telegram-post'.length)));
+        }
+        if (_isSocialLink(target.toString())) {
+          return MayaSocialMediaScreen(source: target, catalogReferral: referral);
+        }
         if (uid != null && target.host == 't.me' && (target.path.startsWith('/c/') || _mayaPublicTelegramPost(target))) {
           return MayaTelegramNativeScreen(uid: uid, messageUrl: target.toString(), title: 'Telegram video', videosOnly: true, catalogReferral: referral);
         }
-        if (TeraBoxResolver.isTeraBoxLink(target.toString()) ||
+        if (_mayaUploadPost(target) || MayaOpenFileResolver.isShareUri(target) ||
+            TeraBoxResolver.isTeraBoxLink(target.toString()) ||
             (referral != null && MayaCatalogSource.isWatchUri(target))) {
           return StreamPreviewScreen(key:ValueKey(target.toString()),targetUrl: target.toString(), catalogReferral: referral);
         }
@@ -8676,6 +8726,7 @@ Widget _mayaLinkScreen(String target) {
   if (MayaCatalogSource.isWatchUri(uri)) {
     return MayaCatalogDetailScreen(source: uri!);
   }
+  if (uri != null && mayaChannelPostLink(uri)) return MayaChannelPostEntry(source: uri);
   final id = uri == null ? null : _mayaChannelId(uri);
   return id == null
       ? StreamPreviewScreen(targetUrl: target)
@@ -9534,7 +9585,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
                 videoUrl: url.toString(),
                 title: '${p['text'] ?? p['filename'] ?? 'Video'}',
                 uploader: '${_channel['name']}',
-                sourcePageUrl: '$kBackendBaseUrl/channel/$_id?post=${p['id']}',
+                sourcePageUrl: '$kBackendBaseUrl/channel/${_channel['id'] ?? _id}?post=${p['id']}',
                 channelId: _id,
                 channelPostId: '${p['id']}',
                 videoId: '${p['id']}',
@@ -9592,7 +9643,18 @@ class _MayaChannelPageState extends State<MayaChannelPage>
     int? value,
   }) async {
     if (action == 'share') {
-      await Share.share('${post['text'] ?? ''}\n${_channel['link']}');
+      if (_channel['visibility'] != 'public' || _channel['sharing'] != true ||
+          post['unavailable'] == true) return;
+      final source = Uri.https('www.mayajaal.online', '/channel/${_channel['id'] ?? _id}',
+          {'post': '${post['id']}'});
+      final caption = '${post['text'] ?? ''}'.trim();
+      // Imported video posts may have only a permalink, with no local asset.
+      final links = RegExp(r'https://[^\s<>]+').allMatches(caption)
+          .map((m) => Uri.tryParse(m[0]!.replaceFirst(RegExp(r'[.,;!?)\]]+$'), '')))
+          .whereType<Uri>().where(mayaVideoPostSource).toSet();
+      await _mayaCatalogShareSheet(context,
+          post['kind'] != 'video' && links.length == 1 ? links.single : source,
+          caption.isNotEmpty ? caption : '${post['filename'] ?? _channel['name'] ?? 'Channel post'}');
       return;
     }
     if (action == 'translate') {
@@ -14551,25 +14613,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     SoundService.playClick();
     Haptic.light();
     final hostedReferral = Uri.tryParse(widget.sourcePageUrl);
-    if (hostedReferral != null && TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl)) {
+    if (!_channelVideo && hostedReferral != null && mayaVideoPostSource(hostedReferral)) {
       await _mayaCatalogShareSheet(context, hostedReferral, widget.title);
       return;
     }
-    if (hostedReferral != null && _mayaCatalogReferralLink(hostedReferral, hostedOnly: true)) {
-      // Re-convert with the signed-in creator rather than sharing another
-      // creator's attribution or incrementing a generic share counter.
-      await _mayaCatalogShareSheet(context, hostedReferral, widget.title);
-      return;
-    }
-    if (_cinema) {
-      final source = Uri.tryParse(widget.sourcePageUrl);
-      if (source == null || !MayaCatalogSource.isWatchUri(source)) {
-        _showFeedback('This title link is unavailable.');
-        return;
-      }
-      // Use the same authenticated, approved-title referral service as
-      // the title screen. Do not create earnings from a copy or share.
-      await _mayaCatalogShareSheet(context, source, widget.title);
+    if (_cinema || _openFile || _isMayaVideoLink(hostedReferral ?? Uri())) {
+      _showFeedback('This video link is unavailable.');
       return;
     }
     if (_channelVideo) {
@@ -14581,14 +14630,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           if (mounted) _showFeedback('Sharing is disabled for this channel.');
           return;
         }
-        await Share.share('${widget.title}\n${widget.sourcePageUrl}');
+        if (!mounted) return;
+        final post = Uri.https('www.mayajaal.online','/channel/${channel['id']}',
+            {'post': widget.channelPostId});
+        await _mayaCatalogShareSheet(context, post, widget.title);
       } catch (e) {
         if (mounted) _showFeedback(_channelError(e));
       }
-      return;
-    }
-    if (_openFile) {
-      await Share.share(widget.sourcePageUrl);
       return;
     }
     if (!_social && !_cinema) await FirebaseService.recordShare(widget.videoId);
@@ -17611,7 +17659,9 @@ class MayaSocialMediaScreen extends StatefulWidget {
     super.key,
     required this.source,
     this.showDownloads = false,
+    this.catalogReferral,
   });
+  final String? catalogReferral;
   final Uri source;
   final bool showDownloads;
   @override
@@ -17707,6 +17757,7 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
             builder:
                 (_) => NativeVideoPlayerScreen(
                   videoUrl: media.stream.toString(),
+                  catalogReferral: widget.catalogReferral,
                   title: media.title,
                   uploader: media.uploader,
                   sourcePageUrl: widget.source.toString(),
@@ -17914,6 +17965,11 @@ class _MayaSocialMediaScreenState extends State<MayaSocialMediaScreen> {
           '$_platform Preview',
           Icons.play_circle_outline_rounded,
         ),
+        actions: [
+          if (mayaVideoPostSource(widget.source)) IconButton(tooltip: 'Share MayaJaal link',
+            icon: const Icon(Icons.share_outlined),
+            onPressed: () => _mayaCatalogShareSheet(context, widget.source, '$_platform post')),
+        ],
       ),
       body: FutureBuilder<MayaResolvedMedia>(
         future: _media,
@@ -19856,7 +19912,9 @@ const mayaThemeColors = <String, Color>{
 };
 
 class MayaChannelPostEntry extends StatefulWidget {
-  const MayaChannelPostEntry({super.key, required this.source});
+  const MayaChannelPostEntry({super.key, required this.source, this.catalogReferral, this.shared = false});
+  final String? catalogReferral;
+  final bool shared;
   final Uri source;
   @override
   State<MayaChannelPostEntry> createState() => _MayaChannelPostEntryState();
@@ -19867,10 +19925,15 @@ class _MayaChannelPostEntryState extends State<MayaChannelPostEntry> {
   Future<List<Map<String, dynamic>>> _load() async {
     final id = Uri.encodeComponent(_mayaChannelId(widget.source)!);
     final post = Uri.encodeComponent(widget.source.queryParameters['post']!);
-    return Future.wait([
+    final rows = await Future.wait([
       MayaChannelsApi.request('/$id'),
       MayaChannelsApi.request('/$id/posts/$post'),
     ]);
+    if (rows[1]['unavailable'] == true || rows[1]['id'] != post ||
+        (widget.shared && (rows[0]['visibility'] != 'public' || rows[0]['sharing'] != true))) {
+      throw const HttpException('This post is no longer available.');
+    }
+    return rows;
   }
 
   @override
@@ -19880,7 +19943,12 @@ class _MayaChannelPostEntryState extends State<MayaChannelPostEntry> {
         builder: (context, snapshot) {
           if (snapshot.hasData) {
             final channel = snapshot.data![0], post = snapshot.data![1];
+            if (post['kind'] != 'video') {
+              return MayaChannelPage(channel: ChannelScreen.channels.child('${channel['id']}'),
+                  initialPostId: '${post['id']}');
+            }
             return NativeVideoPlayerScreen(
+              catalogReferral: widget.catalogReferral,
               videoUrl: '${post['media'] ?? ''}',
               title:
                   '${post['text'] ?? ''}'.isEmpty
