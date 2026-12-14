@@ -4,12 +4,18 @@ import 'package:http/testing.dart';
 import 'package:mayajaal/maya_media_choices.dart';
 
 void main(){
+  test('server-selected audible HLS master is retained for multi-language audio',(){
+    final hls=MayaPlaybackVariant('Adaptive',Uri.parse('https://cdn.example.com/master.m3u8'),codec:'h264 / aac',audioAvailable:true);
+    final mp4=MayaPlaybackVariant('720p',Uri.parse('https://cdn.example.com/movie.mp4'),codec:'h264 / aac',audioAvailable:true);
+    expect(MayaMediaChoices.preferred([hls,mp4],hls.url),same(hls));
+  });
+
   test('legacy portrait Instagram labels still choose the complete H264 AAC video',(){
     final complete=MayaPlaybackVariant('1280p',Uri.parse('https://www.mayajaal.online/social/q/file/complete.mp4'),
       codec:'h264 / aac',audioAvailable:MayaMediaChoices.audio({'codec':'h264 / aac'}));
     final adaptive=MayaPlaybackVariant('Original · 2560p',Uri.parse('https://www.mayajaal.online/social/q/local/mux/index.m3u8'),
       codec:'vp9 / mp4a.40.5',audioAvailable:true);
-    expect(MayaMediaChoices.preferred([adaptive,complete],adaptive.url),same(complete));
+    expect(MayaMediaChoices.preferred([adaptive,complete],null),same(complete));
   });
   test('portrait resolution uses the short edge and excludes explicit silent video',(){
     final audible=MayaPlaybackVariant('Original',Uri.parse('https://cdn.example.com/a.mp4'),
@@ -29,7 +35,7 @@ void main(){
     expect(dash.completeFile,isFalse);
     expect(route.completeFile,isFalse);
     expect(file.completeFile,isTrue);
-    expect(MayaMediaChoices.preferred([manifest,dash,file],manifest.url),same(file));
+    expect(MayaMediaChoices.preferred([manifest,dash,file],null),same(file));
   });
   test('file size uses the complete byte range total instead of the one-byte probe',(){
     final facts=MayaMediaFileFacts.fromHeaders({'content-type':'video/mp4','content-range':'bytes 0-0/6626296','content-length':'1'},206);
