@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mayajaal/main.dart' show mayaFullPostLink, mayaChannelPostLink,
+import 'package:mayajaal/main.dart' show mayaFullPostLink, mayaPostLinkVersion, mayaChannelPostLink,
     mayaVideoPostSource, mayaResumeScreen, MayaChannelPostEntry, StreamPreviewScreen;
 
 void main() {
@@ -8,14 +8,20 @@ void main() {
   final share = '$base/v/abcdef12?t=9999999999.$code';
   final post = '$base/channel/news_channel?post=$code';
   final referral = List.filled(36, 'b').join();
-  test('new shares use a full signed alias; legacy links remain readable inputs', () {
+  const compact = '$base/v/abcdef12?t=8111111111.abcdef';
+  test('the app requests 58-character signed links and still accepts v1', () {
+    expect(mayaPostLinkVersion, '2');
+    expect(compact.length, 58);
+    expect(mayaFullPostLink(Uri.parse(compact)), isTrue);
+    expect(mayaVideoPostSource(Uri.parse(compact)), isTrue);
     expect(mayaFullPostLink(Uri.parse(share)), isTrue);
-    for (final input in ['$base/v/abcdef12?t=8111111111.abcdef',
-      '$base/v/abcdef12?t=1999999999.abcdef', '$base/cinema-share/$referral', post]) {
+    for (final input in ['$base/v/abcdef12?t=1999999999.abcdef', '$base/cinema-share/$referral', post]) {
       expect(mayaVideoPostSource(Uri.parse(input)), isTrue, reason: input);
       expect(mayaFullPostLink(Uri.parse(input)), isFalse);
     }
-    for (final input in ['$share&t=other', '$share#x', '$share&ref=$referral',
+    for (final input in ['$compact&t=other', '$compact#x', '$compact&ref=$referral',
+      '${compact}a', compact.replaceFirst('.abcdef', '.abcde'), compact.replaceFirst('www.', 'fake.'),
+      compact.replaceFirst('8111111111', '7111111111'), '$share&t=other', '$share#x', '$share&ref=$referral',
       share.replaceFirst('www.', 'fake.'), '${share}a', share.replaceFirst('https:', 'http:')]) {
       expect(mayaFullPostLink(Uri.parse(input)), isFalse, reason: input);
     }

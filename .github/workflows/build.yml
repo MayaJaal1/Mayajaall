@@ -52,6 +52,19 @@ jobs:
       uses: actions/checkout@v4
       with:
         fetch-depth: 0
+    - name: Build the isolated compact link update on published version 1.8.2+1403
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == '88010f5ce1d1391922ff4ad26bc6ca58826dbb78'
+      shell: bash
+      run: |
+        set -euo pipefail
+        baseline=769e89f1eee4e484f1d8b708fe59e8ac628ec137
+        candidate=8ad170288f57d7c82ac44c79fc1b31d5e8527a7f
+        paths=(lib/maya_catalog.dart test/maya_post_links_test.dart)
+        test "$(git rev-parse "$candidate^")" = "$baseline"
+        git diff --exit-code "$baseline" "$candidate" -- . ":(exclude)lib/maya_catalog.dart" ":(exclude)test/maya_post_links_test.dart"
+        git diff --exit-code "$candidate" "$GITHUB_SHA" -- "${paths[@]}"
+        git switch --detach "$candidate"
+        echo "Testing and packaging the two-file link update $candidate on the published 1403 base." >> "$GITHUB_STEP_SUMMARY"
     - name: Check whether Android needs a new OTA base
       if: github.event_name == 'push' && env.MAYA_UPDATE_MODE == 'dual'
       shell: bash

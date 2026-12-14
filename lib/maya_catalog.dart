@@ -851,13 +851,17 @@ Future<http.Response> _mayaCatalogRequest(
   return response.statusCode == 401 ? await request(true) : response;
 }
 
+// Version 2 asks the server for a compact, signed /v/ link. An older server
+// can still identify the rewards client while the release is rolling out.
+const mayaPostLinkVersion = '2';
+
 Future<({Uri url, bool eligible})> mayaCreateCatalogReferral(Uri source) async {
   final user = FirebaseAuth.instance.currentUser;
   if (user == null) throw const FormatException('Sign in to MayaJaal to create a share link.');
   final response = await _mayaCatalogRequest(user, (token) =>
     http.post(Uri.parse('$kBackendBaseUrl/api/catalog-share'),
       headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json',
-        'X-Maya-Catalog-Rewards': '1', 'X-Maya-Post-Links': '1'},
+        'X-Maya-Catalog-Rewards': '1', 'X-Maya-Post-Links': mayaPostLinkVersion},
       body: jsonEncode({'source': source.toString()})).timeout(const Duration(seconds: 15)));
   String errorCode = '';
   try {
@@ -894,11 +898,11 @@ Future<({Uri url, bool eligible})> mayaCreateCatalogReferral(Uri source) async {
   return (url: link, eligible: data['earningsEnabled'] == true);
 }
 
-// New shares must be usable directly by the bulk bot. Older formats are
-// still accepted as input by the deep-link and conversion handlers.
+// Only accept canonical server aliases. Keep the longer v1 signature usable
+// on older servers and never shorten or recalculate a token on the phone.
 bool mayaFullPostLink(Uri uri) => _isMayaCatalogAlias(uri) &&
     uri.host == 'www.mayajaal.online' &&
-    RegExp(r'^9999999999\.[a-f0-9]{32}$').hasMatch(uri.queryParameters['t'] ?? '');
+    uri.query == 't=${uri.queryParameters["t"]}';
 
 Future<void> _mayaSharePremierePost(BuildContext context, Map row) async {
   final id = row['id'];
