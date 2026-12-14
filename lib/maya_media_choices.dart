@@ -36,6 +36,19 @@ class MayaMediaChoices {
     final audible=rows.where((v)=>v.audioAvailable==true).toList();
     final pool=audible.isNotEmpty?audible:rows.where((v)=>v.audioAvailable!=false).toList();
     final usable=pool.isNotEmpty?pool:rows;
+    // Prefer the server's adaptive HLS source when it is explicitly offered.
+    // A standalone MP4 may contain only the default audio language, whereas
+    // the HLS master playlist can advertise alternative audio renditions.
+    // Never force a source that the server marks as silent.
+    if (serverDefault != null) {
+      for (final variant in usable) {
+        if (variant.url == serverDefault &&
+            variant.url.path.toLowerCase().endsWith('.m3u8') &&
+            variant.audioAvailable != false) {
+          return variant;
+        }
+      }
+    }
     final complete=usable.where((v)=>v.completeFile && v.compatibleVideo).toList();
     if(complete.isNotEmpty) {
       final known=complete.where((v)=>v.resolution>0 && v.resolution<=1080).toList()
