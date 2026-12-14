@@ -20,12 +20,13 @@ class MayaNativeMediaTracks {
   static const channel = MethodChannel('better_player_channel');
   static Future<List<MayaNativeAudioTrack>> audio(int? textureId) async {
     if (textureId == null) return const [];
-    // Some adaptive streams publish additional audio renditions shortly after
-    // the first player-ready event. Keep the largest actual native track list.
+    // Adaptive streams can expose more audio renditions after the first player-ready
+    // event, even when two tracks have already appeared. Sample the full short
+    // discovery window and retain the largest genuine native track list.
     var best = <MayaNativeAudioTrack>[];
-    for (var attempt = 0; attempt < 3; attempt++) {
+    for (var attempt = 0; attempt < 6; attempt++) {
       if (attempt > 0) {
-        await Future<void>.delayed(const Duration(milliseconds: 350));
+        await Future<void>.delayed(const Duration(milliseconds: 450));
       }
       try {
         final result = await channel.invokeMethod<List>(
@@ -38,7 +39,6 @@ class MayaNativeMediaTracks {
             .where((track) => seen.add(track.key))
             .toList();
         if (tracks.length > best.length) best = tracks;
-        if (tracks.length > 1) return tracks;
       } catch (_) {
         // Preserve a previously discovered track list if a later query fails.
       }
