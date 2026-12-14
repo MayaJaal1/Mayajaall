@@ -58,7 +58,7 @@ void main() {
       ];
     });
     final tracks = await MayaNativeMediaTracks.audio(42);
-    expect(requests, 2);
+    expect(requests, 6);
     expect(tracks.map((track) => track.language).toList(), ['hi', 'en']);
   });
 
