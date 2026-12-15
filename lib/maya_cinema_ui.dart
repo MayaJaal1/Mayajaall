@@ -212,6 +212,8 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
           }
           return !known.contains(code);
         }).toList();
+        final hasNamedSelection = nativeAudio.any((t) => t.key == nativeSelected &&
+            _mayaAudioCode(t.language, t.label).isNotEmpty);
         final unnamedSingle = nativeAudio.length == 1 && known.isEmpty &&
             manifestAudio.isEmpty && siteOnly.contains(activeSiteLabel);
         final count = (unnamedSingle ? 0 : nativeAudio.length) + manifestAudio.length + siteOnly.length;
@@ -269,10 +271,10 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                     subtitle: hi ? 'अभी कोई अलग ऑडियो ट्रैक नहीं मिला।' : 'No separate audio tracks detected.'),
                 for (final label in siteOnly)
                   _mayaPlaybackChoice(
-                    title: label, selected: label == activeSiteLabel,
+                    title: label, selected: !hasNamedSelection && label == activeSiteLabel,
                     subtitle: hi ? 'वेबसाइट का ऑडियो' : 'Website audio',
                     icon: Icons.music_note_outlined,
-                    onTap: changing || onSiteAudio == null || label == activeSiteLabel ? null : () {
+                    onTap: changing || onSiteAudio == null || (!hasNamedSelection && label == activeSiteLabel) ? null : () {
                       if (controller?.videoPlayerController?.textureId != texture) return;
                       Navigator.of(sheet).pop();
                       onSiteAudio(label);

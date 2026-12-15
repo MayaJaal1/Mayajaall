@@ -190,3 +190,15 @@ test('missing requested language does not silently deliver a different one',()=>
   f.context.document.querySelectorAll=s=>s==='video'?[f.video]:[audioButton('हिन्दी',true)];
   f.tick();f.tick();assert.equal(f.messages.length,0);
 });
+
+test('adaptive audio changes retain a verified shared HLS master when only the rendition changes',async()=>{
+  let now=1000;
+  const f=frame({currentSrc:'blob:https://player.example.com/video'},
+    {clone:()=>({text:async()=>'#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nvideo.m3u8'})},'hi');
+  f.context.Date={now:()=>now};
+  await f.context.fetch('https://media.example.com/shared.m3u8');
+  f.context.document.querySelectorAll=s=>s==='video'?[f.video]:[audioButton('हिन्दी',now>1000)];
+  f.tick();now=3100;f.tick();
+  assert.equal(f.messages[0].url,'https://media.example.com/shared.m3u8');
+  assert.equal(f.messages[0].activeAudio,'हिन्दी');
+});

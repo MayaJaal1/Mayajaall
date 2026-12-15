@@ -10,12 +10,13 @@ const mayaCinemaObserverScript = r'''
   const diagnostics = false;
   const preferredAudio = '';
   const audioNames={hi:['hindi','हिन्दी','हिंदी'],en:['english'],ta:['tamil','தமிழ்'],te:['telugu','తెలుగు'],
-    bn:['bengali','bangla'],ml:['malayalam'],kn:['kannada'],mr:['marathi'],pa:['punjabi'],
+    bn:['bengali','bangla','বাংলা'],ml:['malayalam','മലയാളം'],kn:['kannada','ಕನ್ನಡ'],mr:['marathi','मराठी'],pa:['punjabi','ਪੰਜਾਬੀ'],
+    gu:['gujarati','ગુજરાતી'],ur:['urdu','اردو'],id:['indonesian','bahasa indonesia'],th:['thai','ไทย'],
     ko:['korean'],ja:['japanese'],es:['spanish','español'],fr:['french','français'],ar:['arabic'],
     ru:['russian'],pt:['portuguese'],de:['german'],it:['italian'],tr:['turkish'],zh:['chinese','mandarin']};
   const requestedLabel = '';
   let audioChosen=false,audioChangedAt=0,menuWait=0;
-  let menuLabels=[],activeLabel='',oldSource='';
+  let menuLabels=[],activeLabel='',oldSource='',priorMaster=null;
   const readAudio = () => {
     const controls = document.querySelectorAll(
       '#aL button.pi,#audioOptions button,#audioOptions .panel-item,' +
@@ -134,6 +135,9 @@ const mayaCinemaObserverScript = r'''
         const el=choice.el;
         oldSource=document.querySelector('video')?.currentSrc || '';
         audioChangedAt=Date.now();
+        // Some HLS players switch audio renditions without reloading the
+        // shared master. Only the native decoder can choose its rendition.
+        priorMaster=[...candidates].reverse().find(c=>c.role==='master');
         candidates.length=0;
         if(el.tagName==='OPTION'){
           el.parentElement.value=el.value;el.parentElement.dispatchEvent(new Event('change',{bubbles:true}));
@@ -161,6 +165,12 @@ const mayaCinemaObserverScript = r'''
       }
       if(requestedLabel && activeLabel!==requestedLabel)return;
       if(!oldSource || video.currentSrc!==oldSource)note(video.currentSrc);
+      if (!requestedLabel && priorMaster && !candidates.some(c=>c.role==='master') &&
+          Date.now()-audioChangedAt>=1800 && !rejected.has(priorMaster.url) &&
+          !candidates.some(c=>c.url===video.currentSrc && c.url!==oldSource)) {
+        candidates.push(priorMaster);
+        priorMaster=null;
+      }
       if (!candidates.length) continue;
       const direct = candidates.find(c => c.url === video.currentSrc && c.url !== oldSource);
       const media = [...candidates].reverse().find(c => c.role === 'master') || direct ||
