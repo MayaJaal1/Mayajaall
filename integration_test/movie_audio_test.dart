@@ -23,10 +23,11 @@ void main() {
     final session = MayaCinemaSession.prepare(source, exclusive: true, audioLanguage:'hi',
         repository: MayaCatalogRepository(includeAdditionalSources: false));
     addTearDown(session.dispose);
+    final released = <BetterPlayerController>{};
     Future<BetterPlayerController> prepare(MayaCinemaSession s) async {
       final c = await waitWithLiveFrames(tester, s.takeController(), timeout: const Duration(seconds:100));
       if (c == null) throw StateError('No native player');
-      addTearDown(() => c.dispose(forceDispose:true));
+      addTearDown(() { if (released.add(c)) c.dispose(forceDispose:true); });
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: BetterPlayer(controller:c))));
       return c;
     }
@@ -69,10 +70,15 @@ void main() {
         final changed = await MayaNativeMediaTracks.audio(alternate.videoPlayerController?.textureId);
         expect(changed.any((t)=>t.selected && (code(t)==lang || (site && changed.length==1 && code(t).isEmpty))),isTrue);
         await checkPlay(alternate);
+        await tester.pumpWidget(const SizedBox.shrink());
+        if (released.add(alternate)) alternate.dispose(forceDispose:true);
       }
       debugPrint('AUDIO_CHECK ${movie.key} confirmed $lang');
     }
       if (movie.key == 'colombiana') {
+        expect(c.isPlaying(),isFalse);
+        await tester.pumpWidget(const SizedBox.shrink());
+        if (released.add(c)) c.dispose(forceDispose:true);
         final alternate = session.nextServer('hi');
         if (alternate == null) throw StateError('No alternate server');
         addTearDown(alternate.dispose);
@@ -81,7 +87,7 @@ void main() {
         addTearDown(()=>next.dispose(forceDispose:true));
         expect(alternate.selectedServerName,isNot(session.selectedServerName));
         expect(next,isNot(same(c)));
-        expect(c.isPlaying(),isFalse);
+
         await tester.pumpWidget(MaterialApp(home: Scaffold(body: BetterPlayer(controller:next))));
         const resume = Duration(minutes:11,seconds:23);
         await next.seekTo(resume);
@@ -113,7 +119,8 @@ void main() {
       addTearDown(session.dispose);
       final c = await waitWithLiveFrames(tester,session.takeController(),timeout:const Duration(seconds:120));
       if (c == null) throw StateError('No native player');
-      addTearDown(()=>c.dispose(forceDispose:true));
+      final released = <BetterPlayerController>{};
+      addTearDown(() { if (released.add(c)) c.dispose(forceDispose:true); });
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: BetterPlayer(controller:c))));
       await c.play();
       final tracks = await MayaNativeMediaTracks.audio(c.videoPlayerController?.textureId);
@@ -126,6 +133,9 @@ void main() {
       expect(c.videoPlayerController!.value.position.inMilliseconds,greaterThanOrEqualTo(1000));
       await c.pause();
       if (!korea) {
+        expect(c.isPlaying(),isFalse);
+        await tester.pumpWidget(const SizedBox.shrink());
+        if (released.add(c)) c.dispose(forceDispose:true);
         final alternate = session.nextServer('hi');
         if (alternate == null) throw StateError('No alternate server');
         addTearDown(alternate.dispose);
@@ -134,7 +144,7 @@ void main() {
         addTearDown(()=>next.dispose(forceDispose:true));
         expect(alternate.selectedServerName,isNotEmpty);
         expect(next,isNot(same(c)));
-        expect(c.isPlaying(),isFalse);
+
         await tester.pumpWidget(MaterialApp(home: Scaffold(body: BetterPlayer(controller:next))));
         const resume = Duration(minutes:11,seconds:23);
         await next.seekTo(resume);

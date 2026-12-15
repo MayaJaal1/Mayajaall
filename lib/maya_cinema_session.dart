@@ -281,6 +281,13 @@ class MayaCinemaSession with WidgetsBindingObserver {
         lastWorking: _workingServers[data.title.uri.host],
         titleServer: remembered != null && DateTime.now().difference(remembered.at) < const Duration(hours: 2)
             ? remembered.name : null);
+      // Remember only a successful server name for this exact title/audio.
+      // Resolve a fresh URL every time, preserving all other fallbacks.
+      if (_multi(data.title.uri) && remembered != null &&
+          DateTime.now().difference(remembered.at) < const Duration(minutes:20)) {
+        final i = choices.indexWhere((s)=>s.name==remembered.name);
+        if (i>0) choices.insert(0,choices.removeAt(i));
+      }
       final ordered = _multi(data.title.uri) && data.browserPlayback &&
           choices.any((server) => _rank(server.name) < _priority.length);
       if (ordered) {
@@ -564,7 +571,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
       final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
-          ? (checking || allowSlowerServers ? 80 : const [56, 28, 48, 44][rank])
+          ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
+              ? 68 : const [48, 20, 48, 32][rank]))
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
@@ -629,7 +637,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
         headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null,
         bufferingConfiguration:const BetterPlayerBufferingConfiguration(
-          minBufferMs:12000,maxBufferMs:30000,bufferForPlaybackMs:750,bufferForPlaybackAfterRebufferMs:2500,
+          minBufferMs:10000,maxBufferMs:20000,bufferForPlaybackMs:750,bufferForPlaybackAfterRebufferMs:2500,
         ))),
       ready.future,
     ], eagerError: true).then<void>((_) {});
