@@ -40,6 +40,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
   static final _sessions = <String, MayaCinemaSession>{};
   static final _workingServers=<String,String>{};
+  static final _seriesServer = <String, ({String name, DateTime at})>{};
   static final _titleServers = <String, ({String name, DateTime at})>{};
   static final _serverTiming=<String,({int ms,DateTime at})>{};
   static String _timingKey(Uri source,MayaCatalogServer server)=>'${source.host}|${server.name}|${server.index}';
@@ -126,11 +127,6 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final order = orderedServers(data.title.uri, data.servers).where((s) => !s.direct).toList();
     final excluded = {..._failedIndices, current.index};
     final remaining = order.where((s) => !excluded.contains(s.index)).toList();
-    // A manual language request can need an earlier mirror even when it
-    // failed during a different audio selection.
-    if (language != audioLanguage && language.isNotEmpty) {
-      remaining.addAll(order.where((s)=>s.index != current.index && excluded.contains(s.index)));
-    }
     if (remaining.isEmpty && _refreshedServer) return null;
     final next = MayaCinemaSession._(source, repository, _debugDocuments, _debugMinimum,
         audioLanguage: language);
@@ -281,6 +277,15 @@ class MayaCinemaSession with WidgetsBindingObserver {
         lastWorking: _workingServers[data.title.uri.host],
         titleServer: remembered != null && DateTime.now().difference(remembered.at) < const Duration(hours: 2)
             ? remembered.name : null);
+      // Episode mirrors have separate language menus. Prefer a verified
+      // multi-audio provider when resuming the same series on this device.
+      if (_multi(data.title.uri) && data.episodes.isNotEmpty && remembered == null) {
+        final prior = _seriesServer[data.title.uri.host];
+        if (prior != null && DateTime.now().difference(prior.at) < const Duration(minutes:20)) {
+          final i = choices.indexWhere((s)=>s.name==prior.name);
+          if (i>0) choices.insert(0,choices.removeAt(i));
+        }
+      }
       // Remember only a successful server name for this exact title/audio.
       // Resolve a fresh URL every time, preserving all other fallbacks.
       if (_multi(data.title.uri) && remembered != null &&
@@ -375,7 +380,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       failure = error;
       final server = attempt.server;
       if (server != null) {
-        if (serial) _failedIndices.add(server.index);
+        // Only exclude a server that actually failed during playback.
+        // A transient startup timeout may recover on the next playback request.
         _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds, failed: true);
         if (_titleServers[titleKey]?.name == server.name) _titleServers.remove(titleKey);
       }
@@ -455,6 +461,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
             if (server != null) {
               if (serial) {
                 _failedIndices.remove(server.index);
+                if (data.episodes.isNotEmpty && audioLabels.length > 1) {
+                  _seriesServer[data.title.uri.host] = (name:server.name,at:DateTime.now());
+                }
                 if (kDebugMode) debugPrint('MULTI_SELECTED ${server.name} ms=${DateTime.now().difference(created).inMilliseconds} format=${media.format} bytes=${media.fileSizeBytes}');
               }
               _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds);
@@ -572,7 +581,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final rank = _rank(server?.name ?? '');
       final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
           ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
-              ? 68 : const [48, 20, 48, 32][rank]))
+              ? 68 : const [56, 20, 52, 36][rank]))
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
@@ -647,7 +656,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     ]);
     final data = detail;
     final fast = data != null && _multi(data.title.uri) && !allowSlowerServers && _requestedLabel.isEmpty;
-    await preparing.timeout(Duration(seconds: fast ? 9 : 20));
+    await preparing.timeout(Duration(seconds: fast ? (data!.servers.any((s)=>_rank(s.name)<3) ? 15 : 9) : 20));
     if (!_disposed && data != null && _multi(data.title.uri) &&
         data.servers.any((s) => _rank(s.name) < _priority.length)) {
       status.value = 'Checking audio…';
