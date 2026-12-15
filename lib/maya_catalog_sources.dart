@@ -160,12 +160,100 @@ class MayaCatalogProviders {
     return uri;
   }
   static bool direct(Uri uri) => RegExp(r'\.(?:m3u8|mp4|mkv|webm|m4v)$', caseSensitive: false).hasMatch(uri.path);
+  static MayaCatalogDetail? _nineDetail(dom.Document doc, Uri uri, String heading) {
+    final body = doc.querySelector('.entry.clearfix,.entry-content,article .entry,.post .entry') ?? doc.body;
+    if (body == null) return null;
+    final lines = StringBuffer();
+    void walk(dom.Node node) {
+      if (node is dom.Text) { lines.write(node.data); return; }
+      if (node is! dom.Element) return;
+      if (const {'script','style','nav','aside','form','noscript'}.contains(node.localName)) return;
+      final block = const {'br','div','p','li','h1','h2','h3','h4','section','tr'}.contains(node.localName);
+      if (block) lines.writeln();
+      for (final child in node.nodes) { walk(child); }
+      if (block) lines.writeln();
+    }
+    walk(body);
+    final raw = lines.toString().replaceAll('\u00a0',' ').split(
+      RegExp(r'You May Also Like|Leave a Reply|Related Posts',caseSensitive:false)).first;
+    String field(String key) {
+      final pattern = RegExp(r'^[ \t]*(?:' + key + r')[ \t]*:[ \t]*([^\r\n]+)',multiLine:true,caseSensitive:false);
+      final value = _clean(pattern.firstMatch(raw)?.group(1));
+      return value;
+    }
+    final language = field('Languages?|Audio Languages?');
+    final quality = field('(?:Movie |Video )?Quality');
+    final title = field('Title|Series Name|Movie Name');
+    final release = field('Released? Date');
+    final rating = field('IMDB Ratings?');
+    final genre = field('Genres?');
+    final runtime = field('Runtime|Duration|Run Time');
+    final plot = _clean(RegExp(r'(?:Movie |Series )?Plot\s*:\s*([\s\S]*?)(?=Please use VLC|$)',
+        caseSensitive:false).firstMatch(raw)?.group(1));
+    final poster = _imageUri(doc.querySelector('meta[property="og:image"]')?.attributes['content'] ??
+        body.querySelector('img[data-src]')?.attributes['data-src'] ??
+        body.querySelector('img[src]')?.attributes['src'],uri);
+    final options = <({int? season,int? episode,MayaCatalogDownload file})>[];
+    final episodes = <String,MayaCatalogEpisode>{};
+    final seen = <Uri>{};
+    final resolution = RegExp(r'\b(?:\d{3,4}p|4k)\b',caseSensitive:false);
+    for (final anchor in body.querySelectorAll('h2,h3,h4,a[href]')) {
+      if (anchor.localName != 'a') {
+        if (RegExp('You May Also Like|Related Posts|Leave a Reply',caseSensitive:false).hasMatch(anchor.text)) break;
+        continue;
+      }
+      final label = _clean(anchor.text);
+      if (label.length > 110 || RegExp(r'\b(?:trailer|sample|screenshots?)\b',caseSensitive:false).hasMatch(label)) continue;
+      final ep = RegExp(r'\bS(\d{1,3})\s*E(\d{1,4})\b',caseSensitive:false).firstMatch(label);
+      if (ep == null && !resolution.hasMatch(label) &&
+          !RegExp(r'^\s*(?:direct )?download(?: link)?\s*$',caseSensitive:false).hasMatch(label)) continue;
+      final href = anchor.attributes['href'];
+      if (href == null || Uri.tryParse(href) == null) continue;
+      final target = publicMediaUri(href,uri);
+      if (target == null || (target.host == uri.host && !direct(target)) || isTitle(target) || !seen.add(target) ||
+          RegExp(r'\.(?:zip|rar|7z|apk)$',caseSensitive:false).hasMatch(target.path)) continue;
+      final season = int.tryParse(ep?.group(1) ?? '');
+      final number = int.tryParse(ep?.group(2) ?? '');
+      if (season != null && number != null) {
+        final page = uri.replace(queryParameters:{'season':'$season','episode':'$number'});
+        episodes.putIfAbsent(page.toString(),()=>MayaCatalogEpisode(uri:page,season:season,
+          number:number,title:ep!.group(0)!,poster:poster));
+      }
+      options.add((season:season,episode:number,file:MayaCatalogDownload(label,target)));
+    }
+    if (options.isEmpty && quality.isEmpty && language.isEmpty) return null;
+    if (options.isEmpty && body.querySelector('video,iframe[src]') != null) return null;
+    final seasons = episodes.values.map((e)=>e.season).toSet().toList()..sort();
+    final season = int.tryParse(uri.queryParameters['season'] ?? '') ?? (seasons.isEmpty ? 1 : seasons.last);
+    final numbers = episodes.values.where((e)=>e.season == season).map((e)=>e.number).toList()..sort();
+    final episode = int.tryParse(uri.queryParameters['episode'] ?? '') ?? (numbers.isEmpty ? null : numbers.first);
+    final files = options.where((o)=>episodes.isEmpty ? episode == null :
+        o.season == season && o.episode == episode).map((o)=>o.file).toList();
+    final facts = <String,String>{
+      'IMDb':rating, 'Release date':release, 'Genres':genre, 'Director':field('Directors?'),
+      'Creator':field('Creators?'), 'Writers':field('Writers?'), 'Cast':field('Stars|Cast'),
+      'Format':quality, 'Plot':plot,
+    }..removeWhere((key,value)=>value.isEmpty);
+    return MayaCatalogDetail(
+      title:MayaCatalogTitle(uri:uri,title:title.isEmpty ? heading : title,poster:poster,
+        year:RegExp(r'\b(?:19|20)\d{2}\b').firstMatch('$heading $release')?.group(0) ?? '',
+        kind:episodes.isEmpty ? kind(uri) : MayaCatalogKind.series,rating:rating,
+        languages:MayaContentLanguage.detect(language.isEmpty ? heading : language)),
+      language:language,quality:quality,runtime:runtime,genres:genre,overview:plot,backdrop:poster,
+      publishedFacts:facts,episodes:episodes.values.toList(),seasons:seasons,selectedSeason:season,
+      downloads:files,browserPlayback:false,
+    );
+  }
   static MayaCatalogDetail parseDetail(String source, Uri uri) {
     final doc = html.parse(source);
     String meta(String name) => doc.querySelector('meta[property="$name"]')?.attributes['content'] ?? '';
     final heading = doc.querySelector('h1.entry-title,.data h1,h1:not(.text-logo),main h1')?.text;
     final title = _clean(heading ?? meta('og:title')).replaceFirst(RegExp(r'\s*[-|]\s*(?:Cinegram|Nightflix|Ghostflix|9xflix|Cinema\s*Lux).*$', caseSensitive: false), '');
     if (title.isEmpty) throw const MayaCatalogException('Title details are unavailable. Please retry.');
+    if (uri.host == '9xflix.review') {
+      final nine = _nineDetail(doc,uri,title);
+      if (nine != null) return nine;
+    }
     final content = doc.querySelector('.entry-content,.entry.clearfix,.wp-content,.sbox,.videodetails,main') ?? doc.body;
     final text = _clean(content?.text);
     final languageLabels = doc.querySelectorAll('.custom-links p,.language,.audio,.cinejoy-badge-audio,a[href*="/search-language/"]').map((e) => _clean(e.text)).join(' ');
