@@ -203,7 +203,9 @@ const mayaCinemaObserverScript = r'''
   document.addEventListener('timeupdate',tick,true);
   document.addEventListener('playing',tick,true);
   setInterval(tick,750);
-  if(diagnostics)setInterval(()=>emit({type:'diagnostic',host:location.hostname,candidates:candidates.length,
+  if(diagnostics)setInterval(()=>emit({type:'diagnostic',host:location.hostname,candidates:candidates.length,labels:menuLabels,
+    server:document.querySelector('.server-chip.active .server-name')?.textContent?.trim()?.slice(0,40),
+    frames:Array.from(document.querySelectorAll('#mainPlayerIframe,#playerFrame')).map(f=>{try{return new URL(f.src).host}catch(_){return 'empty'}}),
     videos:Array.from(document.querySelectorAll('video')).map(v=>({ready:v.readyState,duration:Number.isFinite(v.duration)?v.duration:0,paused:v.paused,error:v.error?.code||0}))}),5000);
 })();
 ''';

@@ -406,6 +406,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   Future<MayaCinemaMedia> _observe(_MayaCinemaServerAttempt attempt, MayaCatalogDetail data, {required bool quick}) async {
     if (_disposed) throw const MayaCinemaSourceException('Video preparation was closed.');
     final server = attempt.server;
+    if (kDebugMode) debugPrint('AUDIO_SERVER ${server?.index} ${server?.name} ${server?.uri.host}');
     if (!quick) status.value = 'Connecting to ${server?.name ?? 'video source'}…';
     final found = attempt.result;
     // The user can leave before Android finishes opening the WebView.

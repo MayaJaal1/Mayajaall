@@ -107,7 +107,14 @@ const _playerScript = r'''
     return JSON.stringify({ready:document.querySelectorAll('video,iframe[src]').length > 0});
   }
   const play = document.querySelector('.cinejoy-btn-play');
-  if (play && getComputedStyle(stage).display === 'none') play.click();
+  const frame = document.getElementById('mainPlayerIframe');
+  const waiting = frame && (!frame.getAttribute('src') || frame.getAttribute('src') === 'about:blank');
+  if (document.readyState === 'loading') return JSON.stringify({ready:false});
+  if (play && (getComputedStyle(stage).display === 'none' || waiting) &&
+      (!window.__mayaLastPlay || Date.now()-window.__mayaLastPlay > 2500)) {
+    window.__mayaLastPlay=Date.now();
+    play.click();
+  }
   const chips = Array.from(document.querySelectorAll('#playerServerGrid .server-chip[data-server-index]'));
   const wanted = __MAYA_SERVER__;
   const preferred = chips.find(e => Number(e.dataset.serverIndex) === wanted) || chips[0];
