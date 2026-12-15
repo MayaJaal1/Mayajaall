@@ -3,6 +3,7 @@ name: Build MayaJaal APK
   push:
     branches:
     - main
+    - build/multimovies-audio-5eaae72
     - fix/playback-v17
     - fix/playback-v18
     - telegram-native-playback
