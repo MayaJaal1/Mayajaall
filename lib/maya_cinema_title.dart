@@ -135,7 +135,8 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       if (!mounted) return;
       await Navigator.of(context).push<void>(MaterialPageRoute(
         builder: (_) => StreamPreviewScreen(
-          targetUrl: target.toString(), initialTitle: name, initialThumbnail: _title.poster,preferredAudio:_audio,
+          targetUrl: target.toString(), initialTitle: name, initialThumbnail: _title.poster,
+          channelPostPoster: widget.initialTitle?.poster ?? '',preferredAudio:_audio,
         ),
       ));
       if (mounted){unawaited(_readProgress());unawaited(MayaAds.afterVideo(context));}

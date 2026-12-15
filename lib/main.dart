@@ -7856,6 +7856,7 @@ class VideoMetaResolver {
 class StreamPreviewScreen extends StatefulWidget {
   final String targetUrl;
   final String initialTitle, initialThumbnail;
+  final String channelPostPoster;
   final String? preferredAudio;
   // Local Telegram streams are scoped to the current native session and never
   // enter the link resolver, persistent history, or sharing workflow.
@@ -7873,14 +7874,14 @@ class StreamPreviewScreen extends StatefulWidget {
   final String referralError;
   final VoidCallback? retryReferral;
   const StreamPreviewScreen({super.key, required this.targetUrl, this.catalogReferral,
-    this.initialTitle = '', this.initialThumbnail = '',this.preferredAudio})
+    this.initialTitle = '', this.initialThumbnail = '',this.channelPostPoster = '',this.preferredAudio})
     :resolvingReferral=false,referralError='',retryReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen? player,
     this.initialTitle='',this.localTelegramPending=false,this.localTelegramError='',this.retryLocalTelegram,this.requestLocalTelegramJoin,this.localTelegramLanguage='',
     this.telegramPoster,this.onTelegramShare,this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
-    :resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialThumbnail='',preferredAudio=null;
+    :resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialThumbnail='',channelPostPoster='',preferredAudio=null;
   const StreamPreviewScreen.referral({super.key,required this.resolvingReferral,this.referralError='',this.retryReferral})
-    :targetUrl='',initialTitle='MayaJaal Video',initialThumbnail='',preferredAudio=null,catalogReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
+    :targetUrl='',initialTitle='MayaJaal Video',initialThumbnail='',channelPostPoster='',preferredAudio=null,catalogReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
 }
@@ -8436,8 +8437,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         return;
       }
       sending = true;
+      // The catalog grid artwork is immutable for sharing; playback metadata may replace the preview image with a landscape backdrop.
+      final postPoster = widget.channelPostPoster.trim().isNotEmpty ? widget.channelPostPoster.trim() : _thumbnailUrl.trim();
       await request({'action':'send','channel':selected,'source':source,'title':title,
-        'poster':_thumbnailUrl.startsWith('https://') && _thumbnailUrl.length<=400 ? _thumbnailUrl : '',
+        'poster':postPoster.startsWith('https://') && postPoster.length<=400 ? postPoster : '',
         'year':_channelPostYear,'language':_previewLanguage,'duration':_previewDuration,'quality':_previewQuality});
       notice('Posted to ${channels.firstWhere((c)=>c["id"]==selected)["name"]}');
     } on FormatException catch (e) {
