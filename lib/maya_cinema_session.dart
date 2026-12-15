@@ -119,21 +119,38 @@ class MayaCinemaSession with WidgetsBindingObserver {
   String _requestedLabel = '';
   MayaCatalogServer? _audioServer;
 
+  static bool _lux(Uri uri) => MayaCatalogSource.siteHost(uri.host) == 'cinemalux.courses';
+  List<MayaCatalogServer> get luxOptions {
+    final data = detail;
+    if (data == null || !_lux(data.title.uri)) return const [];
+    return data.servers.where((s) => !s.direct && s.uri == data.title.uri).toList();
+  }
+  MayaCinemaSession? selectLuxServer(MayaCatalogServer server, String language) {
+    final data = detail;
+    if (_disposed || data == null || !luxOptions.contains(server)) return null;
+    final next = MayaCinemaSession._(source, repository, _debugDocuments, _debugMinimum,
+      audioLanguage: language, allowSlowerServers: true);
+    next.detail = data;
+    WidgetsBinding.instance.addObserver(next);
+    unawaited(next._prepareAudio(data, [server]));
+    return next;
+  }
+
   MayaCinemaSession? nextServer(String language) {
     final data = detail;
     final current = _audioServer;
-    if (_disposed || data == null || current == null || !_multi(data.title.uri)) return null;
+    if (_disposed || data == null || current == null || (!_multi(data.title.uri) && luxOptions.isEmpty)) return null;
     final order = orderedServers(data.title.uri, data.servers).where((s) => !s.direct).toList();
     final excluded = {..._failedIndices, current.index};
     final remaining = order.where((s) => !excluded.contains(s.index)).toList();
-    if (remaining.isEmpty && _refreshedServer) return null;
+    if (remaining.isEmpty && (_refreshedServer || _lux(data.title.uri))) return null;
     final next = MayaCinemaSession._(source, repository, _debugDocuments, _debugMinimum,
         audioLanguage: language);
     next.detail = data;
     WidgetsBinding.instance.addObserver(next);
     next._failedIndices.addAll(excluded);
     next._refreshedServer = _refreshedServer;
-    unawaited(next._prepareAudio(data, remaining, refresh: _refreshedServer ? null : current));
+    unawaited(next._prepareAudio(data, remaining, refresh: (_refreshedServer || _lux(data.title.uri)) ? null : current));
     return next;
   }
 
@@ -454,7 +471,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
 
   Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
     final serial = _multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length);
-    if (serial && servers.length > 1 && _requestedLabel.isEmpty) {
+    if ((serial || (_lux(data.title.uri) && luxOptions.isNotEmpty)) && servers.length > 1 && _requestedLabel.isEmpty) {
       return _race(data, servers, titleKey);
     }
     final overlap = !serial && servers.length > 1 && MayaCatalogSource.sameOrigin(data.title.uri);
@@ -607,7 +624,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
         .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
         .replaceFirst("const requestedLabel = '';",'const requestedLabel = ${jsonEncode(_requestedLabel)};')
-        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage)};') +
+        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(_lux(page) && audioLanguage.isEmpty ? "hi" : audioLanguage)};') +
         (MayaCatalogSource.sameOrigin(page) ? '\n${mayaCinemaBootstrapScript(page, server?.index)}' : ''),
       'minimumDuration': minimum,
       'serverOrigins': data.servers.map((s) => s.uri.origin).toSet().toList(),
