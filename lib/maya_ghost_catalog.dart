@@ -1,0 +1,156 @@
+part of 'maya_catalog_data.dart';
+
+const _ghostHost = 'ghostflix.st';
+
+Uri? _ghostUrl(Uri base, String? raw) {
+  if (raw == null || raw.trim().isEmpty || raw.startsWith('#')) return null;
+  try { return MayaCatalogProviders.publicMediaUri(raw.trim(),base); }
+  on FormatException { return null; }
+}
+
+bool _ghostRestricted(dom.Element element) {
+  final label = [element.attributes['data-rating'],element.attributes['aria-label'],
+    element.attributes['href'],element.text].join(' ');
+  return RegExp(r'\b(?:adult|xxx|nc-17)\b|18\+',caseSensitive:false).hasMatch(label);
+}
+
+List<Uri> _ghostMore(dom.Document doc,Uri base) {
+  final pages = <Uri>{};
+  for (final link in doc.querySelectorAll(
+    'a[rel="next"],link[rel="next"],.pagination a[href],a.next[href],nav a[href],header a[href]')) {
+    final uri = _ghostUrl(base,link.attributes['href']);
+    if (uri == null || !MayaCatalogSource.sameOrigin(uri,base) || uri == base ||
+        _ghostRestricted(link) || MayaCatalogProviders.isTitle(uri)) continue;
+    if (RegExp(r'^/(?:movies?|tv|series|shows?|anime|animation|asian-drama|platforms/\d+/(?:movie|tv))/?$').hasMatch(uri.path) ||
+        (uri.path == base.path && (link.attributes['rel']=='next' || link.classes.contains('next') ||
+        uri.queryParameters.containsKey('page'))) || RegExp(r'^/page/\d+/?$').hasMatch(uri.path)) pages.add(uri);
+  }
+  return pages.toList();
+}
+
+// Only visit actual navigation URLs on the catalog origin. A refused page
+// is never retried in a webview. Each query consumes one page at a time.
+class _GhostIndex {
+  final _paths = <String,List<Uri>>{};
+  final _pending = <Uri,Future<String>>{};
+  Future<MayaCatalogPage> load(Uri origin,MayaCatalogKind kind,String query,int page,
+      Future<String> Function(Uri) read) async {
+    final key = kind.name + '|' + query.toLowerCase();
+    if (!_paths.containsKey(key) && _paths.length >= 24) _paths.remove(_paths.keys.first);
+    final path = _paths.putIfAbsent(key,()=>[origin.replace(path:'/')]);
+    if (page < 1 || page > path.length) return MayaCatalogPage(items:const [],page:page);
+    final uri = path[page-1];
+    final htmlText = await _pending.putIfAbsent(uri,()=>read(uri).whenComplete((){_pending.remove(uri);}));
+    final doc = html.parse(htmlText);
+    final parsed = _ghostPage(doc,uri,kind,page);
+    if (page == 1 && path.length > 1) path.removeRange(1,path.length);
+    for (final next in _ghostMore(doc,uri)) {
+      if (!path.contains(next)) path.add(next);
+    }
+    final words = query.toLowerCase().split(RegExp(r'\s+')).where((w)=>w.isNotEmpty);
+    final matches = parsed.items.where((t)=>words.every((word)=>(t.title.toLowerCase()+' '+t.year).contains(word)));
+    return MayaCatalogPage(items:matches.toList(),page:page,nextPage:page<path.length?page+1:null);
+  }
+}
+
+MayaCatalogPage _ghostPage(dom.Document doc,Uri base,MayaCatalogKind kind,int page) {
+  final titles = <Uri,MayaCatalogTitle>{};
+  for (final link in doc.querySelectorAll('a[href]')) {
+    final uri = _ghostUrl(base,link.attributes['href']);
+    if (uri == null || uri.host != _ghostHost || !MayaCatalogProviders.isTitle(uri) ||
+        _ghostRestricted(link)) continue;
+    final image = link.querySelector('img');
+    final name = _clean(link.querySelector('.title,h2,h3,h4,h5')?.text ??
+      link.attributes['title'] ?? image?.attributes['alt'] ?? link.attributes['aria-label'] ?? link.text);
+    if (name.isEmpty || name.length>240 || RegExp(r'^(play|watch)( now)?$',caseSensitive:false).hasMatch(name)) continue;
+    final poster = _imageUri(image?.attributes['data-src'] ?? image?.attributes['src'] ??
+      link.attributes['data-poster'],base);
+    if (titles.containsKey(uri) && (titles[uri]!.poster.isNotEmpty || poster.isEmpty)) continue;
+    final itemKind = MayaCatalogProviders.kind(uri);
+    final anime = uri.path.startsWith('/anime/') || base.path.startsWith('/anime');
+    final tags = _clean(link.attributes['data-language'] ?? link.querySelector('.language,.audio')?.text);
+    titles[uri] = MayaCatalogTitle(uri:uri,title:name,poster:poster,kind:itemKind,isAnime:anime,
+      year:RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(link.text+' '+name)?.group(0) ?? '',
+      rating:_clean(link.querySelector('.rating')?.text),languages:MayaContentLanguage.detect(tags));
+  }
+  final more = _ghostMore(doc,base);
+  if (titles.isEmpty && more.isEmpty) throw const MayaCatalogException('GhostFlix catalog is unavailable.');
+  return MayaCatalogPage(items:titles.values.where((t)=>kind==MayaCatalogKind.all ||
+    t.kind==kind || (kind==MayaCatalogKind.anime && t.isAnime)).toList(),
+    page:page,nextPage:more.isEmpty?null:page+1);
+}
+
+MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
+  String meta(String property)=>_clean(doc.querySelector('meta[property="$property"]')?.attributes['content']);
+  String label(String css)=>_clean(doc.querySelector(css)?.text);
+  final title = _clean(doc.querySelector('main h1,h1,.movie-title')?.text ?? meta('og:title'))
+      .replaceFirst(RegExp(r'\s*[-|]\s*Ghostflix.*$',caseSensitive:false),'');
+  if (title.isEmpty || RegExp(r'access denied|forbidden|verify you are human',caseSensitive:false).hasMatch(title)) {
+    throw const MayaCatalogException('GhostFlix title unavailable.');
+  }
+  final poster = _imageUri(doc.querySelector('video[poster]')?.attributes['poster'] ??
+      doc.querySelector('.poster img')?.attributes['src'] ?? meta('og:image'),page);
+  final qualities = <String>{};
+  final files = <Uri,MayaCatalogDownload>{};
+  final servers = <Uri,MayaCatalogServer>{};
+  final episodes = <Uri,MayaCatalogEpisode>{};
+  final languages = <String>{};
+  void language(String? value) {
+    final text = _clean(value);
+    if (text.isNotEmpty) languages.add(text);
+  }
+  language(label('.audio-language,.languages,.language,[itemprop="inLanguage"]'));
+  for (final audio in doc.querySelectorAll('video track[kind="audio"],[data-audio-language]')) {
+    language(audio.attributes['data-audio-language'] ?? audio.attributes['label'] ?? audio.attributes['srclang']);
+  }
+  final quality = label('.quality-value,.quality,[itemprop="videoQuality"]');
+  if (quality.isNotEmpty) qualities.add(quality);
+  void add(String? url,dom.Element? el) {
+    final uri = _ghostUrl(page,url);
+    if (uri==null || uri==page || servers.containsKey(uri) ||
+        RegExp(r'(^|[/_.-])(trailer|sample|ads?|preroll)([/_.-]|$)',caseSensitive:false).hasMatch(uri.path)) return;
+    final attrs = el?.attributes;
+    final tag = _clean(attrs?['label'] ?? attrs?['data-quality'] ?? attrs?['res'] ?? el?.text);
+    final quality = RegExp(r'\b(?:\d{3,4}p?|4k|8k)\b',caseSensitive:false).firstMatch(tag)?.group(0);
+    final resolution = quality==null ? '' : int.tryParse(quality)==null ? quality : quality+'p';
+    if (resolution.isNotEmpty) qualities.add(resolution);
+    final size = RegExp(r'\b\d+(?:[.,]\d+)?\s*(?:MB|GB|MiB|GiB)\b',caseSensitive:false)
+        .firstMatch(_clean(attrs?['data-size'] ?? tag))?.group(0);
+    final name = [if(resolution.isNotEmpty)resolution,if(size!=null)size].join(' · ');
+    final direct = MayaCatalogProviders.direct(uri) || el?.localName=='source' || el?.localName=='video' || el?.localName=='meta';
+    final display = name.isEmpty ? 'Source '+(servers.length+1).toString() : name;
+    servers[uri]=MayaCatalogServer(servers.length,display,uri,direct:direct);
+    if ((MayaCatalogProviders.direct(uri) || el?.localName=='a') && !uri.path.toLowerCase().endsWith('.m3u8')) {
+      files[uri]=MayaCatalogDownload(display,uri);
+    }
+  }
+  for(final el in doc.querySelectorAll('video[src],video source[src],video source[data-src],a[download][href],a.download-button[href]')) {
+    if (_ghostRestricted(el) || el.classes.contains('trailer')) continue;
+    add(el.attributes['src'] ?? el.attributes['data-src'] ?? el.attributes['href'],el);
+  }
+  for(final el in doc.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"]')) {
+    add(el.attributes['content'],el);
+  }
+  for(final el in doc.querySelectorAll('a[href][data-episode],.episodes a[href],a.episode[href],a[href*="/episode/"]')) {
+    final target = _ghostUrl(page,el.attributes['href']);
+    if(target==null || target.host!=page.host || !MayaCatalogProviders.isTitle(target) ||
+        _ghostRestricted(el)) continue;
+    final match=RegExp(r'/season/(\d+)/episode/(\d+)').firstMatch(target.path);
+    final season=int.tryParse(el.attributes['data-season'] ?? target.queryParameters['season'] ?? match?.group(1) ?? '1');
+    final number=int.tryParse(el.attributes['data-episode'] ?? target.queryParameters['episode'] ?? match?.group(2) ?? '');
+    if(season==null || season<1 || number==null || number<1) continue;
+    episodes[target]=MayaCatalogEpisode(uri:target,season:season,number:number,title:_clean(el.text),poster:poster);
+  }
+  final seasons = episodes.values.map((e)=>e.season).toSet().toList()..sort();
+  final languageText=languages.join(' · ');
+  return MayaCatalogDetail(title:MayaCatalogTitle(uri:page,title:title,poster:poster,
+    year:RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(title+' '+label('.year,.release-date'))?.group(0)??'',
+    rating:label('.rating,[itemprop="ratingValue"]'),languages:MayaContentLanguage.detect(languageText),
+    kind:episodes.isEmpty?MayaCatalogProviders.kind(page):MayaCatalogKind.series),
+    backdrop:poster,overview:_clean(doc.querySelector('.overview,.description')?.text ?? meta('og:description')),
+    genres:label('.genres'),runtime:label('.duration,.runtime,[itemprop="duration"]'),
+    quality:qualities.join(' · '),language:languageText,downloads:files.values.toList(),
+    servers:servers.values.toList(),seasons:seasons,episodes:episodes.values.toList(),
+    selectedSeason:int.tryParse(page.queryParameters['season']??'') ?? (seasons.isEmpty?1:seasons.first),
+    browserPlayback:doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)')!=null);
+}

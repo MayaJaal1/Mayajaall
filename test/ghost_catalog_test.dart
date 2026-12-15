@@ -1,0 +1,54 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mayajaal/maya_catalog_data.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+void main() {
+  final home = Uri.parse('https://ghostflix.st/');
+  test('GhostFlix preserves poster order, public links and real pagination', () {
+    final page = MayaCatalogProviders.parsePage('''
+      <a href="/movie/1"><img alt="First" data-src="/one.jpg"></a>
+      <a href="/movie/1">Duplicate</a>
+      <a href="/tv/2"><h2>Series</h2></a>
+      <a href="https://ghostflix.st.example/movie/3">Unrelated</a>
+      <a rel="next" href="?page=2">More</a>''',home,kind:MayaCatalogKind.all,page:1);
+    expect(page.items.map((t)=>t.title).toList(),['First','Series']);
+    expect(page.items.first.poster,'https://ghostflix.st/one.jpg');
+    expect(page.items.last.kind,MayaCatalogKind.series);
+    expect(page.nextPage,2);
+  });
+  test('Published quality and size stay paired; manifest size is not a file size', () {
+    final detail = MayaCatalogProviders.parseDetail('''
+      <main><h1>Sample film</h1><div class="languages">Hindi + English</div>
+      <video><source label="720p" data-size="812 MB" src="https://cdn.example/a.mp4">
+      <source label="1080p" src="https://cdn.example/b.m3u8"></video></main>''',home.resolve('/movie/1'));
+    expect(detail.title.languages,containsAll(['hi','en']));
+    expect(detail.servers.length,2);
+    expect(detail.quality,'720p · 1080p');
+    expect(detail.downloads.single.label,'720p · 812 MB');
+    expect(detail.runtime,isEmpty);
+  });
+  test('Series use only published episode addresses', () {
+    final detail=MayaCatalogProviders.parseDetail('''
+      <h1>Example series</h1><div class="episodes">
+      <a href="/tv/1/season/2/episode/4">Episode 4</a>
+      <a href="https://other.example/tv/1/season/2/episode/7">Wrong source</a>
+      </div>''',home.resolve('/tv/1'));
+    expect(detail.episodes.single.season,2);
+    expect(detail.episodes.single.number,4);
+  });
+  test('Discovery needs no prior playback and follows the actual second page once', () async {
+    final paths=<String>[];
+    final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,requirePlaybackEvidence:true,
+      client:MockClient((request) async {
+        if (request.url.host!='ghostflix.st') return http.Response('No results',200);
+        paths.add(request.url.toString());
+        return http.Response(request.url.hasQuery ? '<a href="/movie/2">Two</a>' :
+          '<a href="/movie/1">One</a><a rel="next" href="?page=second">Next</a>',200);
+      }));
+    expect(repo.discoveryHosts,contains('ghostflix.st'));
+    await repo.watchPage(force:true).toList();
+    await repo.watchPage(page:2,force:true).toList();
+    expect(paths,['https://ghostflix.st/','https://ghostflix.st/?page=second']);
+  });
+}

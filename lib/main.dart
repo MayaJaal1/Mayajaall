@@ -7947,6 +7947,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   String _videoSize = '';
   String _previewQuality='',_previewDuration='',_previewLanguage='';
+  bool get _ghostPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'ghostflix.st';
+  String _ghostTracks='', _ghostFormats='';
   String _videoAge = '';
 
   String _thumbnailUrl = '';
@@ -8227,6 +8229,12 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         if (host != null) _preparedCinemaHost = MayaCatalogSource.siteHost(host);
         _videoSize = _cinemaSizeText(media,session.previewController);
         if (_videoSize.isEmpty) _videoSize = 'Size unavailable';
+        if (_ghostPreview) {
+          final duration = session.previewController?.videoPlayerController?.value.duration;
+          if (duration != null && duration > Duration.zero) {
+            _previewDuration = duration.toString().split('.').first;
+          }
+        }
         if (size != null && size.isFinite && !size.isEmpty) {
           _previewQuality = '${math.min(size.width, size.height).round()}p';
         }
@@ -8235,6 +8243,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               ? '${media.duration.inMinutes} min' : '${media.duration.inSeconds} sec';
         }
       });
+      if (_ghostPreview) {
+        final tracks = await MayaNativeMediaTracks.audio(session.previewController?.videoPlayerController?.textureId);
+        if (!mounted || !identical(session,_previewCinema) || _previewHandedOff) return;
+        setState(()=>_ghostTracks=_cinemaAudioText(tracks,session.audioLabels));
+      }
     } catch (_) {
       // Catalog details can still be shown if stream preparation fails.
     }
@@ -8246,6 +8259,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       if (!mounted) return;
       setState(() {
         _channelPostYear = detail.title.year;
+        if (_ghostPreview) {
+          _ghostFormats = detail.servers.map((s)=>s.name).where((v)=>!v.startsWith('Source ')).toSet().join('  •  ');
+        }
         if (widget.initialTitle.isEmpty) _videoTitle = detail.title.title;
         if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster;
         if (_previewQuality.isEmpty) _previewQuality = detail.quality;
@@ -8700,6 +8716,16 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 const SizedBox(height: 16),
               ],
               _previewDetailFact(Icons.language,'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
+              if (_ghostPreview && _ghostFormats.isNotEmpty) ...[
+                const SizedBox(height:14),
+                Text('Available formats',style:Theme.of(context).textTheme.labelMedium),
+                Text(_ghostFormats),
+              ],
+              if (_ghostPreview && _ghostTracks.isNotEmpty) ...[
+                const SizedBox(height:14),
+                Text('Detected audio tracks',style:Theme.of(context).textTheme.labelMedium),
+                Text(_ghostTracks),
+              ],
               if(_videoAge.isNotEmpty)...[const SizedBox(height:14),_previewDetailFact(Icons.calendar_today_outlined,'Uploaded',_videoAge)],
             ])),
           if(!referralPlaceholder&&(!_localTelegram || widget.onTelegramShare!=null))...[

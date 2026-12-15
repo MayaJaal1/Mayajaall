@@ -94,13 +94,20 @@ class MayaCatalogProviders {
       case 'nightflix.st':
         return (p.length == 2 && const {'movie', 'tv'}.contains(p[0]) && int.tryParse(p[1]) != null) ||
           (p.length == 3 && p[0] == 'watch' && const {'movie', 'tv'}.contains(p[1]) && int.tryParse(p[2]) != null);
+      case _ghostHost:
+        if (p.length == 6 && p[2] == 'season' && p[4] == 'episode') {
+          return const {'tv','series','show','shows'}.contains(p.first) &&
+              (int.tryParse(p[3]) ?? 0) > 0 && (int.tryParse(p[5]) ?? 0) > 0;
+        }
+        return const {'movie','movies','series','tv','watch','show','shows','anime'}.contains(p.first)
+            && p.length <= 5 && !const {'genre','page','category','search'}.contains(p[1]);
       case 'cinemalux.courses':
         return p.length == 2 && const {'movies', 'series', 'tvshows', 'episodes'}.contains(p[0]);
       default:
         return const {'movie', 'movies', 'series', 'tv', 'watch', 'show', 'shows'}.contains(p[0]) && p.length <= 5;
     }
   }
-  static MayaCatalogKind kind(Uri uri) => uri.path.contains('/tv') || uri.path.contains('/series/') ||
+  static MayaCatalogKind kind(Uri uri) => (uri.host == _ghostHost && RegExp(r'/(?:shows?|series)/').hasMatch(uri.path)) || uri.path.contains('/tv') || uri.path.contains('/series/') ||
       uri.path.contains('/episodes/') || RegExp(r'-s\d{1,2}(?:-|/|$)').hasMatch(uri.path)
       ? MayaCatalogKind.series : MayaCatalogKind.movies;
   static Uri playbackPage(Uri source) {
@@ -119,6 +126,7 @@ class MayaCatalogProviders {
   }
   static MayaCatalogPage parsePage(String source, Uri uri, {MayaCatalogKind kind = MayaCatalogKind.all, int page = 1}) {
     final doc = html.parse(source);
+    if (uri.host == _ghostHost) return _ghostPage(doc,uri,kind,page);
     final found = <String, MayaCatalogTitle>{};
     final cards = doc.querySelectorAll(MayaCatalogSource.siteHost(uri.host) == 'cinemalux.courses' ? 'article.item, .result-item' :
       uri.host == '9xflix.review' ? '.imag' : uri.host == 'cinegram.tv' ? 'a.hthis[href]' : 'a[href]');
@@ -162,6 +170,7 @@ class MayaCatalogProviders {
   static bool direct(Uri uri) => RegExp(r'\.(?:m3u8|mp4|mkv|webm|m4v)$', caseSensitive: false).hasMatch(uri.path);
   static MayaCatalogDetail parseDetail(String source, Uri uri) {
     final doc = html.parse(source);
+    if (uri.host == _ghostHost) return _ghostDetail(doc,uri);
     String meta(String name) => doc.querySelector('meta[property="$name"]')?.attributes['content'] ?? '';
     final heading = doc.querySelector('h1.entry-title,.data h1,h1:not(.text-logo),main h1')?.text;
     final title = _clean(heading ?? meta('og:title')).replaceFirst(RegExp(r'\s*[-|]\s*(?:Cinegram|Nightflix|Ghostflix|9xflix|Cinema\s*Lux).*$', caseSensitive: false), '');
@@ -282,6 +291,10 @@ class MayaCatalogProviders {
 
 extension _MayaCatalogFederation on MayaCatalogRepository {
   Future<MayaCatalogPage> _providerPage(MayaCatalogProvider provider, MayaCatalogKind kind, String query, int page) async {
+    if (provider.host == _ghostHost) {
+      return _ghostIndex.load(provider.origin,kind,query,page,
+        (address) => _get(address,expectedOrigin:provider.origin));
+    }
     final uri = provider.pageUri(kind, query, page);
     var document = await _get(uri, expectedOrigin: provider.origin);
     try { return MayaCatalogProviders.parsePage(document, _redirectedUri(uri), kind: kind, page: page); }
@@ -320,7 +333,7 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     final query = uri.queryParameters['q'] ?? '';
     final page = int.tryParse(uri.queryParameters['page'] ?? '') ?? 1;
     final additional = discoveryProviders.where((source) =>
-        page == 1 || !const {'net11.cc','ghostflix.st','nightflix.st'}.contains(source.host));
+        page == 1 || !const {'net11.cc','nightflix.st'}.contains(source.host));
     if (additional.isEmpty) return _readPrimaryPage(uri);
     Future<MayaCatalogPage?> optionalPage(Future<MayaCatalogPage> request) async {
       try {
