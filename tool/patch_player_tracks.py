@@ -51,17 +51,20 @@ if 'fun mayaAudioTracks()' not in source:
     methods = '''    fun mayaAudioTracks(): List<Map<String, Any?>> {
         val mapped = trackSelector.currentMappedTrackInfo ?: return emptyList()
         val output = mutableListOf<Map<String, Any?>>()
-        val selected = exoPlayer?.audioFormat
+        val current = exoPlayer?.currentTracks
         for (renderer in 0 until mapped.rendererCount) {
             if (mapped.getRendererType(renderer) != com.google.android.exoplayer2.C.TRACK_TYPE_AUDIO) continue
             val groups = mapped.getTrackGroups(renderer)
             for (group in 0 until groups.length) {
                 for (track in 0 until groups[group].length) {
                     val format = groups[group].getFormat(track)
+                    val selected = current?.groups?.any { active ->
+                        active.mediaTrackGroup == groups[group] && active.isTrackSelected(track)
+                    } == true
                     output.add(mapOf("renderer" to renderer, "group" to group, "track" to track,
                         "language" to (format.language ?: "und"),
                         "label" to (format.label ?: format.language ?: "Audio ${output.size + 1}"),
-                        "selected" to (selected != null && selected.id == format.id && selected.language == format.language)))
+                        "selected" to selected))
                 }
             }
         }

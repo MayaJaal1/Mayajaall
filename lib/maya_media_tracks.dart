@@ -18,13 +18,13 @@ class MayaNativeAudioTrack {
 }
 class MayaNativeMediaTracks {
   static const channel = MethodChannel('better_player_channel');
-  static Future<List<MayaNativeAudioTrack>> audio(int? textureId) async {
+  static Future<List<MayaNativeAudioTrack>> audio(int? textureId, {bool quick = false}) async {
     if (textureId == null) return const [];
     // Adaptive streams can expose more audio renditions after the first player-ready
     // event, even when two tracks have already appeared. Sample the full short
     // discovery window and retain the largest genuine native track list.
     var best = <MayaNativeAudioTrack>[];
-    for (var attempt = 0; attempt < 6; attempt++) {
+    for (var attempt = 0; attempt < (quick ? 1 : 6); attempt++) {
       if (attempt > 0) {
         await Future<void>.delayed(const Duration(milliseconds: 450));
       }
@@ -38,7 +38,7 @@ class MayaNativeMediaTracks {
             .whereType<MayaNativeAudioTrack>()
             .where((track) => seen.add(track.key))
             .toList();
-        if (tracks.length > best.length) best = tracks;
+        if (tracks.length >= best.length) best = tracks;
       } catch (_) {
         // Preserve a previously discovered track list if a later query fails.
       }
@@ -48,8 +48,11 @@ class MayaNativeMediaTracks {
   static Future<bool> select(int? textureId, MayaNativeAudioTrack track) async {
     if (textureId == null) return false;
     try {
-      return await channel.invokeMethod<bool>('mayaSelectAudioTrack', {'textureId': textureId,
+      final accepted = await channel.invokeMethod<bool>('mayaSelectAudioTrack', {'textureId': textureId,
         'renderer': track.renderer, 'group': track.group, 'track': track.track}).timeout(const Duration(seconds: 3)) == true;
+      if (!accepted) return false;
+      return confirm(textureId, (candidate) => candidate.key == track.key &&
+          candidate.language == track.language && candidate.label == track.label);
     } on PlatformException {
       return false;
     } on MissingPluginException {
@@ -57,5 +60,14 @@ class MayaNativeMediaTracks {
     } on Exception {
       return false;
     }
+  }
+  static Future<bool> confirm(int textureId, bool Function(MayaNativeAudioTrack) matches) async {
+    for (var i = 0; i < 12; i++) {
+      if (i > 0) await Future<void>.delayed(const Duration(milliseconds: 150));
+      final tracks = await audio(textureId, quick: true);
+      if (tracks.any((t) => t.selected && matches(t))) return true;
+      if (tracks.isEmpty) return false;
+    }
+    return false;
   }
 }
