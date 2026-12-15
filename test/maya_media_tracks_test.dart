@@ -73,6 +73,37 @@ void main() {
     expect(await MayaNativeMediaTracks.select(42, tamil), isTrue);
   });
 
+  test('selection verification tolerates a temporarily empty track list', () async {
+    var queries = 0;
+    const target = MayaNativeAudioTrack(renderer: 1, group: 0, track: 2,
+        label: 'Tamil', language: 'ta');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'mayaSelectAudioTrack') return true;
+      expect(call.method, 'mayaGetAudioTracks');
+      queries++;
+      if (queries == 1) return [];
+      return [
+        {'renderer': 1, 'group': 0, 'track': 2, 'label': 'Tamil',
+          'language': 'ta', 'selected': true},
+      ];
+    });
+    expect(await MayaNativeMediaTracks.selectVerified(42, target), isTrue);
+    expect(queries, 2);
+  });
+
+  test('selection verification remains bounded if tracks never appear', () async {
+    var queries = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'mayaGetAudioTracks');
+      queries++;
+      return [];
+    });
+    expect(await MayaNativeMediaTracks.confirm(42, (_) => true), isFalse);
+    expect(queries, 12);
+  });
+
   test('invalid track entries cannot become fake language choices', () {
     expect(MayaNativeAudioTrack.fromMap({'renderer': -1, 'group': 0, 'track': 0}), isNull);
     expect(MayaNativeAudioTrack.fromMap({'renderer': 1, 'group': 0, 'track': '2'}), isNull);
