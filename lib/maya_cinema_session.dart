@@ -160,6 +160,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
 
   Future<void> _prepareAudio(MayaCatalogDetail data, List<MayaCatalogServer?> servers, {MayaCatalogServer? refresh}) async {
+    _limitSearch();
     unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     try {
       final key = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
@@ -216,7 +217,18 @@ class MayaCinemaSession with WidgetsBindingObserver {
     _failed = true;
     if (!_media.isCompleted) _media.completeError(error, stack);
   }
+  void _limitSearch() {
+    final deadline = Timer(Duration(seconds: allowSlowerServers ? 45 : 30), () {
+      if (_disposed || _media.isCompleted) return;
+      _fail(const MayaCinemaSourceException('Video took too long to load. Please retry.'));
+      dispose();
+    });
+    unawaited(media.then<void>((_) => deadline.cancel(),
+        onError: (Object _, StackTrace __) => deadline.cancel()));
+  }
+
   Future<void> _start() async {
+    _limitSearch();
     unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     try {
       status.value = 'Loading title details…';
@@ -299,7 +311,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
             if (!choices.any((server) => server.direct)) {
               // Refresh the two primary video hosts once after a cold-start
               // failure. Keep this bounded by the route preparation deadline.
-              if (DateTime.now().difference(created).inSeconds >= 65) rethrow;
+              if (!allowSlowerServers || DateTime.now().difference(created).inSeconds >= 20) rethrow;
               final retry = pages.where((s) => _rank(s.name)==0 || _rank(s.name)==2).toList();
               if (retry.isEmpty) rethrow;
               status.value = 'Refreshing video sources…';
@@ -366,7 +378,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
         bool matches(MayaNativeAudioTrack t) => wanted.isNotEmpty &&
             (MayaContentLanguage.code(t.language)==wanted ||
              MayaContentLanguage.code(t.label)==wanted);
-        if (!_lux(data.title.uri) && !tracks.any(matches) && MayaContentLanguage.code(child.activeAudio)!=wanted) {
+        if (allowSlowerServers && !_lux(data.title.uri) && !tracks.any(matches) && MayaContentLanguage.code(child.activeAudio)!=wanted) {
           tracks = await MayaNativeMediaTracks.audio(id);
         }
         if (child._disposed || _disposed) return child;
@@ -398,7 +410,13 @@ class MayaCinemaSession with WidgetsBindingObserver {
         child.detail = data;
         unawaited(child.media.then<void>((_) {}, onError:(Object _, StackTrace __) {}));
         _probes.add(child);
-        pending[child] = probe(child,queue.current);
+        pending[child] = probe(child,queue.current).timeout(
+          Duration(seconds: allowSlowerServers ? 25 : 15),
+          onTimeout: () {
+            child.dispose();
+            return child;
+          },
+        );
       }
     }
 
@@ -410,7 +428,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
         if (_disposed) return;
         if (ready._disposed || ready._controller == null || ready.resolved == null) {
           discard(ready);
-        } else if (_lux(data.title.uri) || ready._preferredReady) {
+        } else if (!allowSlowerServers || _lux(data.title.uri) || ready._preferredReady) {
           fallback = ready;
           break;
         } else {
@@ -682,7 +700,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
       final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
-          ? const [104, 32, 88, 80][rank]
+          ? (allowSlowerServers ? const [104, 32, 88, 80][rank] : const [40, 32, 40, 36][rank])
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
