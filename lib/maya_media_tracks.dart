@@ -69,7 +69,8 @@ class MayaNativeMediaTracks {
       if (i > 0) await Future<void>.delayed(const Duration(milliseconds: 150));
       final tracks = await audio(textureId, quick: true);
       if (tracks.any((t) => t.selected && matches(t))) return true;
-      if (tracks.isEmpty) return false;
+      // Track groups can briefly be empty while the native engine switches
+      // renditions. Keep polling within the existing bounded retry window.
     }
     return false;
   }
