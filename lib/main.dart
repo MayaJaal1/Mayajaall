@@ -1,3 +1,4 @@
+import 'maya_playback_routes.dart';
 import 'maya_ai.dart';
 import 'maya_ads.dart';
 import 'dart:async';
@@ -4389,7 +4390,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         now.difference(_lastOpenedAt!) < const Duration(seconds: 2)) return;
     _lastOpenedLink = target;
     _lastOpenedAt = now;
-    nav.push(MaterialPageRoute(builder: (_) => _mayaLinkScreen(target)));
+    mayaOpenLinkOnce(nav, target, (_) => _mayaLinkScreen(target));
   }
 
   @override
@@ -4501,7 +4502,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           builder: (context, currentTheme, _) {
             return MaterialApp(
               navigatorKey: navigatorKey,
-              navigatorObservers:[mayaResumeObserver, _mediaRoutes],
+              navigatorObservers:[mayaResumeObserver, mayaMediaRoutes],
               title: 'MayaJaal',
               debugShowCheckedModeBanner: false,
               themeMode: ThemeMode.dark,
@@ -5205,38 +5206,7 @@ class MayaJaalBrowserScreen extends StatefulWidget {
   State<MayaJaalBrowserScreen> createState() => _MayaJaalBrowserScreenState();
 }
 
-final _mediaRoutes = RouteObserver<PageRoute<dynamic>>();
-
-mixin _PauseWhenCovered<T extends StatefulWidget> on State<T> implements RouteAware {
-  PageRoute<dynamic>? _page;
-  bool covered = false;
-  void pauseMedia();
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final route = ModalRoute.of(context);
-    if (route is PageRoute<dynamic> && route != _page) {
-      _mediaRoutes.unsubscribe(this);
-      _page = route;
-      _mediaRoutes.subscribe(this, route);
-    }
-  }
-  @override
-  void didPush() {}
-  @override
-  void didPopNext() {} // Returning requires an explicit Play.
-  @override
-  void didPushNext() { covered = true; pauseMedia(); }
-  @override
-  void didPop() { covered = true; pauseMedia(); }
-  @override
-  void dispose() {
-    _mediaRoutes.unsubscribe(this);
-    super.dispose();
-  }
-}
-
-class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> with _PauseWhenCovered<MayaJaalBrowserScreen> {
+class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> with MayaPauseWhenCovered<MayaJaalBrowserScreen> {
   @override
   void pauseMedia() {
     unawaited(_controller.runJavaScript(
@@ -5638,30 +5608,21 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
           if (uri != null &&
               (_isSocialLink(url) || _fileExtension(uri) != null)) {
             _openedShare=true;
-            Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => MayaSocialMediaScreen(source: uri),
-              ),
-            );
+            mayaOpenLinkOnce(Navigator.of(context), uri.toString(),
+                (_) => MayaSocialMediaScreen(source: uri));
             break;
           }
           if (uri != null &&
               (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri))) {
             _openedShare=true;
-            Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => _mayaLinkScreen(uri.toString()),
-              ),
-            );
+            mayaOpenLinkOnce(Navigator.of(context), uri.toString(),
+                (_) => _mayaLinkScreen(uri.toString()));
             break;
           }
           if (uri != null && TeraBoxResolver.isTeraBoxLink(url)) {
             _openedShare=true;
-            Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => StreamPreviewScreen(targetUrl: uri.toString()),
-              ),
-            );
+            mayaOpenLinkOnce(Navigator.of(context), uri.toString(),
+                (_) => StreamPreviewScreen(targetUrl: uri.toString()));
             break;
           }
         }
@@ -5687,7 +5648,8 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
       return false;
     }
     // Let the nested Telegram PopScope handle chat, search and player first.
-    if ((_currentIndex == 1 || _currentIndex == 2) && _telegramInsideChat) return true;
+    if ((_currentIndex == 1 || _currentIndex == 2) &&
+        ModalRoute.of(context)?.popDisposition == RoutePopDisposition.doNotPop) return true;
     // Tabs share one route; Back returns to Home without stacking screens.
     if (_currentIndex != 0) {
       setState(() {
@@ -12499,12 +12461,12 @@ class NativeVideoPlayerScreen extends StatefulWidget {
 }
 
 class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
-    with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen>, MayaResumeRoute<NativeVideoPlayerScreen>, _PauseWhenCovered<NativeVideoPlayerScreen> {
+    with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen>, MayaResumeRoute<NativeVideoPlayerScreen>, MayaPauseWhenCovered<NativeVideoPlayerScreen> {
   @override
   void pauseMedia() => unawaited(_pauseForAnotherVideo());
 
   bool get _canStart => mounted && !covered && _pendingPlay &&
-      identical(_activePlaybackScreen, this) && _page?.isActive == true;
+      identical(_activePlaybackScreen, this) && mediaPageActive;
 
   @override
   Map<String,dynamic> get resumePlace => widget.privateTelegram
@@ -13919,8 +13881,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
     final stream = Uri.parse(realVideoUrl);
     final isTeraBox = TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl);
-    final isHls = _playbackFormat.toLowerCase() == 'hls' || stream.path.toLowerCase().endsWith('.m3u8') ||
-      (isTeraBox && _playbackFormat.isEmpty && !stream.path.toLowerCase().endsWith('.mp4'));
+    final format = _playbackFormat.trim().toLowerCase();
+    final isHls = const {'hls', 'm3u8', 'application/vnd.apple.mpegurl', 'application/x-mpegurl'}.contains(format) || stream.path.toLowerCase().endsWith('.m3u8') ||
+      (isTeraBox && format.isEmpty && !RegExp(r'\.(mp4|mkv|webm|mpd|mov|m4v)$', caseSensitive: false).hasMatch(stream.path));
     final headers = <String, String>{
       if (isTeraBox) ...{
         'User-Agent':
@@ -13991,7 +13954,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       BetterPlayerDataSourceType.network,
       realVideoUrl,
       liveStream: widget.liveMode,
-      videoFormat: isHls ? BetterPlayerVideoFormat.hls : ((_playbackFormat == 'dash' || stream.path.toLowerCase().endsWith('.mpd')) ? BetterPlayerVideoFormat.dash : null),
+      videoFormat: isHls ? BetterPlayerVideoFormat.hls : ((format == 'dash' || format == 'mpd' || stream.path.toLowerCase().endsWith('.mpd')) ? BetterPlayerVideoFormat.dash : null),
       headers: headers,
       // Keep HLS alternate audio renditions discoverable even for cinema proxy streams.
       useAsmsAudioTracks: true,
@@ -17575,7 +17538,7 @@ class MayaOfflineVideo extends StatefulWidget {
   State<MayaOfflineVideo> createState() => _MayaOfflineVideoState();
 }
 
-class _MayaOfflineVideoState extends State<MayaOfflineVideo> with _PauseWhenCovered<MayaOfflineVideo> {
+class _MayaOfflineVideoState extends State<MayaOfflineVideo> with MayaPauseWhenCovered<MayaOfflineVideo> {
   @override
   void pauseMedia() {
     if (controller.value.isInitialized) unawaited(controller.pause());
@@ -17588,7 +17551,7 @@ class _MayaOfflineVideoState extends State<MayaOfflineVideo> with _PauseWhenCove
     super.initState();
     controller = VideoPlayerController.file(widget.file);
     ready = controller.initialize().then((_) async {
-      if (!mounted || covered || _page?.isActive != true) return;
+      if (!mounted || covered || !mediaPageActive) return;
       await controller.play();
       await WatchHistory.recordPlayback({
         'id': 'offline_${crypto.sha256.convert(utf8.encode(widget.file.path))}',
