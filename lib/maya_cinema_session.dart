@@ -126,13 +126,14 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final order = orderedServers(data.title.uri, data.servers).where((s) => !s.direct).toList();
     final excluded = {..._failedIndices, current.index};
     final remaining = order.where((s) => !excluded.contains(s.index)).toList();
-    if (remaining.isEmpty) return null;
+    if (remaining.isEmpty && _refreshedServer) return null;
     final next = MayaCinemaSession._(source, repository, _debugDocuments, _debugMinimum,
         audioLanguage: language);
     next.detail = data;
     WidgetsBinding.instance.addObserver(next);
     next._failedIndices.addAll(excluded);
-    unawaited(next._prepareAudio(data, remaining));
+    next._refreshedServer = _refreshedServer;
+    unawaited(next._prepareAudio(data, remaining, refresh: _refreshedServer ? null : current));
     return next;
   }
 
@@ -152,11 +153,18 @@ class MayaCinemaSession with WidgetsBindingObserver {
     return next;
   }
 
-  Future<void> _prepareAudio(MayaCatalogDetail data, List<MayaCatalogServer?> servers) async {
+  Future<void> _prepareAudio(MayaCatalogDetail data, List<MayaCatalogServer?> servers, {MayaCatalogServer? refresh}) async {
     unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     try {
       final key = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
-      await _attemptBrowser(data, servers, key);
+      try {
+        await _attemptBrowser(data, servers, key);
+      } catch (_) {
+        if (refresh == null || _disposed) rethrow;
+        _refreshedServer = true;
+        if (kDebugMode) debugPrint('MULTI_REFRESH ${refresh.name}');
+        await _attemptBrowser(data, [refresh], key);
+      }
     } catch (error, stack) {
       if (!_disposed) _fail(error, stack);
     } finally {
@@ -306,6 +314,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
 
   final _probes = <MayaCinemaSession>{};
   final _failedIndices = <int>{};
+  bool _refreshedServer = false;
   String get selectedServerName => _audioServer?.name ?? "";
 
   // Each probe owns its WebView, media context and paused decoder. Only the
@@ -631,7 +640,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
       final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
-          ? const [100, 60, 60, 40][rank]
+          ? const [100, 36, 60, 52][rank]
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
@@ -685,7 +694,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
     controller.addEventsListener((event) {
       if (ready.isCompleted) return;
       if (event.betterPlayerEventType == BetterPlayerEventType.initialized) ready.complete();
-      if (event.betterPlayerEventType == BetterPlayerEventType.exception) ready.completeError(const MayaCinemaSourceException('The selected source could not be buffered.'));
+      if (event.betterPlayerEventType == BetterPlayerEventType.exception) {
+        if (kDebugMode) debugPrint('MULTI_DECODER $selectedServerName ${event.parameters?['exception']?.toString().split('https:').first}');
+        ready.completeError(const MayaCinemaSourceException('The selected source could not be buffered.'));
+      }
     });
     unawaited(ready.future.catchError((Object _) {}));
     // One shared initialization deadline; do not wait twice for the same decoder.
