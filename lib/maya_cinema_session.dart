@@ -158,9 +158,13 @@ class MayaCinemaSession with WidgetsBindingObserver {
     try {
       final key = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
       try {
-        await _attemptBrowser(data, servers, key);
+        if (refresh != null && servers.length > 1) {
+          await _race(data, servers, key, refresh:refresh);
+        } else {
+          await _attemptBrowser(data, servers, key);
+        }
       } catch (_) {
-        if (refresh == null || _disposed) rethrow;
+        if (refresh == null || _disposed || _refreshedServer) rethrow;
         _refreshedServer = true;
         if (kDebugMode) debugPrint('MULTI_REFRESH ${refresh.name}');
         await _attemptBrowser(data, [refresh], key);
@@ -285,7 +289,17 @@ class MayaCinemaSession with WidgetsBindingObserver {
             await _attemptBrowser(data, pages, titleKey);
             return;
           } catch (_) {
-            if (_disposed || !choices.any((server) => server.direct)) rethrow;
+            if (_disposed) return;
+            if (!choices.any((server) => server.direct)) {
+              // Refresh the two primary video hosts once after a cold-start
+              // failure. Keep this bounded by the route preparation deadline.
+              if (DateTime.now().difference(created).inSeconds >= 65) rethrow;
+              final retry = pages.where((s) => _rank(s.name)==0 || _rank(s.name)==2).toList();
+              if (retry.isEmpty) rethrow;
+              status.value = 'Refreshing video sources…';
+              await _attemptBrowser(data, retry, titleKey);
+              return;
+            }
           }
         }
       }
@@ -319,9 +333,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
 
   // Each probe owns its WebView, media context and paused decoder. Only the
   // chosen decoder is handed to the route. Never merge track IDs across files.
-  Future<void> _race(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String key) async {
+  Future<void> _race(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String key, {MayaCatalogServer? refresh}) async {
     final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
-    final queue = servers.iterator;
+    var queue = servers.iterator;
     final pending = <MayaCinemaSession, Future<MayaCinemaSession>>{};
     MayaCinemaSession? fallback;
     Object? failure;
@@ -393,6 +407,11 @@ class MayaCinemaSession with WidgetsBindingObserver {
           }
         }
         fill();
+        if (pending.isEmpty && refresh != null && !_refreshedServer && !_disposed) {
+          _refreshedServer = true;
+          queue = <MayaCatalogServer?>[refresh].iterator;
+          fill();
+        }
       }
       if (_disposed) return;
       final winner = fallback;
@@ -640,7 +659,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
       final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
-          ? const [100, 36, 60, 52][rank]
+          ? const [104, 36, 88, 60][rank]
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
