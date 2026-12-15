@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:http/http.dart' as http;
 import 'package:better_player/better_player.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -270,7 +271,61 @@ class MayaCinemaSession with WidgetsBindingObserver {
       await _cancelServerAttempts();
     }
   }
+  final _nineClients = <http.Client>{};
+  Future<void> _tryNineFiles(MayaCatalogDetail data) async {
+    final queue = data.downloads.iterator;
+    final pending = <Uri,Future<(Uri,MayaCinemaMedia?)>>{};
+    final seen = <Uri>{};
+    Future<(Uri,MayaCinemaMedia?)> check(Uri link) async {
+      final client = http.Client();
+      _nineClients.add(client);
+      try {
+        final media = await MayaCinemaLinkResolver.resolve([link],source:data.title.uri,client:client)
+            .timeout(const Duration(seconds:12));
+        return (link,media);
+      } catch (_) {
+        return (link,null);
+      } finally {
+        if (_nineClients.remove(client)) client.close();
+      }
+    }
+    void fill() {
+      while (!_disposed && pending.length < 3 && queue.moveNext()) {
+        final url = queue.current.uri;
+        pending[url] = check(url);
+      }
+    }
+    try {
+      status.value = 'Checking available video files…';
+      fill();
+      while (!_disposed && pending.isNotEmpty) {
+        final (link,media) = await Future.any(pending.values);
+        pending.remove(link);
+        if (_disposed) return;
+        if (media != null && seen.add(media.url)) {
+          try {
+            await _resolved(media);
+            return;
+          } catch (_) {
+            if (_disposed) return;
+            status.value = 'Trying another quality…';
+          }
+        }
+        fill();
+      }
+      if (!_disposed) throw const MayaCinemaSourceException('No playable file was found for this title.');
+    } finally {
+      _closeNineFiles();
+    }
+  }
+  void _closeNineFiles() {
+    for (final client in _nineClients) { client.close(); }
+    _nineClients.clear();
+  }
   Future<void> _attempt(MayaCatalogDetail data) async {
+      if (data.title.uri.host == '9xflix.review' && !data.browserPlayback && data.downloads.isNotEmpty) {
+        return _tryNineFiles(data);
+      }
       final titleKey = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
       final remembered = _titleServers[titleKey];
       final choices = orderedServers(data.title.uri, data.servers,
@@ -657,8 +712,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final data = detail;
     final fast = data != null && _multi(data.title.uri) && !allowSlowerServers && _requestedLabel.isEmpty;
     await preparing.timeout(Duration(seconds: fast ? (data!.servers.any((s)=>_rank(s.name)<3) ? 15 : 9) : 20));
-    if (!_disposed && data != null && _multi(data.title.uri) &&
-        data.servers.any((s) => _rank(s.name) < _priority.length)) {
+    if (!_disposed && data != null && (data.title.uri.host == '9xflix.review' ||
+        (_multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length)))) {
       status.value = 'Checking audio…';
       final id = controller.videoPlayerController?.textureId;
       final valid = await MayaNativeMediaTracks.ensureSelected(id, audioLanguage,
@@ -698,6 +753,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   void dispose() {
     if (_disposed) return;_disposed=true;
     WidgetsBinding.instance.removeObserver(this);
+    _closeNineFiles();
     _fail(const MayaCinemaSourceException('Video preparation closed.'));
     _controller?.dispose(forceDispose:true);_controller=null;
     unawaited(_cancelServerAttempts());
