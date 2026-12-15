@@ -7776,6 +7776,35 @@ class SnakeBorderPainter extends CustomPainter {
 // ═══════════════════════════════════════════════════════════════════════════════
 // VIDEO METADATA RESOLVER (SIZE + AGE)
 // ═══════════════════════════════════════════════════════════════════════════════
+String _cinemaSizeText(MayaCinemaMedia media, BetterPlayerController? controller) {
+  final exact = media.sizeInMB();
+  if (exact.isNotEmpty || controller == null) return exact;
+  final video = controller.videoPlayerController?.value;
+  final size = video?.size;
+  if (size == null || size.isEmpty) return '';
+  final rates = <int>{};
+  for (final track in controller.betterPlayerAsmsTracks) {
+    final rate = track.bitrate ?? 0;
+    if (track.width == size.width.round() && track.height == size.height.round() && rate > 0) {
+      rates.add(rate);
+    }
+  }
+  return rates.length == 1 ? media.sizeInMB(bitrate:rates.single,playbackDuration:video?.duration) : '';
+}
+
+String _cinemaAudioText(List<MayaNativeAudioTrack> tracks, List<String> labels) {
+  final result = <String>{};
+  for (final track in tracks) {
+    final code = _mayaAudioCode(track.language,track.label);
+    final name = MayaContentLanguage.names[code] ?? track.label.trim();
+    if (name.isNotEmpty && name != 'und') result.add(name);
+  }
+  for (final label in labels) {
+    result.add(MayaContentLanguage.names[_mayaAudioCode('',label)] ?? label);
+  }
+  return result.join(' · ');
+}
+
 class VideoMetaResolver {
   static Future<Map<String, dynamic>> resolveMeta(String videoId) async {
     if (videoId.isEmpty) return {};
@@ -8196,9 +8225,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       setState(() {
         final host = session.detail?.title.uri.host;
         if (host != null) _preparedCinemaHost = MayaCatalogSource.siteHost(host);
-        if (media.fileSizeBytes > 0) {
-          _videoSize = VideoMetaResolver.formatSize(media.fileSizeBytes);
-        }
+        _videoSize = _cinemaSizeText(media,session.previewController);
+        if (_videoSize.isEmpty) _videoSize = 'Size unavailable';
         if (size != null && size.isFinite && !size.isEmpty) {
           _previewQuality = '${math.min(size.width, size.height).round()}p';
         }
@@ -12681,9 +12709,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if(!_isInitialized || size==null || size.isEmpty)return _selectedQuality;
     return '${math.min(size.width,size.height).round()}p${_audioPresent==false?' · Audio unavailable':''}';
   }
+  String _cinemaAudioSummary = '';
   Future<void> _checkAudio(BetterPlayerController controller) async {
     final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId);
     if(!mounted || !identical(controller,_betterPlayerController))return;
+    if (_cinema) {
+      final session = _cinemaSession;
+      final media = session?.resolved;
+      setState(() {
+        _cinemaAudioSummary = _cinemaAudioText(tracks, session?.audioLabels ?? const []);
+        if (media != null && _videoSize.isEmpty) _videoSize = _cinemaSizeText(media,controller);
+      });
+    }
     if (_cinema && !_qualityChanging && !covered &&
         _pendingSeeks == 0 && !tracks.any((t) => t.selected) &&
         _cinemaSession?.detail?.title.uri.host == 'm1.multimovies.bar') {
@@ -13958,8 +13995,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _playbackHeaders = Map.of(media.headers);
         _playbackFormat = media.format;
         _sourceDuration = media.duration;
-        _videoSize = media.fileSizeBytes > 0
-            ? VideoMetaResolver.formatSize(media.fileSizeBytes) : '';
+        _videoSize = _cinemaSizeText(media,session.previewController);
+        _cinemaAudioSummary = '';
         bufferedCinema = await session.takeController();
         if (!mounted || attempt != _playbackAttempt) { bufferedCinema?.dispose(forceDispose:true); return; }
         if (!pending.isCompleted) pending.complete(media);
@@ -15784,7 +15821,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 if (_social && (_qualityUrl??widget.videoUrl).isNotEmpty) _MayaFileFactsLabel(url:Uri.parse(_qualityUrl??widget.videoUrl)),
                 if (!widget.privateTelegram || widget.telegramAdsAllowed) const MayaAdSlot(key: ValueKey('player_banner')),
                 Text(
-                  widget.title,
+                  _cinema && (widget.title.trim().isEmpty || widget.title=='Loading video name…')
+                      ? (_cinemaSession?.detail?.title.title ?? widget.title) : widget.title,
                   style: const TextStyle(
                     fontFamily: 'Roboto',
                     fontWeight: FontWeight.w700,
@@ -15836,11 +15874,16 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     ),
                   ],
                 ),
-                if (_videoSize.isNotEmpty || _videoAge.isNotEmpty)
+                if (_cinema && _cinemaAudioSummary.isNotEmpty)
+                  Padding(padding:const EdgeInsets.only(top:8),
+                    child:Text('Audio · $_cinemaAudioSummary',
+                      style:const TextStyle(color: Colors.white70,fontSize:13))),
+                if (_videoSize.isNotEmpty || _videoAge.isNotEmpty || (_cinema && _isInitialized))
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(
-                      '$_videoSize  $_videoAge',
+                      [if (_videoSize.isNotEmpty) _videoSize else if (_cinema) 'Size unavailable',
+                       if (_videoAge.isNotEmpty) _videoAge].join(' · '),
                       style: const TextStyle(
                         fontFamily: 'Roboto',
                         color: Colors.white38,

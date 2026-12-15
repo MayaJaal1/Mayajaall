@@ -64,6 +64,19 @@ class MayaCinemaMedia {
     this.fileSizeBytes = 0,
   });
 
+  // Adaptive manifests have no fixed total. Only estimate from a rendition
+  // matching the decoded resolution, never from the playlist's own length.
+  String sizeInMB({int bitrate = 0, Duration? playbackDuration}) {
+    if (downloadable && fileSizeBytes > 0) {
+      return '${(fileSizeBytes / 1048576).toStringAsFixed(1)} MB';
+    }
+    final length = playbackDuration != null && playbackDuration > Duration.zero
+        ? playbackDuration : duration;
+    if (bitrate <= 0 || length <= Duration.zero) return '';
+    final mb = bitrate * length.inMilliseconds / 8000 / 1048576;
+    return '≈ ${mb.toStringAsFixed(1)} MB';
+  }
+
   bool get downloadable => const {'mp4', 'webm', 'mkv'}.contains(format);
 
   static bool publicHttps(Uri? uri) {

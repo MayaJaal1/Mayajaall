@@ -126,6 +126,11 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final order = orderedServers(data.title.uri, data.servers).where((s) => !s.direct).toList();
     final excluded = {..._failedIndices, current.index};
     final remaining = order.where((s) => !excluded.contains(s.index)).toList();
+    // A manual language request can need an earlier mirror even when it
+    // failed during a different audio selection.
+    if (language != audioLanguage && language.isNotEmpty) {
+      remaining.addAll(order.where((s)=>s.index != current.index && excluded.contains(s.index)));
+    }
     if (remaining.isEmpty && _refreshedServer) return null;
     final next = MayaCinemaSession._(source, repository, _debugDocuments, _debugMinimum,
         audioLanguage: language);
@@ -158,11 +163,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     try {
       final key = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
       try {
-        if (refresh != null && servers.length > 1) {
-          await _race(data, servers, key, refresh:refresh);
-        } else {
-          await _attemptBrowser(data, servers, key);
-        }
+        await _attemptBrowser(data, servers, key);
       } catch (_) {
         if (refresh == null || _disposed || _refreshedServer) rethrow;
         _refreshedServer = true;
@@ -326,122 +327,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
       await _attemptBrowser(data, attempts, titleKey);
   }
 
-  final _probes = <MayaCinemaSession>{};
   final _failedIndices = <int>{};
   bool _refreshedServer = false;
   String get selectedServerName => _audioServer?.name ?? "";
 
-  // Each probe owns its WebView, media context and paused decoder. Only the
-  // chosen decoder is handed to the route. Never merge track IDs across files.
-  Future<void> _race(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String key, {MayaCatalogServer? refresh}) async {
-    final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
-    var queue = servers.iterator;
-    // When every primary source lacks the requested language, give the
-    // website audio menu one fresh attempt before accepting unnamed audio.
-    if (refresh == null && _failedIndices.isEmpty) {
-      for (final server in servers) {
-        if (server != null && server.name.toLowerCase() == 'gd mirror') {
-          refresh = server;
-          break;
-        }
-      }
-    }
-    final pending = <MayaCinemaSession, Future<MayaCinemaSession>>{};
-    MayaCinemaSession? fallback;
-    Object? failure;
-    status.value = 'Checking video and audio…';
-
-    Future<MayaCinemaSession> probe(MayaCinemaSession child, MayaCatalogServer? server) async {
-      try {
-        await child._attemptBrowser(data, [server], key);
-        if (child._disposed || _disposed) return child;
-        final id = child._controller?.videoPlayerController?.textureId;
-        var tracks = await MayaNativeMediaTracks.audio(id, quick:true);
-        bool matches(MayaNativeAudioTrack t) => wanted.isNotEmpty &&
-            (MayaContentLanguage.code(t.language)==wanted ||
-             MayaContentLanguage.code(t.label)==wanted);
-        if (!tracks.any(matches) && MayaContentLanguage.code(child.activeAudio)!=wanted) {
-          tracks = await MayaNativeMediaTracks.audio(id);
-        }
-        if (child._disposed || _disposed) return child;
-        for (final t in tracks.where(matches)) {
-          if (child._disposed) break;
-          if (t.selected || await MayaNativeMediaTracks.selectVerified(id,t)) {
-            child._preferredReady = true;
-            break;
-          }
-        }
-        if (tracks.length == 1 && MayaContentLanguage.code(child.activeAudio)==wanted &&
-            wanted.isNotEmpty && tracks.first.selected) child._preferredReady = true;
-        child._trackCount = tracks.length > child.audioLabels.length ? tracks.length : child.audioLabels.length;
-      } catch (error) {
-        failure = error;
-        child.dispose();
-      }
-      return child;
-    }
-
-    void discard(MayaCinemaSession child) {
-      _probes.remove(child);
-      child.dispose();
-    }
-    void fill() {
-      while (!_disposed && _probes.length < 3 && queue.moveNext()) {
-        final child = MayaCinemaSession._(source,repository,_debugDocuments,_debugMinimum,
-            audioLanguage:audioLanguage.isEmpty?'hi':audioLanguage);
-        child.detail = data;
-        unawaited(child.media.then<void>((_) {}, onError:(Object _, StackTrace __) {}));
-        _probes.add(child);
-        pending[child] = probe(child,queue.current);
-      }
-    }
-
-    try {
-      fill();
-      while (!_disposed && pending.isNotEmpty) {
-        final ready = await Future.any(pending.values);
-        pending.remove(ready);
-        if (_disposed) return;
-        if (ready._disposed || ready._controller == null || ready.resolved == null) {
-          discard(ready);
-        } else if (ready._preferredReady) {
-          fallback = ready;
-          break;
-        } else {
-          final previous = fallback;
-          if (previous == null || ready._trackCount > previous._trackCount) {
-            fallback = ready;
-            if (previous != null) discard(previous);
-          } else {
-            discard(ready);
-          }
-        }
-        fill();
-        if (pending.isEmpty && refresh != null && !_refreshedServer && !_disposed) {
-          _refreshedServer = true;
-          queue = <MayaCatalogServer?>[refresh].iterator;
-          fill();
-        }
-      }
-      if (_disposed) return;
-      final winner = fallback;
-      if (winner == null) throw failure ?? const MayaCinemaSourceException('No playable audio found.');
-      _audioServer = winner._audioServer;
-      activeAudio = winner.activeAudio;
-      audioLabels = winner.audioLabels;
-      _context = winner._context;
-      winner._context = '';
-      _controller = winner._controller;
-      winner._controller = null;
-      _buffered = winner._buffered;
-      resolved = winner.resolved;
-      status.value = 'Ready to play';
-      if (kDebugMode) debugPrint('MULTI_WINNER ${_audioServer?.name} preferred=${winner._preferredReady} tracks=${winner._trackCount} ms=${DateTime.now().difference(created).inMilliseconds}');
-      _media.complete(resolved!);
-    } finally {
-      for (final child in _probes.toList()) { discard(child); }
-    }
-  }
   Future<bool> confirmsLanguage(String code) async {
     final tracks = await MayaNativeMediaTracks.audio(_controller?.videoPlayerController?.textureId);
     return !_disposed && code.isNotEmpty && tracks.any((t) => t.selected &&
@@ -449,14 +338,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
         (tracks.length==1 && MayaContentLanguage.code(t.language).isEmpty &&
          MayaContentLanguage.code(activeAudio)==code)));
   }
-  bool _preferredReady = false;
-  int _trackCount = 0;
-
   Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
-    final serial = _multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length);
-    if (serial && servers.length > 1 && _requestedLabel.isEmpty) {
-      return _race(data, servers, titleKey);
-    }
+    final serial = _multi(data.title.uri);
     final overlap = !serial && servers.length > 1 && MayaCatalogSource.sameOrigin(data.title.uri);
     final remaining = servers.iterator;
     final running = <_MayaCinemaServerAttempt, Future<_MayaCinemaAttemptResult>>{};
@@ -485,6 +368,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       failure = error;
       final server = attempt.server;
       if (server != null) {
+        if (serial) _failedIndices.add(server.index);
         _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds, failed: true);
         if (_titleServers[titleKey]?.name == server.name) _titleServers.remove(titleKey);
       }
@@ -562,6 +446,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
           if (overlap) preparingBackup = prepareBackup(decoderDone, backupReady, Stopwatch()..start());
           await _resolved(media, backupReady: overlap && !allowSlowerServers ? backupReady.future : null, onPrepared: () {
             if (server != null) {
+              if (serial) {
+                _failedIndices.remove(server.index);
+                if (kDebugMode) debugPrint('MULTI_SELECTED ${server.name} ms=${DateTime.now().difference(created).inMilliseconds} format=${media.format} bytes=${media.fileSizeBytes}');
+              }
               _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds);
               _workingServers[data.title.uri.host] = server.name;
               _titleServers.remove(titleKey);
@@ -607,7 +495,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
         .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
         .replaceFirst("const requestedLabel = '';",'const requestedLabel = ${jsonEncode(_requestedLabel)};')
-        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage)};') +
+        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage.isEmpty && _multi(data.title.uri) ? 'hi' : audioLanguage)};') +
         (MayaCatalogSource.sameOrigin(page) ? '\n${mayaCinemaBootstrapScript(page, server?.index)}' : ''),
       'minimumDuration': minimum,
       'serverOrigins': data.servers.map((s) => s.uri.origin).toSet().toList(),
@@ -676,7 +564,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
       final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
-          ? const [104, 32, 88, 80][rank]
+          ? (checking || allowSlowerServers ? 80 : const [56, 28, 48, 44][rank])
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
@@ -741,7 +629,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
         headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null,
         bufferingConfiguration:const BetterPlayerBufferingConfiguration(
-          minBufferMs:8000,maxBufferMs:20000,bufferForPlaybackMs:1000,bufferForPlaybackAfterRebufferMs:2500,
+          minBufferMs:12000,maxBufferMs:30000,bufferForPlaybackMs:750,bufferForPlaybackAfterRebufferMs:2500,
         ))),
       ready.future,
     ], eagerError: true).then<void>((_) {});
@@ -749,8 +637,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
       initialized,
       backupReady.then<void>((_) => throw const _MayaCinemaBackupReady()),
     ]);
-    await preparing.timeout(const Duration(seconds: 20));
     final data = detail;
+    final fast = data != null && _multi(data.title.uri) && !allowSlowerServers && _requestedLabel.isEmpty;
+    await preparing.timeout(Duration(seconds: fast ? 9 : 20));
     if (!_disposed && data != null && _multi(data.title.uri) &&
         data.servers.any((s) => _rank(s.name) < _priority.length)) {
       status.value = 'Checking audio…';
@@ -759,6 +648,15 @@ class MayaCinemaSession with WidgetsBindingObserver {
           alive: () => !_disposed && identical(controller, _controller));
       if (_disposed) return;
       if (!valid) throw const MayaCinemaSourceException('No playable audio on this server.');
+      final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
+      final tracks = await MayaNativeMediaTracks.audio(id,quick:true);
+      if (_disposed) return;
+      for (final track in tracks) {
+        if (wanted.isEmpty || (MayaContentLanguage.code(track.language) != wanted &&
+            MayaContentLanguage.code(track.label) != wanted)) continue;
+        if (track.selected || await MayaNativeMediaTracks.selectVerified(id,track)) break;
+        if (_disposed) return;
+      }
     }
     if (!_disposed) status.value = 'Ready to play';
   }
@@ -782,8 +680,6 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
   void dispose() {
     if (_disposed) return;_disposed=true;
-    for (final child in _probes) { child.dispose(); }
-    _probes.clear();
     WidgetsBinding.instance.removeObserver(this);
     _fail(const MayaCinemaSourceException('Video preparation closed.'));
     _controller?.dispose(forceDispose:true);_controller=null;
