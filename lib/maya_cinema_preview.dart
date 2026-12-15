@@ -3,8 +3,9 @@ part of 'main.dart';
 class MayaSnakePlayButton extends StatefulWidget {
   final VoidCallback? onPressed;
   final String label;
+  final IconData icon;
   final bool loading;
-  const MayaSnakePlayButton({super.key,required this.onPressed,this.label='Play video',this.loading=false});
+  const MayaSnakePlayButton({super.key,required this.onPressed,this.label='Play video',this.icon=Icons.play_arrow_rounded,this.loading=false});
   @override State<MayaSnakePlayButton> createState()=>_MayaSnakePlayButtonState();
 }
 class _MayaSnakePlayButtonState extends State<MayaSnakePlayButton> with SingleTickerProviderStateMixin {
@@ -35,7 +36,7 @@ class _MayaSnakePlayButtonState extends State<MayaSnakePlayButton> with SingleTi
                   Container(width:32,height:32,decoration:BoxDecoration(color:Colors.white.withValues(alpha:.15),
                     shape:BoxShape.circle),alignment:Alignment.center,
                     child:widget.loading?const SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:2,color:Colors.white))
-                      :const Icon(Icons.play_arrow_rounded,color:Colors.white,size:26)),
+                      :Icon(widget.icon,color:Colors.white,size:26)),
                   const SizedBox(width:8),
                   Flexible(child:Text(widget.label,overflow:TextOverflow.ellipsis,
                     style:const TextStyle(color:Colors.white,fontSize:15,fontWeight:FontWeight.w800,letterSpacing:.5))),
