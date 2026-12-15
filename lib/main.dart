@@ -5554,7 +5554,17 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
       final savedTab=place?['tab'];if(savedTab is int)setState(()=>_currentIndex=savedTab.clamp(0,5));
       mayaResumeObserver.tab=_currentIndex;
       await _openSharedLink();if(!mounted)return;
-      if(!_openedShare&&place!=null){final screen=mayaResumeScreen(place);if(screen!=null)Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>screen));}
+      // Resume only when the root is still visible. A deep link or another
+      // navigation during async startup must not stack a stale screen on top.
+      if (!_openedShare && place != null &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        final screen = mayaResumeScreen(place);
+        if (screen != null) {
+          Navigator.of(context).push<void>(
+            MaterialPageRoute(builder: (_) => screen),
+          );
+        }
+      }
       mayaResumeObserver.enabled=true;
       if(!_openedShare&&(place==null||place['type']=='tab'))mayaResumeObserver.selectTab(_currentIndex,ModalRoute.of(context));
       _MyAppState.instance?._checkAppUpdate();
