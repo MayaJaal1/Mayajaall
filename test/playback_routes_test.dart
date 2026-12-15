@@ -39,4 +39,35 @@ void main() {
     expect(first.pauses, 2);
     expect(find.text('second'), findsOneWidget);
   });
+
+  test('main tabs return Home, drawer and Telegram consume Back first', () {
+    for (var tab = 0; tab <= 5; tab++) {
+      expect(mayaTabBack(tab, drawer: false, nested: false),
+          tab == 0 ? MayaTabBack.leave : MayaTabBack.home);
+      expect(mayaTabBack(tab, drawer: true, nested: true), MayaTabBack.drawer);
+    }
+    for (final tab in [1, 2]) {
+      expect(mayaTabBack(tab, drawer: false, nested: true), MayaTabBack.nested);
+    }
+  });
+
+  testWidgets('first Back closes fullscreen and second returns to origin', (tester) async {
+    final key = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(navigatorKey: key,
+        home: const Scaffold(body: Text('origin'))));
+    var fullscreen = true;
+    key.currentState!.push<void>(MaterialPageRoute<void>(builder: (_) =>
+      StatefulBuilder(builder: (_, update) => fullscreen
+          ? MayaFullscreenBack(exit: () => update(() => fullscreen = false),
+              child: const Scaffold(body: Text('full')))
+          : const Scaffold(body: Text('player')))));
+    await tester.pumpAndSettle();
+    expect(find.text('full'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('player'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('origin'), findsOneWidget);
+  });
 }

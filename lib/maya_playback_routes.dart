@@ -46,3 +46,27 @@ mixin MayaPauseWhenCovered<T extends StatefulWidget> on State<T> implements Rout
   }
 }
 
+/// Only mounted while the player is fullscreen. The normal player page
+/// handles the next Back after the parent switches layouts.
+class MayaFullscreenBack extends StatelessWidget {
+  const MayaFullscreenBack({super.key, required this.exit, required this.child});
+  final VoidCallback exit;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => PopScope<Object?>(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) exit();
+    },
+    child: child,
+  );
+}
+
+enum MayaTabBack { drawer, nested, home, leave }
+
+MayaTabBack mayaTabBack(int tab, {required bool drawer, required bool nested}) {
+  if (drawer) return MayaTabBack.drawer;
+  if ((tab == 1 || tab == 2) && nested) return MayaTabBack.nested;
+  return tab == 0 ? MayaTabBack.leave : MayaTabBack.home;
+}

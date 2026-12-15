@@ -5643,23 +5643,24 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
   }
 
   Future<bool> _handleMainBack() async {
-    if (_scaffoldKey.currentState?.isDrawerOpen == true) {
-      _scaffoldKey.currentState?.closeDrawer();
-      return false;
+    final route = ModalRoute.of(context);
+    switch (mayaTabBack(_currentIndex,
+        drawer: _scaffoldKey.currentState?.isDrawerOpen == true,
+        nested: route?.popDisposition == RoutePopDisposition.doNotPop)) {
+      case MayaTabBack.drawer:
+        _scaffoldKey.currentState?.closeDrawer();
+        return false;
+      case MayaTabBack.nested:
+      case MayaTabBack.leave:
+        return true;
+      case MayaTabBack.home:
+        setState(() {
+          _currentIndex = 0;
+          _telegramInsideChat = false;
+        });
+        mayaResumeObserver.selectTab(0, route);
+        return false;
     }
-    // Let the nested Telegram PopScope handle chat, search and player first.
-    if ((_currentIndex == 1 || _currentIndex == 2) &&
-        ModalRoute.of(context)?.popDisposition == RoutePopDisposition.doNotPop) return true;
-    // Tabs share one route; Back returns to Home without stacking screens.
-    if (_currentIndex != 0) {
-      setState(() {
-        _currentIndex = 0;
-        _telegramInsideChat = false;
-      });
-      mayaResumeObserver.selectTab(0, ModalRoute.of(context));
-      return false;
-    }
-    return true;
   }
 
   @override
@@ -15423,10 +15424,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         body: SizedBox.expand(child: _buildUnifiedPlayback()));
     }
     if (_isFullscreen)
-      return WillPopScope(
-        onWillPop: () async {
-          _toggleSmartFullscreen();
-          return false;
+      return MayaFullscreenBack(
+        exit: () {
+          if (mounted && _isFullscreen) _toggleSmartFullscreen();
         },
         child: Scaffold(
           backgroundColor: Colors.black,
