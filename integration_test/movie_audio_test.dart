@@ -70,4 +70,34 @@ void main() {
     }
   },timeout:const Timeout(Duration(minutes:4)));
   }
+  for (final korea in [false,true]) {
+    testWidgets('Money Heist ${korea ? "Korea" : "original"} S1E1 starts with audio', (tester) async {
+      MayaCatalogRepository.renderDocument = MayaCatalogBrowser.load;
+      await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Text('Episode check'))));
+      final repo = MayaCatalogRepository(includeAdditionalSources:false);
+      final results = await waitWithLiveFrames(tester,
+          repo.page(kind:MayaCatalogKind.series, query:'Money Heist'), timeout:const Duration(seconds:40));
+      final title = results.items.firstWhere((item) {
+        final name = item.title.toLowerCase().trim();
+        return korea ? name.contains('money heist') && name.contains('korea') : name == 'money heist';
+      });
+      final info = await waitWithLiveFrames(tester,repo.detail(title.uri),timeout:const Duration(seconds:40));
+      final episode = info.episodes.firstWhere((e)=>e.season==1 && e.number==1);
+      final session = MayaCinemaSession.prepare(episode.uri,repository:repo,exclusive:true,audioLanguage:'hi');
+      addTearDown(session.dispose);
+      final c = await waitWithLiveFrames(tester,session.takeController(),timeout:const Duration(seconds:120));
+      if (c == null) throw StateError('No native player');
+      addTearDown(()=>c.dispose(forceDispose:true));
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: BetterPlayer(controller:c))));
+      await c.play();
+      final tracks = await MayaNativeMediaTracks.audio(c.videoPlayerController?.textureId);
+      expect(tracks.any((track)=>track.selected),isTrue);
+      for(var i=0;i<48 && c.videoPlayerController!.value.position.inMilliseconds<1000;i++) {
+        await tester.pump(const Duration(milliseconds:250));
+      }
+      expect(c.videoPlayerController!.value.position.inMilliseconds,greaterThanOrEqualTo(1000));
+      await c.pause();
+      debugPrint('AUDIO_CHECK ${title.title} S1E1 playing site=${session.audioLabels} native=${tracks.map((t)=>t.language).toList()}');
+    },timeout:const Timeout(Duration(minutes:4)));
+  }
 }

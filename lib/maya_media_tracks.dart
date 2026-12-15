@@ -45,6 +45,29 @@ class MayaNativeMediaTracks {
     }
     return best;
   }
+  // A video-ready event alone is not enough. Wait for adaptive tracks and
+  // require a decoder acknowledgement before accepting a silent-looking mirror.
+  static Future<bool> ensureSelected(int? textureId, String preferred,
+      {required bool Function() alive}) async {
+    if (textureId == null || !alive()) return false;
+    var tracks = await audio(textureId, quick: true);
+    if (!alive()) return false;
+    if (!tracks.any((t) => t.selected)) tracks = await audio(textureId);
+    if (!alive()) return false;
+    if (tracks.any((t) => t.selected)) return true;
+    final wanted = preferred.isEmpty ? 'hi' : preferred.toLowerCase();
+    bool matches(MayaNativeAudioTrack t) {
+      final code = t.language.toLowerCase().split(RegExp('[-_]')).first;
+      return code == wanted || (wanted == 'hi' &&
+          (code == 'hin' || const {'hindi','हिंदी','हिन्दी'}.contains(t.label.toLowerCase())));
+    }
+    for (final track in [...tracks.where(matches), ...tracks.where((t)=>!matches(t))]) {
+      if (!alive()) return false;
+      if (await selectVerified(textureId, track)) return true;
+    }
+    return false;
+  }
+
   static Future<bool> select(int? textureId, MayaNativeAudioTrack track) async {
     if (textureId == null) return false;
     try {

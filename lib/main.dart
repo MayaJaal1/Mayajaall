@@ -12597,6 +12597,17 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _checkAudio(BetterPlayerController controller) async {
     final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId);
     if(!mounted || !identical(controller,_betterPlayerController))return;
+    if (_cinema && !_qualityChanging && !covered &&
+        _pendingSeeks == 0 && !tracks.any((t) => t.selected) &&
+        _cinemaSession?.detail?.title.uri.host == 'm1.multimovies.bar') {
+      final valid = await MayaNativeMediaTracks.ensureSelected(
+          controller.videoPlayerController?.textureId, _chosenAudio ?? 'hi',
+          alive: () => mounted && !covered && identical(controller, _betterPlayerController));
+      if (!mounted || covered || !identical(controller, _betterPlayerController)) return;
+      if (!valid && _recoverCatalogPlayback(_playbackAttempt, _position, _playing || _pendingPlay)) return;
+      setState(() => _audioPresent = valid);
+      return;
+    }
     setState(()=>_audioPresent=tracks.isNotEmpty?true:null);
     // Restore runs once before playback. Late discovery must never undo a manual choice.
     if(tracks.isNotEmpty || !_social || _audioRecoveryTried)return;
@@ -13767,14 +13778,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (!_cinema || failedHost == null || !mounted ||
         attempt != _playbackAttempt || ModalRoute.of(context)?.isCurrent != true ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return false;
-    if (!_failedCatalogHosts.add(MayaCatalogSource.siteHost(failedHost)) ||
-        MayaCatalogRepository.shared.discoveryHosts.every(_failedCatalogHosts.contains)) return false;
+    final alternate = _cinemaSession?.nextServer(_chosenAudio ?? 'hi');
+    if (alternate == null && (!_failedCatalogHosts.add(MayaCatalogSource.siteHost(failedHost)) ||
+        MayaCatalogRepository.shared.discoveryHosts.every(_failedCatalogHosts.contains))) return false;
     _catalogRecoveryAttempt = attempt;
     final source = Uri.parse(widget.sourcePageUrl);
     _cinemaSession?.dispose();
-    _cinemaSession = MayaCinemaSession.prepare(source, audioLanguage: _chosenAudio ?? '',
+    _cinemaSession = alternate ?? MayaCinemaSession.prepare(source, audioLanguage: _chosenAudio ?? '',
         skipHosts: Set.of(_failedCatalogHosts), exclusive: true);
-    _qualityUrl = null;
+    _qualityUrl = alternate == null ? null : '';
     _playbackHeaders = const {};
     _playbackFormat = '';
     scheduleMicrotask(() {

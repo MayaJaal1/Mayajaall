@@ -11,6 +11,7 @@ import 'maya_cinema_links.dart';
 import 'maya_cinema_media.dart';
 import 'maya_cinema_observer.dart';
 import 'maya_playback_sources.dart';
+import 'maya_media_tracks.dart';
 
 /// One preparation job survives the countdown-to-player route change.
 /// Android retains the source session and the player is buffered before handoff.
@@ -53,7 +54,15 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final timing=_serverTiming[_timingKey(source,server)];
     return timing!=null&&DateTime.now().difference(timing.at)<const Duration(minutes:20)?timing.ms:null;
   }
-  /// Keep the normal fallback order, trying the last successful source first.
+  static const _priority = ['cineverse', 'vidrift', 'vidout'];
+  static bool _multi(Uri uri) => MayaCatalogSource.siteHost(uri.host) == 'm1.multimovies.bar';
+  static int _rank(String name) {
+    final key = name.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
+    final i = _priority.indexOf(key);
+    return i < 0 ? _priority.length : i;
+  }
+
+  /// Outside MultiMovies the last successful source is still preferred.
   /// Nightflix's third advertised server passed the public playback check;
   /// its first two returned explicit player and upstream errors.
   static List<MayaCatalogServer> orderedServers(Uri source,List<MayaCatalogServer> servers,{String? lastWorking, String? titleServer}) {
@@ -61,6 +70,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
       source.host=='nightflix.st'&&server.index==2;
     final indexed=servers.asMap().entries.toList();
     indexed.sort((a,b){
+      if (_multi(source)) {
+        final byRank = _rank(a.value.name).compareTo(_rank(b.value.name));
+        return byRank != 0 ? byRank : a.key.compareTo(b.key);
+      }
       if ((a.value.name == titleServer) != (b.value.name == titleServer)) {
         return a.value.name == titleServer ? -1 : 1;
       }
@@ -106,6 +119,21 @@ class MayaCinemaSession with WidgetsBindingObserver {
   String _requestedLabel = '';
   MayaCatalogServer? _audioServer;
 
+  MayaCinemaSession? nextServer(String language) {
+    final data = detail;
+    final current = _audioServer;
+    if (_disposed || data == null || current == null || !_multi(data.title.uri)) return null;
+    final order = orderedServers(data.title.uri, data.servers).where((s) => !s.direct).toList();
+    final index = order.indexWhere((s) => s.index == current.index);
+    if (index < 0 || index + 1 >= order.length) return null;
+    final next = MayaCinemaSession._(source, repository, _debugDocuments, _debugMinimum,
+        audioLanguage: language);
+    next.detail = data;
+    WidgetsBinding.instance.addObserver(next);
+    unawaited(next._prepareAudio(data, order.skip(index+1).toList()));
+    return next;
+  }
+
   // Reopen only the server that supplied these options. Never substitute
   // a different title or a different player during an explicit switch.
   MayaCinemaSession withAudio(String label, String code) {
@@ -118,15 +146,15 @@ class MayaCinemaSession with WidgetsBindingObserver {
     next.detail = data;
     next._requestedLabel = label;
     WidgetsBinding.instance.addObserver(next);
-    unawaited(next._prepareAudio(data, _audioServer));
+    unawaited(next._prepareAudio(data, [_audioServer]));
     return next;
   }
 
-  Future<void> _prepareAudio(MayaCatalogDetail data, MayaCatalogServer? server) async {
+  Future<void> _prepareAudio(MayaCatalogDetail data, List<MayaCatalogServer?> servers) async {
     unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     try {
       final key = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
-      await _attemptBrowser(data, [server], key);
+      await _attemptBrowser(data, servers, key);
     } catch (error, stack) {
       if (!_disposed) _fail(error, stack);
     } finally {
@@ -234,14 +262,23 @@ class MayaCinemaSession with WidgetsBindingObserver {
   Future<void> _attempt(MayaCatalogDetail data) async {
       final titleKey = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
       final remembered = _titleServers[titleKey];
-      final movie = data.title.uri.host == 'm1.multimovies.bar' &&
-          data.title.uri.path.startsWith('/movie/');
-      final firstAudioServer = movie ? data.servers.where((s) =>
-          s.name.trim().toLowerCase() == 'cineverse').firstOrNull : null;
       final choices = orderedServers(data.title.uri, data.servers,
         lastWorking: _workingServers[data.title.uri.host],
-        titleServer: firstAudioServer?.name ?? (remembered != null && DateTime.now().difference(remembered.at) < const Duration(hours: 2)
-            ? remembered.name : null));
+        titleServer: remembered != null && DateTime.now().difference(remembered.at) < const Duration(hours: 2)
+            ? remembered.name : null);
+      final ordered = _multi(data.title.uri) && data.browserPlayback &&
+          choices.any((server) => _rank(server.name) < _priority.length);
+      if (ordered) {
+        final pages = choices.where((server) => !server.direct).toList();
+        if (pages.isNotEmpty) {
+          try {
+            await _attemptBrowser(data, pages, titleKey);
+            return;
+          } catch (_) {
+            if (_disposed || !choices.any((server) => server.direct)) rethrow;
+          }
+        }
+      }
       if (!data.browserPlayback || data.servers.any((s) => s.direct)) {
         Object? rejectedFile;
         final files = MayaCinemaLinkResolver.playableFiles([
@@ -257,7 +294,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           }
         }
         if (_disposed) return;
-        if (!data.browserPlayback) {
+        if (!data.browserPlayback || ordered) {
           throw rejectedFile ?? const MayaCinemaSourceException('A playable file is not available for this title right now.');
         }
       }
@@ -266,7 +303,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
 
   Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
-    final overlap = servers.length > 1 && MayaCatalogSource.sameOrigin(data.title.uri);
+    final serial = _multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length);
+    final overlap = !serial && servers.length > 1 && MayaCatalogSource.sameOrigin(data.title.uri);
     final remaining = servers.iterator;
     final running = <_MayaCinemaServerAttempt, Future<_MayaCinemaAttemptResult>>{};
     Object? failure;
@@ -282,11 +320,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     }
 
     final backup = Completer<_MayaCinemaAttemptResult?>();
-    // Give the site's language menu a head start over single-track mirrors.
-    final waitForMenu = data.title.uri.host == 'm1.multimovies.bar' &&
-        data.title.uri.path.startsWith('/movie/') && servers.isNotEmpty &&
-        servers.first?.name.trim().toLowerCase() == 'cineverse';
-    final timer = overlap ? Timer.periodic(Duration(seconds: waitForMenu ? 8 : 2), (timer) {
+    final timer = overlap ? Timer.periodic(const Duration(seconds: 2), (timer) {
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
       timer.cancel();
@@ -357,21 +391,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           continue;
         }
 
-        var outcome = ready;
-        // A mirror can finish during discovery of the preferred server's
-        // multilingual playlist. Keep that mirror ready for decoder fallback.
-        if (waitForMenu && ready.media != null && ready.attempt.audioLabels.length < 2 &&
-            ready.attempt.server != servers.first) {
-          final primary = running.entries.where((e) => e.key.server == servers.first).firstOrNull;
-          if (primary != null) {
-            final preferred = await Future.any<_MayaCinemaAttemptResult?>([
-              primary.value,
-              Future<_MayaCinemaAttemptResult?>.delayed(const Duration(seconds: 6), () => null),
-            ]);
-            if (_disposed) return;
-            if (preferred != null && preferred.media != null) outcome = preferred;
-          }
-        }
+        final outcome = ready;
         final attempt = outcome.attempt;
         running.remove(attempt);
         final server = attempt.server;
@@ -501,9 +521,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final deadline = Timer.periodic(const Duration(milliseconds:250), (timer) {
       if (found.isCompleted) { timer.cancel(); return; }
       final lifecycle=WidgetsBinding.instance.lifecycleState;
-      final primaryAudio = data.title.uri.host == 'm1.multimovies.bar' &&
-          server?.name.trim().toLowerCase() == 'cineverse';
-      final limit = primaryAudio ? 100 : (quick && !allowSlowerServers && !checking ? 44 : 72);
+      final rank = _rank(server?.name ?? '');
+      final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
+          ? const [100, 60, 60, 40][rank]
+          : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
       }
@@ -573,6 +594,16 @@ class MayaCinemaSession with WidgetsBindingObserver {
       backupReady.then<void>((_) => throw const _MayaCinemaBackupReady()),
     ]);
     await preparing.timeout(const Duration(seconds: 20));
+    final data = detail;
+    if (!_disposed && data != null && _multi(data.title.uri) &&
+        data.servers.any((s) => _rank(s.name) < _priority.length)) {
+      status.value = 'Checking audio…';
+      final id = controller.videoPlayerController?.textureId;
+      final valid = await MayaNativeMediaTracks.ensureSelected(id, audioLanguage,
+          alive: () => !_disposed && identical(controller, _controller));
+      if (_disposed) return;
+      if (!valid) throw const MayaCinemaSourceException('No playable audio on this server.');
+    }
     if (!_disposed) status.value = 'Ready to play';
   }
   Future<BetterPlayerController?> takeController() async {
