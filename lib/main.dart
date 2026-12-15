@@ -5629,9 +5629,24 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
     super.dispose();
   }
 
+  Future<bool> _handleMainBack() async {
+    // Tabs share one route; Back returns to Home without stacking screens.
+    if (_currentIndex != 0) {
+      setState(() {
+        _currentIndex = 0;
+        _telegramInsideChat = false;
+      });
+      mayaResumeObserver.selectTab(0, ModalRoute.of(context));
+      return false;
+    }
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return WillPopScope(
+      onWillPop: _handleMainBack,
+      child: Scaffold(
       key: _scaffoldKey,
       backgroundColor: AppThemes.kBg,
       drawer: const MoreDrawer(),
@@ -5723,6 +5738,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
         ),
           ),
         ],
+      ),
       ),
     );
   }
