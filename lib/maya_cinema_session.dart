@@ -127,14 +127,20 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final order = orderedServers(data.title.uri, data.servers).where((s) => !s.direct).toList();
     final excluded = {..._failedIndices, current.index};
     final remaining = order.where((s) => !excluded.contains(s.index)).toList();
+    if (current.name.toLowerCase() == 'gd mirror' && audioLabels.length > 1 &&
+        !_refreshedServer && language == audioLanguage) {
+      // On a transport interruption, refresh this known multilingual
+      // session once before falling back to unnamed alternatives.
+      remaining.insert(0,current);
+    }
     if (remaining.isEmpty && _refreshedServer) return null;
     final next = MayaCinemaSession._(source, repository, _debugDocuments, _debugMinimum,
         audioLanguage: language);
     next.detail = data;
     WidgetsBinding.instance.addObserver(next);
     next._failedIndices.addAll(excluded);
-    next._refreshedServer = _refreshedServer;
-    unawaited(next._prepareAudio(data, remaining, refresh: _refreshedServer ? null : current));
+    next._refreshedServer = _refreshedServer || remaining.contains(current);
+    unawaited(next._prepareAudio(data, remaining, refresh: next._refreshedServer ? null : current));
     return next;
   }
 
@@ -277,14 +283,15 @@ class MayaCinemaSession with WidgetsBindingObserver {
         lastWorking: _workingServers[data.title.uri.host],
         titleServer: remembered != null && DateTime.now().difference(remembered.at) < const Duration(hours: 2)
             ? remembered.name : null);
-      // Episode mirrors have separate language menus. Prefer a verified
-      // multi-audio provider when resuming the same series on this device.
-      if (_multi(data.title.uri) && data.episodes.isNotEmpty && remembered == null) {
+      // The episode provider offers named language renditions that are
+      // often missing on the other mirrors for this catalog.
+      if (_multi(data.title.uri) && (MayaCinemaEpisodes.isEpisode(source) ||
+          MayaCinemaEpisodes.isEpisode(data.title.uri) || data.episodes.isNotEmpty)) {
         final prior = _seriesServer[data.title.uri.host];
-        if (prior != null && DateTime.now().difference(prior.at) < const Duration(minutes:20)) {
-          final i = choices.indexWhere((s)=>s.name==prior.name);
-          if (i>0) choices.insert(0,choices.removeAt(i));
-        }
+        final name = prior != null && DateTime.now().difference(prior.at) < const Duration(minutes:20)
+            ? prior.name.toLowerCase() : 'gd mirror';
+        final i = choices.indexWhere((s)=>s.name.toLowerCase()==name);
+        if (i>0) choices.insert(0,choices.removeAt(i));
       }
       // Remember only a successful server name for this exact title/audio.
       // Resolve a fresh URL every time, preserving all other fallbacks.
@@ -581,7 +588,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final rank = _rank(server?.name ?? '');
       final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
           ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
-              ? 68 : const [56, 20, 52, 36][rank]))
+              ? 88 : const [56, 20, 64, 36][rank]))
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
@@ -656,7 +663,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
     ]);
     final data = detail;
     final fast = data != null && _multi(data.title.uri) && !allowSlowerServers && _requestedLabel.isEmpty;
-    await preparing.timeout(Duration(seconds: fast ? (data!.servers.any((s)=>_rank(s.name)<3) ? 15 : 9) : 20));
+    final hasNamedAudio = audioLabels.length > 1;
+    final timeoutSeconds = !fast ? 20 : hasNamedAudio ? 30 :
+        data!.servers.any((s)=>_rank(s.name)<3) ? 16 : 9;
+    await preparing.timeout(Duration(seconds:timeoutSeconds));
     if (!_disposed && data != null && _multi(data.title.uri) &&
         data.servers.any((s) => _rank(s.name) < _priority.length)) {
       status.value = 'Checking audio…';
