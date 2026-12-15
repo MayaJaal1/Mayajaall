@@ -79,6 +79,17 @@ class MayaCatalogProviders {
     }
     return null;
   }
+  static bool downloadPreview(Uri uri) =>
+      MayaCatalogSource.siteHost(uri.host) == 'cinemalux.courses' && isTitle(uri);
+
+  static List<String> downloadQualities(String label) =>
+      RegExp(r'\b(?:\d{3,4}p|[248]k)\b',caseSensitive:false).allMatches(label)
+          .map((m) => m[0]!.toLowerCase()).toSet().toList();
+
+  static List<String> downloadSizes(String label) =>
+      RegExp(r'\b\d+(?:[.,]\d+)?\s*(?:GB|MB|GiB|MiB)\b',caseSensitive:false).allMatches(label)
+          .map((m) => m[0]!.toUpperCase()).toSet().toList();
+
   static bool isTitle(Uri? uri) {
     if (uri == null || forUri(uri) == null) return false;
     final p = uri.pathSegments.where((s) => s.isNotEmpty).toList();
@@ -277,9 +288,48 @@ class MayaCatalogProviders {
       addServer(publicMediaUri(node.attributes['src'] ?? node.attributes['data-embed'], uri));
     }
     if(uri.host=='7reels.cc'&&servers.length==1&&servers.first.uri.host=='vidfast.vc'){final first=servers.first;servers[0]=MayaCatalogServer(1,first.name,first.uri,direct:first.direct);}
+    final lux = downloadPreview(uri);
+    if (lux) {
+      // Read only this link and its own row, never another quality's size.
+      for (final link in doc.querySelectorAll(
+          '.links_table a[href],.download-links a[href],.download-box a[href],'
+          '.wp-content a[href],.entry-content a[href],.entry.clearfix a[href],.custom-links a[href],'
+          'a.download-button[href],a[download][href],'
+          r'a[href$=".mp4"],a[href$=".mkv"],a[href$=".webm"],a[href$=".m4v"]')) {
+        final href = link.attributes['href'];
+        if (href == null || Uri.tryParse(href) == null) continue;
+        final target = publicMediaUri(href, uri);
+        if (target == null || target == uri || target.path.toLowerCase().endsWith('.m3u8')) continue;
+        final own = _clean(link.text);
+        var row = link.parent;
+        while (row != null && row.localName != 'tr') { row = row.parent; }
+        final context = _clean([
+          own, link.attributes['title'], link.attributes['aria-label'],
+          link.attributes['data-quality'], link.attributes['data-size'],
+          if (row != null && row.querySelectorAll('a[href]').length == 1) row.text,
+          if (direct(target)) target.pathSegments.last.replaceAll('_',' '),
+        ].whereType<String>().join(' '));
+        final qualities = downloadQualities(context);
+        if (!direct(target) && !link.attributes.containsKey('download') &&
+            !RegExp(r'\bdownload\b|S\d+E\d+', caseSensitive:false).hasMatch(context) &&
+            (qualities.isEmpty || RegExp(r'\b(?:watch|play|stream|trailer)\b',caseSensitive:false).hasMatch(own))) continue;
+        final parts = <String>[
+          if (own.isNotEmpty) own,
+          ...qualities.where((q) => !downloadQualities(own).contains(q)),
+          ...downloadSizes(context).where((v) => !downloadSizes(own).contains(v)),
+        ];
+        final label = parts.isEmpty ? target.host : parts.join(' · ');
+        final index = downloads.indexWhere((d) => d.uri == target);
+        if (index < 0) {
+          addDownload(label, target);
+        } else if (qualities.isNotEmpty && downloadQualities(downloads[index].label).isEmpty) {
+          downloads[index] = MayaCatalogDownload(label, target);
+        }
+      }
+    }
     final selectedEpisode = int.tryParse(uri.queryParameters['episode'] ?? uri.queryParameters['e'] ?? '');
     final requestedSeason = int.tryParse(uri.queryParameters['season'] ?? uri.queryParameters['s'] ?? '');
-    for (final anchor in doc.querySelectorAll(r'.entry-content a[href],.entry.clearfix a[href],.custom-links a[href],.wp-content a[href],a.download-button[href],a[href$=".mp4"],a[href$=".mkv"]')) {
+    for (final anchor in lux ? const <dom.Element>[] : doc.querySelectorAll(r'.entry-content a[href],.entry.clearfix a[href],.custom-links a[href],.wp-content a[href],a.download-button[href],a[href$=".mp4"],a[href$=".mkv"]')) {
       final label = _clean(anchor.text);
       final target = publicMediaUri(anchor.attributes['href'], uri);
       if (target == null) continue;
@@ -361,7 +411,8 @@ class MayaCatalogProviders {
       quality: _clean(doc.querySelector('.quality-value,.featu')?.text),
       episodes: episodes.where((e)=>e.season==selectedSeason || uri.host=='9xflix.review').toList(), seasons: seasons,
       selectedSeason:uri.host=='9xflix.review' && requestedSeason==null && seasons.isNotEmpty?seasons.last:selectedSeason,
-      servers: servers, downloads: downloads,
+      servers: servers, downloads: lux ? downloads.where((d) =>
+          !d.uri.path.toLowerCase().endsWith('.m3u8') && d.uri != uri).toList() : downloads,
       externalId:uri.host=='7reels.cc'?uri.pathSegments[1]:uri.host=='cinegram.tv'?(doc.querySelector('.episode[data-tmdbid]')?.attributes['data-tmdbid']??
         RegExp(r'''["']t["']\s*:\s*["'](\d+)["']''').firstMatch(source)?.group(1)??''):'',
       browserPlayback: uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);

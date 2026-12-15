@@ -7937,6 +7937,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool _isOpenFile = false;
   MayaCinemaMedia? _openFileMedia;
   bool _isCinema = false;
+  bool get _luxDownload => _isCinema && !_localTelegram &&
+      MayaCatalogProviders.downloadPreview(Uri.parse(widget.targetUrl));
   MayaCinemaSession? _previewCinema;
   MayaCinemaSession? _previewDirect;
   bool _previewHandedOff = false;
@@ -8025,9 +8027,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       _rawId = _cinemaRecord(MayaCatalogTitle(
         uri: Uri.parse(widget.targetUrl), title: _videoTitle))['id'].toString();
       _startCountdown();
-      _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'',exclusive:true);
+      if (!_luxDownload) {
+        _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'',exclusive:true);
+      }
       unawaited(_loadCinemaPreview());
-      unawaited(_loadPreparedCinemaFacts(_previewCinema!));
+      if (!_luxDownload) unawaited(_loadPreparedCinemaFacts(_previewCinema!));
     } else if (_isOpenFile) {
       _rawId = 'openfile_${Uri.parse(widget.targetUrl).pathSegments[1]}';
       if (widget.initialTitle.isEmpty) _videoTitle = 'OpenFile Video';
@@ -8270,6 +8274,13 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         if (widget.initialTitle.isEmpty) _videoTitle = detail.title.title;
         if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster;
         if (_previewQuality.isEmpty) _previewQuality = detail.quality;
+        if (_luxDownload) {
+          final labels = detail.downloads.map((d) => d.label).join(' ');
+          final qualities = MayaCatalogProviders.downloadQualities(labels);
+          final sizes = MayaCatalogProviders.downloadSizes(labels);
+          if (qualities.isNotEmpty) _previewQuality = qualities.join(' · ');
+          if (sizes.isNotEmpty) _videoSize = sizes.join(' · ');
+        }
         if (detail.runtime.isNotEmpty) _previewDuration = detail.runtime;
         final languages=detail.title.languages.map((code)=>MayaContentLanguage.names[code]??code).join(' / ');
         _previewLanguage=detail.language.isNotEmpty?detail.language:languages;
@@ -8519,6 +8530,15 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   Future<void> _launchNativePlayer() async {
     if (_loadingPlayback || !_isReadyToPlay || !_previewAuthorized) return;
+    if (_luxDownload) {
+      setState(() => _loadingPlayback = true);
+      try {
+        await mayaDownloadCinema(context, Uri.parse(widget.targetUrl), _videoTitle, _thumbnailUrl);
+      } finally {
+        if (mounted) setState(() => _loadingPlayback = false);
+      }
+      return;
+    }
     final local=widget.localTelegramPlayer;
     if(local!=null){
       setState(()=>_loadingPlayback=true);
@@ -8644,7 +8664,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       ]),
     ])));
 
-  Widget _buildRedSnakePlayButton()=>MayaSnakePlayButton(key:const ValueKey('preview_manual_play'),onPressed:_launchNativePlayer,loading:_loadingPlayback);
+  Widget _buildRedSnakePlayButton()=>_luxDownload
+      ? MayaSnakePlayButton(key:const ValueKey('preview_cinemalux_download'),
+          label:'Download',icon:Icons.download_rounded,onPressed:_launchNativePlayer,loading:_loadingPlayback)
+      : MayaSnakePlayButton(key:const ValueKey('preview_manual_play'),onPressed:_launchNativePlayer,loading:_loadingPlayback);
 
   @override
   Widget build(BuildContext context) {
