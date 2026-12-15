@@ -8217,6 +8217,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     }
   }
 
+  MayaCatalogDetail? _ninePost;
+  String _nineTracks = '';
+  bool get _isNinePost => _isCinema && Uri.tryParse(widget.targetUrl)?.host == '9xflix.review';
   Future<void> _loadPreparedCinemaFacts(MayaCinemaSession session) async {
     try {
       final media = await session.media;
@@ -8225,8 +8228,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       setState(() {
         final host = session.detail?.title.uri.host;
         if (host != null) _preparedCinemaHost = MayaCatalogSource.siteHost(host);
-        _videoSize = _cinemaSizeText(media,session.previewController);
-        if (_videoSize.isEmpty) _videoSize = 'Size unavailable';
+        final measured = _cinemaSizeText(media,session.previewController);
+        if (!_isNinePost || measured.isNotEmpty) _videoSize = measured;
+        if (_videoSize.isEmpty && !_isNinePost) _videoSize = 'Size unavailable';
         if (size != null && size.isFinite && !size.isEmpty) {
           _previewQuality = '${math.min(size.width, size.height).round()}p';
         }
@@ -8235,6 +8239,12 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               ? '${media.duration.inMinutes} min' : '${media.duration.inSeconds} sec';
         }
       });
+      if (_isNinePost) {
+        final id = session.previewController?.videoPlayerController?.textureId;
+        final tracks = await MayaNativeMediaTracks.audio(id);
+        if (!mounted || !identical(session,_previewCinema) || _previewHandedOff) return;
+        setState(() => _nineTracks = _cinemaAudioText(tracks,session.audioLabels));
+      }
     } catch (_) {
       // Catalog details can still be shown if stream preparation fails.
     }
@@ -8246,6 +8256,17 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       if (!mounted) return;
       setState(() {
         _channelPostYear = detail.title.year;
+        if (_isNinePost) {
+          _ninePost = detail;
+          final labels = detail.downloads.map((d)=>d.label).join(' ');
+          final sizes = RegExp(r'\b\d+(?:[.,]\d+)?\s*(?:GB|MB|GiB|MiB)\b',caseSensitive:false)
+              .allMatches(labels).map((m)=>m[0]!).toSet();
+          if (_videoSize.isEmpty && sizes.isNotEmpty) _videoSize = sizes.join(' · ');
+          if (_previewQuality.isEmpty) {
+            _previewQuality = RegExp(r'\b(?:\d{3,4}p|4k)\b',caseSensitive:false)
+                .allMatches(labels).map((m)=>m[0]!).toSet().join(' · ');
+          }
+        }
         if (widget.initialTitle.isEmpty) _videoTitle = detail.title.title;
         if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster;
         if (_previewQuality.isEmpty) _previewQuality = detail.quality;
@@ -8699,7 +8720,26 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
                 const SizedBox(height: 16),
               ],
-              _previewDetailFact(Icons.language,'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
+              _previewDetailFact(Icons.language,_isNinePost ? 'Languages listed by 9xFlix' : 'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
+              if (_isNinePost && _nineTracks.isNotEmpty) ...[
+                const SizedBox(height:14),
+                _previewDetailFact(Icons.audiotrack_rounded,'Detected audio tracks',_nineTracks),
+              ],
+              if (_ninePost != null) ...[
+                if (_ninePost!.downloads.isNotEmpty) ...[
+                  const Divider(height:28,color:Colors.white12),
+                  const Text('9xFlix · Quality & file size',style:TextStyle(fontWeight:FontWeight.w700)),
+                  for (final file in _ninePost!.downloads)
+                    Padding(padding:const EdgeInsets.only(top:8),child:Text(file.label,
+                      style:const TextStyle(color:AppThemes.kGreen,fontWeight:FontWeight.w600))),
+                ],
+                for (final fact in _ninePost!.publishedFacts.entries) ...[
+                  const SizedBox(height:14),
+                  Text(fact.key,style:const TextStyle(color:Colors.white60,fontSize:12)),
+                  const SizedBox(height:4),
+                  Text(fact.value,style:const TextStyle(color:Colors.white,height:1.35)),
+                ],
+              ],
               if(_videoAge.isNotEmpty)...[const SizedBox(height:14),_previewDetailFact(Icons.calendar_today_outlined,'Uploaded',_videoAge)],
             ])),
           if(!referralPlaceholder&&(!_localTelegram || widget.onTelegramShare!=null))...[
