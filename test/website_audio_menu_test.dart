@@ -6,8 +6,10 @@ void main() {
   testWidgets('website audio menu selects an exact label and forgets the previous title', (tester) async {
     var labels = ['हिन्दी', 'தமிழ்'];
     var selection = '';
+    var opened = false;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) =>
       TextButton(onPressed: () => mayaShowPlaybackLanguages(context, null,
+        onOriginalPlayer: () => opened = true,
         siteLabels: labels, activeSiteLabel: labels.first,
         onSiteAudio: (label) => selection = label),
         child: const Text('Open audio'))))));
@@ -28,7 +30,11 @@ void main() {
     for (final label in labels) {
       expect(find.text(label), findsOneWidget);
     }
-    await tester.binding.handlePopRoute();
+    final original = find.byKey(const ValueKey('original_movie_audio'));
+    await tester.ensureVisible(original);
+    await tester.pumpAndSettle();
+    await tester.tap(original);
+    expect(opened, isTrue);
     await tester.pumpAndSettle();
   });
 }

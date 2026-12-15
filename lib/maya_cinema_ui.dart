@@ -153,7 +153,7 @@ Widget _mayaPlaybackChoice({required String title, String? subtitle, required bo
 
 Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerController? controller,{ValueChanged<String>? onAudioChanged,
     List<String> siteLabels = const [], String activeSiteLabel = '',
-    ValueChanged<String>? onSiteAudio}) async {
+    ValueChanged<String>? onSiteAudio, VoidCallback? onOriginalPlayer}) async {
   if (_mayaLanguageSheetOpen) return;
   _mayaLanguageSheetOpen = true;
   try {
@@ -329,6 +329,20 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                           }
                         }));
                       }),
+                if (onOriginalPlayer != null)
+                  ListTile(
+                    key: const ValueKey('original_movie_audio'),
+                    leading: const Icon(Icons.language, color: AppThemes.kGreen),
+                    title: Text(hi ? 'वेबसाइट प्लेयर खोलें' : 'Open website player',
+                        style: const TextStyle(color: Colors.white)),
+                    subtitle: Text(hi ? 'Play दबाएँ और Audio से भाषा चुनें। वीडियो शुरू से चल सकता है।'
+                        : 'Tap Play, then Audio to choose a language. Playback may restart.',
+                        style: const TextStyle(color: Colors.white70)),
+                    onTap: changing ? null : () {
+                      Navigator.of(sheet).pop();
+                      onOriginalPlayer();
+                    },
+                  ),
                 heading(Icons.closed_caption_outlined, cinemaText('subtitles')),
                 if (availableSubs.isEmpty)
                   _mayaPlaybackChoice(title: hi ? 'उपलब्ध नहीं' : 'Not available',

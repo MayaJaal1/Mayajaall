@@ -5193,6 +5193,89 @@ class _LoginScreenState extends State<LoginScreen>
 // ═══════════════════════════════════════════════════════════════════════════════
 // MAYAJAAL BUILT-IN BROWSER (Telegram Web + ordinary web links)
 // ═══════════════════════════════════════════════════════════════════════════════
+// Use the original title page for tracks that only the website can play.
+// The visible player owns its controls. No app JavaScript channel is exposed.
+class _MayaOriginalMovie extends StatefulWidget {
+  final Uri title;
+  const _MayaOriginalMovie({required this.title});
+  @override
+  State<_MayaOriginalMovie> createState() => _MayaOriginalMovieState();
+}
+
+class _MayaOriginalMovieState extends State<_MayaOriginalMovie>
+    with WidgetsBindingObserver, MayaPauseWhenCovered<_MayaOriginalMovie> {
+  late final WebViewController web;
+  bool loading = true;
+  bool failed = false;
+  bool stopped = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    web = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(Colors.black)
+      ..setNavigationDelegate(NavigationDelegate(
+        onNavigationRequest: (request) {
+          if (request.url == 'about:blank') return NavigationDecision.navigate;
+          final uri = Uri.tryParse(request.url);
+          if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty ||
+              (request.isMainFrame && uri.origin != widget.title.origin)) {
+            return NavigationDecision.prevent;
+          }
+          return NavigationDecision.navigate;
+        },
+        onPageFinished: (_) { if (mounted) setState(() => loading = false); },
+        onWebResourceError: (e) {
+          if (mounted && !stopped && e.isForMainFrame == true) setState(() => failed = true);
+        },
+      ))
+      ..loadRequest(widget.title);
+  }
+
+  @override
+  void pauseMedia() {
+    if (stopped) return;
+    stopped = true;
+    unawaited(web.loadRequest(Uri.parse('about:blank')).catchError((Object _) {}));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) pauseMedia();
+    if (state == AppLifecycleState.resumed && stopped && mounted && !covered) {
+      setState(() => failed = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    pauseMedia();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.black,
+    appBar: AppBar(title: const Text('MultiMovies'), actions: [
+      IconButton(icon: const Icon(Icons.refresh), tooltip: 'Reload', onPressed: () {
+        setState(() { failed = false; loading = true; stopped = false; });
+        web.loadRequest(widget.title);
+      }),
+    ]),
+    body: SafeArea(child: Column(children: [
+      if (loading && !failed) const LinearProgressIndicator(),
+      if (failed)
+        const Expanded(child: Center(child: Text('Reload to reopen the website player.',
+            style: TextStyle(color: Colors.white))))
+      else
+        Expanded(child: WebViewWidget(controller: web)),
+    ])),
+  );
+}
+
 class MayaJaalBrowserScreen extends StatefulWidget {
   final String initialUrl;
   final bool showAppBar;
@@ -15191,15 +15274,37 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
   }
 
+  bool _openingOriginalPlayer = false;
+
+  Future<void> _openOriginalPlayer(Uri title) async {
+    if (!mounted || _openingOriginalPlayer || _pendingSiteAudio != null) return;
+    _openingOriginalPlayer = true;
+    try {
+      await _pauseForAnotherVideo();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (_isFullscreen) _toggleSmartFullscreen();
+      await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+        builder: (_) => _MayaOriginalMovie(title: title),
+      ));
+    } finally {
+      _openingOriginalPlayer = false;
+    }
+  }
+
   void _showActualAudioTracks() {
-    if (_pendingSiteAudio != null) return;
-    if (_betterPlayerController == null) {
+    if (_pendingSiteAudio != null || _openingOriginalPlayer) return;
+    final page = Uri.tryParse(widget.sourcePageUrl);
+    final original = page != null && page.scheme == 'https' && page.userInfo.isEmpty &&
+        page.host == 'm1.multimovies.bar' && page.port == 443 &&
+        (page.path.startsWith('/movie/') || page.path.startsWith('/series/')) ? page : null;
+    if (_betterPlayerController == null && original == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('Audio tracks are unavailable in this playback mode.')));
       return;
     }
     final session = _cinema ? _cinemaSession : null;
     mayaShowPlaybackLanguages(context,_betterPlayerController,
+      onOriginalPlayer: original == null ? null : () => unawaited(_openOriginalPlayer(original)),
       siteLabels: session?.audioLabels ?? const [],
       activeSiteLabel: session?.activeAudio ?? '',
       onSiteAudio: (label) => unawaited(_switchSiteAudio(label)),

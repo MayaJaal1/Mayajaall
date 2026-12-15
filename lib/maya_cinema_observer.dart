@@ -154,6 +154,11 @@ const mayaCinemaObserverScript = r'''
       if (video.mediaKeys) { protectedMedia = true; emit({type:'protected'}); return; }
       video.muted = true;
       video.defaultMuted = true;
+      if (video.paused && !window.__mayaAudioPlay && document.querySelector('button#aBtn[title="Audio"]') &&
+          typeof video.play === 'function' && !video.ended) {
+        window.__mayaAudioPlay=true;
+        video.play().catch(()=>{});
+      }
       if (video.readyState < 1 ||
           !Number.isFinite(video.duration) || video.duration < minimumDuration || video.duration > 86400) continue;
       if (video.closest('.video-ads,.ima-ad-container,.vjs-ad-playing,.jw-flag-ads,.plyr--ads')) continue;

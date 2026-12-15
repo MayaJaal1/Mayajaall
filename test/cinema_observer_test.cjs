@@ -202,3 +202,12 @@ test('adaptive audio changes retain a verified shared HLS master when only the r
   assert.equal(f.messages[0].url,'https://media.example.com/shared.m3u8');
   assert.equal(f.messages[0].activeAudio,'हिन्दी');
 });
+
+test('only the audio player receives a muted start when metadata needs playback',()=>{
+  let starts=0;
+  const f=frame({readyState:0,play:async()=>{assert.equal(f.video.muted,true);starts++;}});
+  f.context.document.querySelector=s=>s.includes('#aBtn')?{}:null;
+  f.tick();f.tick();
+  assert.equal(starts,1);
+  assert.equal(f.messages.length,0);
+});

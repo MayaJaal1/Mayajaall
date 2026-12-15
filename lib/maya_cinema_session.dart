@@ -234,10 +234,14 @@ class MayaCinemaSession with WidgetsBindingObserver {
   Future<void> _attempt(MayaCatalogDetail data) async {
       final titleKey = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
       final remembered = _titleServers[titleKey];
+      final movie = data.title.uri.host == 'm1.multimovies.bar' &&
+          data.title.uri.path.startsWith('/movie/');
+      final firstAudioServer = movie ? data.servers.where((s) =>
+          s.name.trim().toLowerCase() == 'cineverse').firstOrNull : null;
       final choices = orderedServers(data.title.uri, data.servers,
         lastWorking: _workingServers[data.title.uri.host],
-        titleServer: remembered != null && DateTime.now().difference(remembered.at) < const Duration(hours: 2)
-            ? remembered.name : null);
+        titleServer: firstAudioServer?.name ?? (remembered != null && DateTime.now().difference(remembered.at) < const Duration(hours: 2)
+            ? remembered.name : null));
       if (!data.browserPlayback || data.servers.any((s) => s.direct)) {
         Object? rejectedFile;
         final files = MayaCinemaLinkResolver.playableFiles([
@@ -278,7 +282,11 @@ class MayaCinemaSession with WidgetsBindingObserver {
     }
 
     final backup = Completer<_MayaCinemaAttemptResult?>();
-    final timer = overlap ? Timer.periodic(const Duration(seconds: 2), (timer) {
+    // Give the site's language menu a head start over single-track mirrors.
+    final waitForMenu = data.title.uri.host == 'm1.multimovies.bar' &&
+        data.title.uri.path.startsWith('/movie/') && servers.isNotEmpty &&
+        servers.first?.name.trim().toLowerCase() == 'cineverse';
+    final timer = overlap ? Timer.periodic(Duration(seconds: waitForMenu ? 8 : 2), (timer) {
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
       timer.cancel();
@@ -477,7 +485,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final deadline = Timer.periodic(const Duration(milliseconds:250), (timer) {
       if (found.isCompleted) { timer.cancel(); return; }
       final lifecycle=WidgetsBinding.instance.lifecycleState;
-      final limit = quick && !allowSlowerServers && !checking ? 44 : 72;
+      final primaryAudio = data.title.uri.host == 'm1.multimovies.bar' &&
+          server?.name.trim().toLowerCase() == 'cineverse';
+      final limit = primaryAudio ? 100 : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
       }
