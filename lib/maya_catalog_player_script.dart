@@ -32,6 +32,20 @@ const _bootstrapScript = r'''
 const _playerScript = r'''
 (() => {
   if (location.origin !== __MAYA_ORIGIN__) return JSON.stringify({ready:false});
+  if (['cinemalux.courses','cinemalux.motorcycles'].includes(location.hostname)) {
+    const options = Array.from(document.querySelectorAll('.dooplay_player_option[data-nume],#playeroptionsul li[data-nume]'));
+    const wanted = __MAYA_SERVER__;
+    if (options.length && Number.isInteger(wanted)) {
+      const option = options.find(el => /^\d+$/.test(el.dataset.nume) &&
+        Number(el.dataset.nume) === wanted && !/trailer/i.test((el.querySelector('.title') || el).textContent));
+      if (!option) return JSON.stringify({ready:false});
+      if (window.__mayaLuxOption !== wanted) {
+        window.__mayaLuxOption = wanted;
+        option.click();
+      }
+      return JSON.stringify({ready:!!document.querySelector('#playeroptions iframe[src],#dooplay_player_response iframe[src],.pframe iframe[src],video')});
+    }
+  }
   const stage = document.getElementById('cinejoyPlayerArea');
   if (!stage) {
     if(location.hostname==='7reels.cc'){

@@ -254,6 +254,24 @@ class MayaCatalogProviders {
       servers.clear();
       for (var i = 0; i < 4; i++) { servers.add(MayaCatalogServer(i, 'Source ${i + 1}', playbackPage(uri))); }
     }
+    final lux = MayaCatalogSource.siteHost(uri.host) == 'cinemalux.courses';
+    var hasOptions = false;
+    if (lux) {
+      final options = doc.querySelectorAll('.dooplay_player_option[data-nume],#playeroptionsul li[data-nume]');
+      final choices = <MayaCatalogServer>[];
+      final ids = <String>{};
+      for (final option in options) {
+        final id = int.tryParse(option.attributes['data-nume'] ?? '');
+        final label = _clean(option.querySelector('.title')?.text ?? option.text);
+        if (id == null || id < 0 || id > 2147483647 ||
+            label.toLowerCase().contains('trailer') || !ids.add('$id')) continue;
+        choices.add(MayaCatalogServer(id, label.isEmpty ? 'Server $id' : '$label · $id', uri));
+      }
+      if (choices.isNotEmpty) {
+        hasOptions = true;
+        servers..clear()..addAll(choices);
+      }
+    }
     final seasons = episodes.map((e) => e.season).toSet().toList()..sort();
     if(uri.host=='nightflix.st'||uri.host=='7reels.cc') {
       for(final node in doc.querySelectorAll('[data-maya-season-option]')) {
@@ -276,7 +294,7 @@ class MayaCatalogProviders {
       servers: servers, downloads: downloads,
       externalId:uri.host=='7reels.cc'?uri.pathSegments[1]:uri.host=='cinegram.tv'?(doc.querySelector('.episode[data-tmdbid]')?.attributes['data-tmdbid']??
         RegExp(r'''["']t["']\s*:\s*["'](\d+)["']''').firstMatch(source)?.group(1)??''):'',
-      browserPlayback: uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
+      browserPlayback: hasOptions || uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
   }
 }
 

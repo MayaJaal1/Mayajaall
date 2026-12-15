@@ -119,21 +119,27 @@ class MayaCinemaSession with WidgetsBindingObserver {
   String _requestedLabel = '';
   MayaCatalogServer? _audioServer;
 
+  static bool _lux(Uri uri) => MayaCatalogSource.siteHost(uri.host) == 'cinemalux.courses';
+  List<MayaCatalogServer> get _luxOptions {
+    final data = detail;
+    if (data == null || !_lux(data.title.uri)) return const [];
+    return data.servers.where((s) => !s.direct && s.uri == data.title.uri).toList();
+  }
   MayaCinemaSession? nextServer(String language) {
     final data = detail;
     final current = _audioServer;
-    if (_disposed || data == null || current == null || !_multi(data.title.uri)) return null;
+    if (_disposed || data == null || current == null || (!_multi(data.title.uri) && _luxOptions.isEmpty)) return null;
     final order = orderedServers(data.title.uri, data.servers).where((s) => !s.direct).toList();
     final excluded = {..._failedIndices, current.index};
     final remaining = order.where((s) => !excluded.contains(s.index)).toList();
-    if (remaining.isEmpty && _refreshedServer) return null;
+    if (remaining.isEmpty && (_refreshedServer || _lux(data.title.uri))) return null;
     final next = MayaCinemaSession._(source, repository, _debugDocuments, _debugMinimum,
         audioLanguage: language);
     next.detail = data;
     WidgetsBinding.instance.addObserver(next);
     next._failedIndices.addAll(excluded);
     next._refreshedServer = _refreshedServer;
-    unawaited(next._prepareAudio(data, remaining, refresh: _refreshedServer ? null : current));
+    unawaited(next._prepareAudio(data, remaining, refresh: (_refreshedServer || _lux(data.title.uri)) ? null : current));
     return next;
   }
 
@@ -154,6 +160,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
 
   Future<void> _prepareAudio(MayaCatalogDetail data, List<MayaCatalogServer?> servers, {MayaCatalogServer? refresh}) async {
+    _limitSearch();
     unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     try {
       final key = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
@@ -210,7 +217,18 @@ class MayaCinemaSession with WidgetsBindingObserver {
     _failed = true;
     if (!_media.isCompleted) _media.completeError(error, stack);
   }
+  void _limitSearch() {
+    final deadline = Timer(Duration(seconds: allowSlowerServers ? 45 : 30), () {
+      if (_disposed || _media.isCompleted) return;
+      _fail(const MayaCinemaSourceException('Video took too long to load. Please retry.'));
+      dispose();
+    });
+    unawaited(media.then<void>((_) => deadline.cancel(),
+        onError: (Object _, StackTrace __) => deadline.cancel()));
+  }
+
   Future<void> _start() async {
+    _limitSearch();
     unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     try {
       status.value = 'Loading title details…';
@@ -293,7 +311,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
             if (!choices.any((server) => server.direct)) {
               // Refresh the two primary video hosts once after a cold-start
               // failure. Keep this bounded by the route preparation deadline.
-              if (DateTime.now().difference(created).inSeconds >= 65) rethrow;
+              if (!allowSlowerServers || DateTime.now().difference(created).inSeconds >= 20) rethrow;
               final retry = pages.where((s) => _rank(s.name)==0 || _rank(s.name)==2).toList();
               if (retry.isEmpty) rethrow;
               status.value = 'Refreshing video sources…';
@@ -360,7 +378,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
         bool matches(MayaNativeAudioTrack t) => wanted.isNotEmpty &&
             (MayaContentLanguage.code(t.language)==wanted ||
              MayaContentLanguage.code(t.label)==wanted);
-        if (!tracks.any(matches) && MayaContentLanguage.code(child.activeAudio)!=wanted) {
+        if (allowSlowerServers && !_lux(data.title.uri) && !tracks.any(matches) && MayaContentLanguage.code(child.activeAudio)!=wanted) {
           tracks = await MayaNativeMediaTracks.audio(id);
         }
         if (child._disposed || _disposed) return child;
@@ -392,7 +410,13 @@ class MayaCinemaSession with WidgetsBindingObserver {
         child.detail = data;
         unawaited(child.media.then<void>((_) {}, onError:(Object _, StackTrace __) {}));
         _probes.add(child);
-        pending[child] = probe(child,queue.current);
+        pending[child] = probe(child,queue.current).timeout(
+          Duration(seconds: allowSlowerServers ? 25 : 15),
+          onTimeout: () {
+            child.dispose();
+            return child;
+          },
+        );
       }
     }
 
@@ -404,7 +428,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
         if (_disposed) return;
         if (ready._disposed || ready._controller == null || ready.resolved == null) {
           discard(ready);
-        } else if (ready._preferredReady) {
+        } else if (!allowSlowerServers || _lux(data.title.uri) || ready._preferredReady) {
           fallback = ready;
           break;
         } else {
@@ -454,7 +478,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
 
   Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
     final serial = _multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length);
-    if (serial && servers.length > 1 && _requestedLabel.isEmpty) {
+    if ((serial || (_lux(data.title.uri) && _luxOptions.isNotEmpty)) && servers.length > 1 && _requestedLabel.isEmpty) {
       return _race(data, servers, titleKey);
     }
     final overlap = !serial && servers.length > 1 && MayaCatalogSource.sameOrigin(data.title.uri);
@@ -607,7 +631,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
         .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
         .replaceFirst("const requestedLabel = '';",'const requestedLabel = ${jsonEncode(_requestedLabel)};')
-        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage)};') +
+        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(_lux(page) && audioLanguage.isEmpty ? "hi" : audioLanguage)};') +
         (MayaCatalogSource.sameOrigin(page) ? '\n${mayaCinemaBootstrapScript(page, server?.index)}' : ''),
       'minimumDuration': minimum,
       'serverOrigins': data.servers.map((s) => s.uri.origin).toSet().toList(),
@@ -676,7 +700,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
       final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
-          ? const [104, 32, 88, 80][rank]
+          ? (allowSlowerServers ? const [104, 32, 88, 80][rank] : const [40, 32, 40, 36][rank])
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
@@ -751,11 +775,12 @@ class MayaCinemaSession with WidgetsBindingObserver {
     ]);
     await preparing.timeout(const Duration(seconds: 20));
     final data = detail;
-    if (!_disposed && data != null && _multi(data.title.uri) &&
-        data.servers.any((s) => _rank(s.name) < _priority.length)) {
+    if (!_disposed && data != null && (_luxOptions.isNotEmpty ||
+        (_multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length)))) {
       status.value = 'Checking audio…';
       final id = controller.videoPlayerController?.textureId;
-      final valid = await MayaNativeMediaTracks.ensureSelected(id, audioLanguage,
+      final valid = await MayaNativeMediaTracks.ensureSelected(id,
+          _lux(data.title.uri) && audioLanguage.isEmpty ? 'hi' : audioLanguage,
           alive: () => !_disposed && identical(controller, _controller));
       if (_disposed) return;
       if (!valid) throw const MayaCinemaSourceException('No playable audio on this server.');
