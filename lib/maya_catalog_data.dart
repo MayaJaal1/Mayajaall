@@ -207,8 +207,10 @@ class MayaCatalogDetail {
   final List<MayaCatalogEpisode> episodes;
   final List<MayaCatalogServer> servers;
   final List<MayaCatalogDownload> downloads;
+  final Map<String,String> publishedFacts;
   final bool browserPlayback;
   const MayaCatalogDetail({
+    this.publishedFacts = const {},
     required this.title, this.overview = '', this.backdrop = '',
     this.genres = '', this.quality = '', this.language = '', this.runtime = '',this.externalId='',
     this.seasons = const [], this.selectedSeason = 1,
