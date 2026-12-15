@@ -12422,6 +12422,16 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
        'poster':widget.thumbnailUrl,'uploader':widget.uploader,'videoId':widget.videoId,
        'audio':_chosenAudio??widget.preferredAudio,'tab':mayaResumeObserver.tab,
        if (widget.catalogReferral != null) 'catalogReferral': widget.catalogReferral};
+  // Only one native video screen may own active playback at a time.
+  static _NativeVideoPlayerScreenState? _activePlaybackScreen;
+  Future<void> _pauseForAnotherVideo() async {
+    _pendingPlay = false;
+    _resumeAdTimer?.cancel();
+    _resumeAdPosition = null;
+    _resumeAdAttempt = null;
+    try { await _directPlayer?.pause(); } catch (_) {}
+    try { await _betterPlayerController?.pause(); } catch (_) {}
+  }
   BetterPlayerController? _betterPlayerController;
   VideoPlayerController? _directPlayer;
   int _playbackAttempt = 0;
@@ -12818,6 +12828,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   @override
   void initState() {
     super.initState();
+    final previousScreen = _activePlaybackScreen;
+    _activePlaybackScreen = this;
+    if (previousScreen != null && previousScreen != this) {
+      unawaited(previousScreen._pauseForAnotherVideo());
+    }
     WidgetsBinding.instance.addObserver(this);
     WatchHistory.changes.addListener(_recentHistoryChanged);
     MayaAds.beginVideo();
@@ -14356,6 +14371,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   @override
   void dispose() {
+    if (identical(_activePlaybackScreen, this)) _activePlaybackScreen = null;
     WidgetsBinding.instance.removeObserver(this);
     WatchHistory.changes.removeListener(_recentHistoryChanged);
     _relatedGeneration++;
