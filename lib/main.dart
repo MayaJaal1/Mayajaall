@@ -14441,7 +14441,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                           ),
                           if (_nextEpisode!=null) _control(Icons.skip_next_rounded,'Next episode',()=>_playNextEpisode()),
                           if (_cinema && _nextLookup) _control(Icons.playlist_play_rounded,'Episodes',_showEpisodes),
-                          _control(Icons.audiotrack_rounded, 'Audio Track',
+                          _control(Icons.audiotrack_rounded, (_cinemaSession?.luxOptions.length ?? 0) > 1 ? 'Audio / Servers' : 'Audio Track',
                             _showPremiereAudioOrTracks),
                           Expanded(
                             child: Text(
@@ -15331,26 +15331,26 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   String _premiereQualityLabel(Map<String,dynamic> row)=>(row['quality']?.toString()??'').isNotEmpty?row['quality'].toString():'Original';
   MayaCinemaSession? _pendingSiteAudio;
 
-  Future<void> _switchSiteAudio(String label, {bool backup=false}) async {
+  Future<void> _switchSiteAudio(String label, {bool backup=false, MayaCatalogServer? server}) async {
     final old = _cinemaSession;
     if (!_cinema || old == null || _qualityChanging || _switchingEpisode ||
-        _pendingSiteAudio != null || (!backup && !old.audioLabels.contains(label))) return;
+        _pendingSiteAudio != null || (server == null && !backup && !old.audioLabels.contains(label))) return;
     final attempt = _playbackAttempt;
-    final code = _mayaAudioCode('', label);
+    final code = server == null ? _mayaAudioCode('', label) : (_chosenAudio ?? 'hi');
     MayaCinemaSession? next;
     final messenger = ScaffoldMessenger.of(context);
     _qualityChanging = true;
-    messenger.showSnackBar(SnackBar(content: Text('Loading audio · $label'),
+    messenger.showSnackBar(SnackBar(content: Text(server == null ? 'Loading audio · $label' : 'Connecting to $label'),
         duration: const Duration(seconds: 2)));
     try {
-      next = backup ? old.nextServer(code) : old.withAudio(label, code);
+      next = server != null ? old.selectLuxServer(server, code) : backup ? old.nextServer(code) : old.withAudio(label, code);
       if (next == null) throw StateError('No alternate source');
       _pendingSiteAudio = next;
-      final media = await next.media.timeout(Duration(seconds: backup ? 95 : 45));
+      final media = await next.media.timeout(Duration(seconds: backup || server != null ? 95 : 45));
       if (backup && !await next.confirmsLanguage(code)) throw StateError('Unconfirmed audio');
       if (!mounted || covered || attempt != _playbackAttempt ||
           !identical(old, _cinemaSession)) return;
-      if (!backup && (next.activeAudio != label || media.url == old.resolved?.url)) {
+      if (server == null && !backup && (next.activeAudio != label || media.url == old.resolved?.url)) {
         throw StateError('No confirmed alternate stream');
       }
       final resume = _position;
@@ -15380,7 +15380,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       } finally {
         if (!identical(_cinemaSession, old)) old.dispose();
       }
-      if (code.isNotEmpty && !widget.privateTelegram) {
+      if (server == null && code.isNotEmpty && !widget.privateTelegram) {
         unawaited(MayaWatchProgress.setAudio(_watchOwner, Uri.parse(widget.sourcePageUrl), code));
         unawaited(SharedPreferences.getInstance().then<void>((p) async {
           await p.setString('maya_preferred_audio', code);
@@ -15388,7 +15388,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       }
     } catch (_) {
       if (mounted && !covered && messenger.mounted) {
-        messenger.showSnackBar(const SnackBar(content: Text('Could not switch this audio track.')));
+        messenger.showSnackBar(SnackBar(content: Text(server == null ? 'Could not switch this audio track.' : 'Could not switch server.')));
       }
     } finally {
       if (next != null && !identical(_cinemaSession, next)) next.dispose();
@@ -15439,6 +15439,27 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   });
   }
   void _showPremiereAudioOrTracks(){
+    final session = _cinemaSession;
+    final options = session?.luxOptions ?? const <MayaCatalogServer>[];
+    if (session != null && options.length > 1 && widget.resolvePremiereEdition == null) {
+      showModalBottomSheet<void>(context: context, builder: (sheet) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          ListTile(leading: const Icon(Icons.audiotrack), title: const Text('Audio tracks'),
+            onTap: () { Navigator.pop(sheet); _showActualAudioTracks(); }),
+          const Divider(),
+          for (final option in options)
+            ListTile(title: Text(option.name), leading: Icon(session.selectedServerName == option.name
+                ? Icons.check_circle : Icons.dns_outlined),
+              onTap: () {
+                Navigator.pop(sheet);
+                if (identical(session, _cinemaSession) && session.selectedServerName != option.name) {
+                  unawaited(_switchSiteAudio(option.name, server: option));
+                }
+              }),
+        ]),
+      ));
+      return;
+    }
     if(widget.resolvePremiereEdition==null||widget.premiereEditions.length<2){_showActualAudioTracks();return;}
     _showPremiereEditionMenu(language:true);
   }
