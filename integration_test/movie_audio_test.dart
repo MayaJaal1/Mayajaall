@@ -117,7 +117,9 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: BetterPlayer(controller:c))));
       await c.play();
       final tracks = await MayaNativeMediaTracks.audio(c.videoPlayerController?.textureId);
-      expect(tracks.any((track)=>track.selected),isTrue);
+      final available = tracks.map((t)=>MayaContentLanguage.code(t.language)).toSet();
+      expect(available,containsAll(korea ? ['hi','en','ko'] : ['hi','en']));
+      expect(tracks.any((track)=>track.selected && MayaContentLanguage.code(track.language)=='hi'),isTrue);
       for(var i=0;i<48 && c.videoPlayerController!.value.position.inMilliseconds<1000;i++) {
         await tester.pump(const Duration(milliseconds:250));
       }
