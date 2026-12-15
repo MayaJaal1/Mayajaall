@@ -14188,7 +14188,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                           ),
                           if (_nextEpisode!=null) _control(Icons.skip_next_rounded,'Next episode',()=>_playNextEpisode()),
                           if (_cinema && _nextLookup) _control(Icons.playlist_play_rounded,'Episodes',_showEpisodes),
-                          _control(Icons.translate_rounded, cinemaText('audio'),
+                          _control(Icons.audiotrack_rounded, 'Audio Track',
                             _showPremiereAudioOrTracks),
                           Expanded(
                             child: Text(
