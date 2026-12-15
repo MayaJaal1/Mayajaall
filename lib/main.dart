@@ -8216,6 +8216,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       final detail = await MayaCatalogRepository.shared.detail(Uri.parse(widget.targetUrl));
       if (!mounted) return;
       setState(() {
+        _channelPostYear = detail.title.year;
         if (widget.initialTitle.isEmpty) _videoTitle = detail.title.title;
         if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster;
         if (_previewQuality.isEmpty) _previewQuality = detail.quality;
@@ -8371,6 +8372,81 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         _isOwnerVerified=(ownerData['name']??'').isNotEmpty&&_ownerUid.isNotEmpty;
       });
     } catch (_) {}
+  }
+
+  bool _postingChannel = false;
+  String _channelPostYear = '';
+
+  Future<void> _postToExpiryChannel() async {
+    if (_postingChannel || !_previewAuthorized) return;
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    final source = widget.targetUrl;
+    final title = _videoTitle;
+    final endpoint = Uri.parse('$kBackendBaseUrl/api/catalog-share/telegram-channel');
+    setState(() => _postingChannel = true);
+    void notice(String message) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    }
+    Future<Map> request(Map<String,String> body) async {
+      final response = await _mayaCatalogRequest(user, (token) => http.post(endpoint,
+        headers: {'Authorization':'Bearer $token','Content-Type':'application/json'},
+        body: jsonEncode(body)).timeout(const Duration(seconds: 45)));
+      if (response.statusCode == 409) throw const FormatException('Already requested. Check your channel before retrying.');
+      if (response.statusCode == 403) throw const FormatException('Check channel ownership, Post Messages permission and sharing eligibility.');
+      if (response.statusCode == 429) throw const FormatException('Please wait a minute before posting again.');
+      if (response.statusCode != 200) throw const HttpException('Telegram service unavailable');
+      final data = jsonDecode(response.body);
+      if (data is! Map || data['success'] != true) throw const HttpException('Telegram service unavailable');
+      return data;
+    }
+    bool sending = false;
+    try {
+      final data = await request({'action':'list'});
+      if (!mounted || !_previewAuthorized || ModalRoute.of(context)?.isCurrent != true) return;
+      final channels = (data['channels'] as List).whereType<Map>().toList();
+      final selected = await showModalBottomSheet<String>(
+        context: context, isScrollControlled:true, useSafeArea:true,
+        builder:(sheet) => SafeArea(child:SingleChildScrollView(
+          padding:const EdgeInsets.fromLTRB(20,18,20,24),
+          child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text('Post to Telegram',style:Theme.of(sheet).textTheme.titleLarge),
+            const SizedBox(height:8),
+            Text(title,maxLines:3,overflow:TextOverflow.ellipsis),
+            const SizedBox(height:12),
+            if (channels.isEmpty) ...[
+              const Text('No connected channels. Link this account with /api in Expiry Bot, give the bot Post Messages permission and send /connect followed by your channel ID.'),
+              TextButton(onPressed:()=>Navigator.pop(sheet,'setup'),child:const Text('Open Expiry Bot')),
+            ] else ...[
+              const Text('Tap Send to publish this post with your MayaJaal share link.'),
+              for (final channel in channels)
+                ListTile(contentPadding:EdgeInsets.zero,
+                  title:Text(channel['name'].toString(),maxLines:2,overflow:TextOverflow.ellipsis),
+                  subtitle:Text(channel['id'].toString()),
+                  trailing:FilledButton.icon(icon:const Icon(Icons.send,size:16),label:const Text('Send'),
+                    onPressed:()=>Navigator.pop(sheet,channel['id'].toString()))),
+            ],
+            TextButton(onPressed:()=>Navigator.pop(sheet),child:const Text('Cancel')),
+          ]))));
+      if (!mounted || selected == null || !_previewAuthorized || widget.targetUrl != source) return;
+      if (selected == 'setup') {
+        if (!await launchUrl(Uri.parse('https://t.me/MayaJaalExpiryBot'),mode:LaunchMode.externalApplication)) {
+          notice('Open MayaJaal Expiry Bot in Telegram.');
+        }
+        return;
+      }
+      sending = true;
+      await request({'action':'send','channel':selected,'source':source,'title':title,
+        'poster':_thumbnailUrl.startsWith('https://') && _thumbnailUrl.length<=400 ? _thumbnailUrl : '',
+        'year':_channelPostYear,'language':_previewLanguage,'duration':_previewDuration,'quality':_previewQuality});
+      notice('Posted to ${channels.firstWhere((c)=>c["id"]==selected)["name"]}');
+    } on FormatException catch (e) {
+      notice(e.message);
+    } catch (_) {
+      notice(sending ? 'Delivery not confirmed. Check Telegram before retrying.' : 'Could not load channels. Try again later.');
+    } finally {
+      if (mounted) setState(()=>_postingChannel=false);
+    }
   }
 
   Future<void> _shareStreamDirect() async {
@@ -8598,6 +8674,14 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           if(!referralPlaceholder&&(!_localTelegram || widget.onTelegramShare!=null))...[
             const SizedBox(height:12),
             OutlinedButton.icon(onPressed:_shareStreamDirect,icon:const Icon(Icons.share_outlined),label:const Text('SHARE VIDEO')),
+            if (!_localTelegram && mayaVideoPostSource(Uri.tryParse(widget.targetUrl) ?? Uri())) ...[
+              const SizedBox(height:8),
+              FilledButton.icon(
+                style:FilledButton.styleFrom(backgroundColor:const Color(0xff076799),foregroundColor:Colors.white),
+                onPressed:_postingChannel || !_previewAuthorized ? null : _postToExpiryChannel,
+                icon:const Icon(Icons.telegram),
+                label:Text(_postingChannel ? 'PLEASE WAIT…' : 'POST TO TELEGRAM')),
+            ],
           ],
           const SizedBox(height:12),
           if(!referralPlaceholder&&(widget.localTelegramPlayer==null||widget.localTelegramPlayer!.telegramAdsAllowed)) const MayaAdSlot(key:ValueKey('waiting_above_play')),
