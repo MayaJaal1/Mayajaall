@@ -24,15 +24,15 @@ void main() {
         {'renderer':1,'group':2,'track':0,'language':'eng','label':'English','selected':reads > 1},
       ];
     });
-    expect(await MayaNativeMediaTracks.select(9, target), isTrue);
+    expect(await MayaNativeMediaTracks.selectVerified(9, target), isTrue);
     expect(reads, 2);
   });
   test('lost texture and rejected switch never report success', () async {
     messenger.setMockMethodCallHandler(MayaNativeMediaTracks.channel, (call) async =>
         call.method == 'mayaSelectAudioTrack' ? true : []);
-    expect(await MayaNativeMediaTracks.select(null, target), isFalse);
-    expect(await MayaNativeMediaTracks.select(9, target), isFalse);
+    expect(await MayaNativeMediaTracks.selectVerified(null, target), isFalse);
+    expect(await MayaNativeMediaTracks.selectVerified(9, target), isFalse);
     messenger.setMockMethodCallHandler(MayaNativeMediaTracks.channel, (call) async => false);
-    expect(await MayaNativeMediaTracks.select(9, target), isFalse);
+    expect(await MayaNativeMediaTracks.selectVerified(9, target), isFalse);
   });
 }

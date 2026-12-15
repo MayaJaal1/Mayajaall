@@ -48,11 +48,8 @@ class MayaNativeMediaTracks {
   static Future<bool> select(int? textureId, MayaNativeAudioTrack track) async {
     if (textureId == null) return false;
     try {
-      final accepted = await channel.invokeMethod<bool>('mayaSelectAudioTrack', {'textureId': textureId,
+      return await channel.invokeMethod<bool>('mayaSelectAudioTrack', {'textureId': textureId,
         'renderer': track.renderer, 'group': track.group, 'track': track.track}).timeout(const Duration(seconds: 3)) == true;
-      if (!accepted) return false;
-      return confirm(textureId, (candidate) => candidate.key == track.key &&
-          candidate.language == track.language && candidate.label == track.label);
     } on PlatformException {
       return false;
     } on MissingPluginException {
@@ -61,6 +58,12 @@ class MayaNativeMediaTracks {
       return false;
     }
   }
+  static Future<bool> selectVerified(int? textureId, MayaNativeAudioTrack track) async {
+    if (textureId == null || !await select(textureId, track)) return false;
+    return confirm(textureId, (candidate) => candidate.key == track.key &&
+        candidate.language == track.language && candidate.label == track.label);
+  }
+
   static Future<bool> confirm(int textureId, bool Function(MayaNativeAudioTrack) matches) async {
     for (var i = 0; i < 12; i++) {
       if (i > 0) await Future<void>.delayed(const Duration(milliseconds: 150));

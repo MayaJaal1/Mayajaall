@@ -92,7 +92,7 @@ Future<void> mayaRestorePlaybackLanguages(BetterPlayerController controller,{Str
         final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId, quick: attempt == 0);
         for(final track in tracks){
           if(_mayaAudioCode(track.language,track.label)==selected){
-            try{nativeSelected=track.selected || await MayaNativeMediaTracks.select(controller.videoPlayerController?.textureId,track);}catch(_){}
+            try{nativeSelected=track.selected || await MayaNativeMediaTracks.selectVerified(controller.videoPlayerController?.textureId,track);}catch(_){}
             if(nativeSelected)break;
           }
         }
@@ -261,7 +261,7 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                       final track = nativeAudio[i];
                       unawaited(change(() async {
                         if (controller?.videoPlayerController?.textureId != texture) throw StateError('Video changed');
-                        if (!await MayaNativeMediaTracks.select(texture, track)) throw StateError('Selection failed');
+                        if (!await MayaNativeMediaTracks.selectVerified(texture, track)) throw StateError('Selection failed');
                         if (controller?.videoPlayerController?.textureId != texture) return;
                         if (sheet.mounted) update(() => nativeSelected = track.key);
                         final code = _mayaAudioCode(track.language, track.label);
