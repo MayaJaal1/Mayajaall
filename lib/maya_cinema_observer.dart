@@ -13,7 +13,31 @@ const mayaCinemaObserverScript = r'''
     bn:['bengali','bangla'],ml:['malayalam'],kn:['kannada'],mr:['marathi'],pa:['punjabi'],
     ko:['korean'],ja:['japanese'],es:['spanish','español'],fr:['french','français'],ar:['arabic'],
     ru:['russian'],pt:['portuguese'],de:['german'],it:['italian'],tr:['turkish'],zh:['chinese','mandarin']};
-  let audioChosen=false,audioChangedAt=0;
+  const requestedLabel = '';
+  let audioChosen=false,audioChangedAt=0,menuWait=0;
+  let menuLabels=[],activeLabel='',oldSource='';
+  const readAudio = () => {
+    const controls = document.querySelectorAll(
+      '#aL button.pi,#audioOptions button,#audioOptions .panel-item,' +
+      'select[aria-label*="audio" i] option,.vjs-audio-button .vjs-menu-item,' +
+      '[role="menu"][aria-label*="audio" i] [role="menuitemradio"]');
+    const choices = [];
+    for (const el of controls) {
+      if (el.disabled || el.getAttribute?.('aria-disabled')==='true') continue;
+      const label=(el.querySelector?.('.vjs-menu-item-text')?.textContent || el.textContent || '')
+        .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim();
+      if (!label || label.length>64 || /^(?:off|auto|choose audio|select language)$/i.test(label)) continue;
+      const active=el.selected===true || ['aria-selected','aria-checked','aria-pressed'].some(k=>el.getAttribute?.(k)==='true') ||
+        ['act','active','selected','vjs-selected'].some(k=>el.classList?.contains(k));
+      if (!choices.some(c=>c.label===label)) choices.push({el,label,active});
+      if (choices.length>=32) break;
+    }
+    if (choices.length) {
+      menuLabels=choices.map(c=>c.label);
+      activeLabel=choices.find(c=>c.active)?.label || '';
+    }
+    return choices;
+  };
   let sent = false, protectedMedia = false;
   const emit = data => {
     try { MayaCinemaMedia.postMessage(JSON.stringify(data)); } catch (_) {}
@@ -99,19 +123,21 @@ const mayaCinemaObserverScript = r'''
         sent=true;emit({type:'sourceError',frame:location.href,reason:/^Please Disable Sandbox$/i.test(heading)?'unsupported_frame':'unavailable'});return;
       }
     }
-    if(preferredAudio && !audioChosen){
+    const choices=readAudio();
+    if ((preferredAudio || requestedLabel) && !audioChosen) {
       const names=audioNames[preferredAudio]||[];
-      const choices=Array.from(document.querySelectorAll('#audioOptions button,#audioOptions .panel-item,select[aria-label*="Audio"] option,select[aria-label*="audio"] option'));
-      const choice=choices.find(e=>names.some(name=>(e.textContent||'').toLowerCase().includes(name)));
-      if(choice){
+      const choice=choices.find(c=>requestedLabel ? c.label===requestedLabel :
+        names.some(name=>c.label.toLowerCase().includes(name)));
+      if (choice) {
         audioChosen=true;
-        const selected=choice.selected===true || choice.getAttribute?.('aria-selected')==='true' ||
-          choice.getAttribute?.('aria-checked')==='true' || choice.classList?.contains('active') || choice.classList?.contains('selected');
-        if(selected)return;
-        audioChangedAt=Date.now();candidates.length=0;
-        if(choice.tagName==='OPTION'){
-          choice.parentElement.value=choice.value;choice.parentElement.dispatchEvent(new Event('change',{bubbles:true}));
-        }else choice.click();
+        if (choice.active) return;
+        const el=choice.el;
+        oldSource=document.querySelector('video')?.currentSrc || '';
+        audioChangedAt=Date.now();
+        candidates.length=0;
+        if(el.tagName==='OPTION'){
+          el.parentElement.value=el.value;el.parentElement.dispatchEvent(new Event('change',{bubbles:true}));
+        } else el.click();
         return;
       }
     }
@@ -127,15 +153,22 @@ const mayaCinemaObserverScript = r'''
       if (video.readyState < 1 ||
           !Number.isFinite(video.duration) || video.duration < minimumDuration || video.duration > 86400) continue;
       if (video.closest('.video-ads,.ima-ad-container,.vjs-ad-playing,.jw-flag-ads,.plyr--ads')) continue;
-      note(video.currentSrc);
+      // Some providers populate their language list only after Audio opens.
+      if (!menuLabels.length) {
+        const opener=document.querySelector('button#aBtn[title="Audio"],button[aria-controls="audioOptions"]');
+        if(opener && !menuWait){menuWait=Date.now();opener.click();return;}
+        if(menuWait && Date.now()-menuWait<1500)return;
+      }
+      if(requestedLabel && activeLabel!==requestedLabel)return;
+      if(!oldSource || video.currentSrc!==oldSource)note(video.currentSrc);
       if (!candidates.length) continue;
-      const direct = candidates.find(c => c.url === video.currentSrc);
+      const direct = candidates.find(c => c.url === video.currentSrc && c.url !== oldSource);
       const media = [...candidates].reverse().find(c => c.role === 'master') || direct ||
         [...candidates].reverse().find(c => c.format === 'hls' && c.role !== 'audio' && !/(?:^|[\/_-])audio(?:[\/_-]|$)/i.test(c.url)) ||
         [...candidates].reverse().find(c => c.role !== 'audio');
       if (!media) continue;
       sent = true;
-      emit({...media, type:'media', frame:location.href, duration:video.duration, position:video.currentTime, drm:false});
+      emit({...media, audioLabels:menuLabels,activeAudio:activeLabel, type:'media', frame:location.href, duration:video.duration, position:video.currentTime, drm:false});
       return;
     }
   };

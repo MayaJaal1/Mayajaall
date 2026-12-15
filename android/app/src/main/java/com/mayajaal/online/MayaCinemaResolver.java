@@ -279,6 +279,19 @@ public final class MayaCinemaResolver {
                         output.put("context",contextId);
                         output.put("url",uri.toString());output.put("headers",headers);
                         output.put("duration",duration);output.put("format",data.optString("format"));output.put("drm",false);
+                        org.json.JSONArray labels=data.optJSONArray("audioLabels");
+                        if(labels!=null){
+                            java.util.List<String> audio=new java.util.ArrayList<>();
+                            for(int i=0;i<Math.min(labels.length(),32);i++){
+                                Object item=labels.opt(i);
+                                if(!(item instanceof String))continue;
+                                String label=((String)item).trim();
+                                if(!label.isEmpty() && label.length()<=64 && !audio.contains(label))audio.add(label);
+                            }
+                            output.put("audioLabels",audio);
+                            String active=data.optString("activeAudio","");
+                            if(audio.contains(active))output.put("activeAudio",active);
+                        }
                         sent=true;mediaReply=reply;channel.invokeMethod("media",output);
                     }catch(Exception ignored){}
                 });

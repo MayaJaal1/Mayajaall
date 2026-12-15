@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../lib/maya_cinema_observer.dart'), 'utf8').split("r'''")[1].split("'''")[0];
 
-function frame(overrides = {}, response = {}, preferredAudio = '') {
+function frame(overrides = {}, response = {}, preferredAudio = '', requestedLabel = '') {
   const events = new Map(), messages = [];
   const video = {currentSrc: 'https://media.example.com/master.m3u8', duration: 5400,
     currentTime: 0, paused: true, readyState: 1, mediaKeys: null,
@@ -20,7 +20,7 @@ function frame(overrides = {}, response = {}, preferredAudio = '') {
     setInterval: callback => { events.set('interval', callback); },
   };
   context.window = context;
-  vm.runInNewContext(source.replace("const preferredAudio = '';",'const preferredAudio = '+JSON.stringify(preferredAudio)+';'), context);
+  vm.runInNewContext(source.replace("const preferredAudio = '';",'const preferredAudio = '+JSON.stringify(preferredAudio)+';').replace("const requestedLabel = '';",'const requestedLabel = '+JSON.stringify(requestedLabel)+';'), context);
   return {context, video, messages, tick: () => events.get('loadedmetadata')(), events};
 }
 
@@ -146,4 +146,47 @@ test('an unrelated frame cannot trigger a server switch using a copied error mes
   const f=frame({duration:30});
   f.context.document.querySelector=selector=>selector==='h1,h2'?{textContent:'Please Disable Sandbox'}:null;
   f.tick();assert.equal(f.messages.length,0);
+});
+
+function audioButton(textContent, on = false) {
+  return {textContent, classList:{contains: name=>name==='act' && on}, click() {}};
+}
+test('Cineverse reads the current title only, including non-Latin names and commentary',()=>{
+  for (const labels of [['हिन्दी','தமிழ்'],['English','తెలుగు','বাংলা','English commentary'],['日本語']]) {
+    const f=frame();
+    f.context.document.querySelectorAll=selector=>selector==='video'?[f.video]:
+        selector.includes('#aL button.pi')?[...labels.map((l,i)=>audioButton(l,i===0)),
+          audioButton(labels[0]),{disabled:true,textContent:'German'}]:[];
+    f.tick();
+    assert.deepEqual(f.messages[0].audioLabels,labels);
+    assert.equal(f.messages[0].activeAudio,labels[0]);
+  }
+});
+test('opens a lazy audio menu once and ignores unrelated subtitle controls',()=>{
+  const f=frame();
+  let opens=0;
+  f.context.document.querySelector=s=>s.includes('#aBtn')?{click(){opens++;}}:null;
+  f.context.document.querySelectorAll=s=>s==='video'?[f.video]:
+    s.includes('#aL')&&opens?[audioButton('हिन्दी',true),audioButton('தமிழ்')]:[];
+  f.tick();assert.equal(f.messages.length,0);
+  f.tick();assert.equal(opens,1);
+  assert.deepEqual(f.messages[0].audioLabels,['हिन्दी','தமிழ்']);
+});
+test('exact requested site track needs active confirmation and a fresh source',()=>{
+  const f=frame({}, {}, '', 'தமிழ்');
+  let active=false,now=1000;
+  f.context.Date={now:()=>now};
+  f.context.document.querySelector=s=>s==='video'?f.video:null;
+  f.context.document.querySelectorAll=s=>s==='video'?[f.video]:
+    [audioButton('हिन्दी',!active),audioButton('தமிழ்',active)];
+  f.tick();now=1800;f.tick();assert.equal(f.messages.length,0);
+  active=true;f.tick();assert.equal(f.messages.length,0);
+  f.video.currentSrc='https://media.example.com/ta.m3u8';f.tick();
+  assert.equal(f.messages[0].activeAudio,'தமிழ்');
+  assert.equal(f.messages[0].url,f.video.currentSrc);
+});
+test('missing requested language does not silently deliver a different one',()=>{
+  const f=frame({}, {}, '', 'English');
+  f.context.document.querySelectorAll=s=>s==='video'?[f.video]:[audioButton('हिन्दी',true)];
+  f.tick();f.tick();assert.equal(f.messages.length,0);
 });

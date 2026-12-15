@@ -151,7 +151,9 @@ Widget _mayaPlaybackChoice({required String title, String? subtitle, required bo
   ),
 );
 
-Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerController? controller,{ValueChanged<String>? onAudioChanged}) async {
+Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerController? controller,{ValueChanged<String>? onAudioChanged,
+    List<String> siteLabels = const [], String activeSiteLabel = '',
+    ValueChanged<String>? onSiteAudio}) async {
   if (_mayaLanguageSheetOpen) return;
   _mayaLanguageSheetOpen = true;
   try {
@@ -198,7 +200,21 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
           return (language.trim().isNotEmpty || label.trim().isNotEmpty) &&
               !nativeRenditions.contains(renditionKey(language, label));
         }).toList();
-        final count = nativeAudio.length + manifestAudio.length;
+        final known = <String>{
+          for (final t in nativeAudio) _mayaAudioCode(t.language, t.label),
+          for (final t in manifestAudio) _mayaAudioCode(t.language ?? '', t.label ?? ''),
+        }..remove('');
+        final siteOnly = siteLabels.where((label) {
+          final code = _mayaAudioCode('', label);
+          if (siteLabels.where((l) => _mayaAudioCode('', l) == code).length > 1) {
+            return !nativeAudio.any((t) => t.label == label) &&
+                !manifestAudio.any((t) => t.label == label);
+          }
+          return !known.contains(code);
+        }).toList();
+        final unnamedSingle = nativeAudio.length == 1 && known.isEmpty &&
+            manifestAudio.isEmpty && siteOnly.contains(activeSiteLabel);
+        final count = (unnamedSingle ? 0 : nativeAudio.length) + manifestAudio.length + siteOnly.length;
         Future<void> change(Future<void> Function() action) async {
           if (changing) return;
           update(() => changing = true);
@@ -251,6 +267,17 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                 if (count == 0)
                   _mayaPlaybackChoice(title: cinemaText('original'), selected: false, icon: Icons.music_note_outlined,
                     subtitle: hi ? 'अभी कोई अलग ऑडियो ट्रैक नहीं मिला।' : 'No separate audio tracks detected.'),
+                for (final label in siteOnly)
+                  _mayaPlaybackChoice(
+                    title: label, selected: label == activeSiteLabel,
+                    subtitle: hi ? 'वेबसाइट का ऑडियो' : 'Website audio',
+                    icon: Icons.music_note_outlined,
+                    onTap: changing || onSiteAudio == null || label == activeSiteLabel ? null : () {
+                      if (controller?.videoPlayerController?.textureId != texture) return;
+                      Navigator.of(sheet).pop();
+                      onSiteAudio(label);
+                    }),
+                if (!unnamedSingle)
                 for (var i = 0; i < nativeAudio.length; i++)
                   _mayaPlaybackChoice(
                     title: _mayaPlaybackAudioTitle(nativeAudio[i].language, nativeAudio[i].label, i, count),

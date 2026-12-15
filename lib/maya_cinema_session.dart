@@ -101,6 +101,38 @@ class MayaCinemaSession with WidgetsBindingObserver {
   MayaCinemaSession._(this.source, this.repository, this._debugDocuments, this._debugMinimum,
     {this.audioLanguage = '', this.skipHosts = const {}, this.allowSlowerServers = false});
   final String audioLanguage;
+  List<String> audioLabels = const [];
+  String activeAudio = '';
+  String _requestedLabel = '';
+  MayaCatalogServer? _audioServer;
+
+  // Reopen only the server that supplied these options. Never substitute
+  // a different title or a different player during an explicit switch.
+  MayaCinemaSession withAudio(String label, String code) {
+    final data = detail;
+    if (_disposed || data == null || !audioLabels.contains(label)) {
+      throw const MayaCinemaSourceException('This audio track is no longer available.');
+    }
+    final next = MayaCinemaSession._(source, repository, _debugDocuments, _debugMinimum,
+        audioLanguage: code, allowSlowerServers: true);
+    next.detail = data;
+    next._requestedLabel = label;
+    WidgetsBinding.instance.addObserver(next);
+    unawaited(next._prepareAudio(data, _audioServer));
+    return next;
+  }
+
+  Future<void> _prepareAudio(MayaCatalogDetail data, MayaCatalogServer? server) async {
+    unawaited(media.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
+    try {
+      final key = '${MayaCinemaEpisodes.identity(data.title.uri)}|audio=$audioLanguage';
+      await _attemptBrowser(data, [server], key);
+    } catch (error, stack) {
+      if (!_disposed) _fail(error, stack);
+    } finally {
+      await _cancelServerAttempts();
+    }
+  }
   final Set<String> skipHosts;
   final bool allowSlowerServers;
   String get cacheKey=>source.toString()+'|audio='+audioLanguage;
@@ -328,6 +360,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
           final media = outcome.media;
           if (media == null) throw outcome.error!;
           _context = attempt.takeContext();
+          _audioServer = server;
+          audioLabels = attempt.audioLabels;
+          activeAudio = attempt.activeAudio;
           if (overlap) preparingBackup = prepareBackup(decoderDone, backupReady, Stopwatch()..start());
           await _resolved(media, backupReady: overlap && !allowSlowerServers ? backupReady.future : null, onPrepared: () {
             if (server != null) {
@@ -374,6 +409,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       'source': page.toString(), 'prepareScript': mayaCinemaPlayerScript(page, server?.index),
       'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
         .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
+        .replaceFirst("const requestedLabel = '';",'const requestedLabel = ${jsonEncode(_requestedLabel)};')
         .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage)};') +
         (MayaCatalogSource.sameOrigin(page) ? '\n${mayaCinemaBootstrapScript(page, server?.index)}' : ''),
       'minimumDuration': minimum,
@@ -414,7 +450,21 @@ class MayaCinemaSession with WidgetsBindingObserver {
               format:'${raw?['format'] ?? ''}',duration:candidate.duration,
               fileSizeBytes: (raw?['fileSizeBytes'] as num?)?.toInt() ?? 0);
           } else { checked = await MayaCinemaProbe.verify(candidate); }
-          if (!found.isCompleted && !attempt.closed) found.complete(checked);
+          if (!found.isCompleted && !attempt.closed) {
+            final rawLabels = event is Map ? event['audioLabels'] : null;
+            final labels = rawLabels is List ? rawLabels.whereType<String>()
+                .where((s) => s.isNotEmpty && s.length <= 64 &&
+                    !RegExp(r'[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]').hasMatch(s))
+                .take(32).toSet().toList() : <String>[];
+            final active = event is Map ? event['activeAudio'] : null;
+            attempt.audioLabels = List<String>.unmodifiable(labels);
+            attempt.activeAudio = active is String && labels.contains(active) ? active : '';
+            if (_requestedLabel.isNotEmpty && attempt.activeAudio != _requestedLabel) {
+              found.completeError(const MayaCinemaSourceException('Audio change was not confirmed.'));
+            } else {
+              found.complete(checked);
+            }
+          }
         } catch (error) {
           if(kDebugMode)debugPrint('Cinema probe ${candidate.url.host}: ${error.runtimeType}');
           if (!found.isCompleted && !attempt.closed) {
@@ -541,6 +591,8 @@ class _MayaCinemaServerAttempt {
   _MayaCinemaServerAttempt(this.server);
 
   final MayaCatalogServer? server;
+  List<String> audioLabels = const [];
+  String activeAudio = '';
   final clock = Stopwatch()..start();
   final result = Completer<MayaCinemaMedia>();
   MethodChannel? channel;

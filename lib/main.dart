@@ -14431,6 +14431,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (preparation != null && !preparation.isCompleted) preparation.complete(null);
     _cinemaPreparation = null;
     _betterPlayerController?.dispose(forceDispose: true);
+    _pendingSiteAudio?.dispose();
     _cinemaSession?.dispose();
     final direct = _directPlayer;
     _directPlayer = null;
@@ -15124,13 +15125,85 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     return names.isNotEmpty?names.join(' / '):row['multiAudio']==true?'Multi audio · unspecified':'Audio language unspecified';
   }
   String _premiereQualityLabel(Map<String,dynamic> row)=>(row['quality']?.toString()??'').isNotEmpty?row['quality'].toString():'Original';
+  MayaCinemaSession? _pendingSiteAudio;
+
+  Future<void> _switchSiteAudio(String label) async {
+    final old = _cinemaSession;
+    if (!_cinema || old == null || _qualityChanging || _switchingEpisode ||
+        _pendingSiteAudio != null || !old.audioLabels.contains(label)) return;
+    final attempt = _playbackAttempt;
+    final code = _mayaAudioCode('', label);
+    MayaCinemaSession? next;
+    final messenger = ScaffoldMessenger.of(context);
+    _qualityChanging = true;
+    messenger.showSnackBar(SnackBar(content: Text('Loading audio · $label'),
+        duration: const Duration(seconds: 2)));
+    try {
+      next = old.withAudio(label, code);
+      _pendingSiteAudio = next;
+      final media = await next.media.timeout(const Duration(seconds: 45));
+      if (!mounted || covered || attempt != _playbackAttempt ||
+          !identical(old, _cinemaSession)) return;
+      if (next.activeAudio != label || media.url == old.resolved?.url) {
+        throw StateError('No confirmed alternate stream');
+      }
+      final resume = _position;
+      final autoplay = _playing;
+      final previousCode = _chosenAudio;
+      final previousUrl = _qualityUrl;
+      final previousFormat = _playbackFormat;
+      final previousHeaders = _playbackHeaders;
+      _chosenAudio = code;
+      _cinemaSession = next;
+      _pendingSiteAudio = null;
+      _qualityUrl = '';
+      try {
+        await _initVideo(startPosition: resume, playWhenReady: autoplay);
+        if (!mounted || !identical(_cinemaSession, next)) return;
+        if (!_isInitialized || _hasError) throw StateError('Audio init failed');
+      } catch (_) {
+        if (mounted && identical(_cinemaSession, next)) {
+          _cinemaSession = old;
+          _qualityUrl = previousUrl;
+          _chosenAudio = previousCode;
+          _playbackHeaders = previousHeaders;
+          _playbackFormat = previousFormat;
+          await _initVideo(startPosition: resume, playWhenReady: autoplay && !covered);
+        }
+        rethrow;
+      } finally {
+        if (!identical(_cinemaSession, old)) old.dispose();
+      }
+      if (code.isNotEmpty && !widget.privateTelegram) {
+        unawaited(MayaWatchProgress.setAudio(_watchOwner, Uri.parse(widget.sourcePageUrl), code));
+        unawaited(SharedPreferences.getInstance().then<void>((p) async {
+          await p.setString('maya_preferred_audio', code);
+        }));
+      }
+    } catch (_) {
+      if (mounted && !covered && messenger.mounted) {
+        messenger.showSnackBar(const SnackBar(content: Text('Could not switch this audio track.')));
+      }
+    } finally {
+      if (next != null && !identical(_cinemaSession, next)) next.dispose();
+      _pendingSiteAudio = null;
+      _qualityChanging = false;
+    }
+  }
+
   void _showActualAudioTracks() {
+    if (_pendingSiteAudio != null) return;
     if (_betterPlayerController == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('Audio tracks are unavailable in this playback mode.')));
       return;
     }
-    mayaShowPlaybackLanguages(context,_betterPlayerController,onAudioChanged:(code){
+    final session = _cinema ? _cinemaSession : null;
+    mayaShowPlaybackLanguages(context,_betterPlayerController,
+      siteLabels: session?.audioLabels ?? const [],
+      activeSiteLabel: session?.activeAudio ?? '',
+      onSiteAudio: (label) => unawaited(_switchSiteAudio(label)),
+      onAudioChanged:(code){
     if (!mounted) return;
     _chosenAudio=code;if(!widget.privateTelegram)unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));
   });
