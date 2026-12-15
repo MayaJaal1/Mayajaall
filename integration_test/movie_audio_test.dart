@@ -50,10 +50,9 @@ void main() {
     expect({...labels,...tracks.map(code)}, containsAll(movie.value));
     for (final lang in movie.value) {
       final matching=tracks.where((t)=>code(t)==lang);
-      if (matching.isNotEmpty) {
-        expect(await MayaNativeMediaTracks.selectVerified(id,matching.first),isTrue);
+      if (matching.isNotEmpty && await MayaNativeMediaTracks.selectVerified(id,matching.first)) {
         await checkPlay(c);
-      } else if (MayaContentLanguage.code(session.activeAudio)==lang) {
+      } else if (matching.isEmpty && MayaContentLanguage.code(session.activeAudio)==lang) {
         expect(tracks,isNotEmpty);
         await checkPlay(c);
       } else {
@@ -63,7 +62,8 @@ void main() {
         final alternate=await prepare(next);
         expect(next.activeAudio,label);
         expect(next.resolved?.url,isNot(session.resolved?.url));
-        expect(await MayaNativeMediaTracks.audio(alternate.videoPlayerController?.textureId),isNotEmpty);
+        final changed = await MayaNativeMediaTracks.audio(alternate.videoPlayerController?.textureId);
+        expect(changed.any((t)=>t.selected && (code(t)==lang || (changed.length==1 && code(t).isEmpty))),isTrue);
         await checkPlay(alternate);
       }
       debugPrint('AUDIO_CHECK ${movie.key} confirmed $lang');

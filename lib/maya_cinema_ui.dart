@@ -315,7 +315,17 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                       final track = nativeAudio[i];
                       unawaited(change(() async {
                         if (controller?.videoPlayerController?.textureId != texture) throw StateError('Video changed');
-                        if (!await MayaNativeMediaTracks.selectVerified(texture, track)) throw StateError('Selection failed');
+                        if (!await MayaNativeMediaTracks.selectVerified(texture, track)) {
+                          final requested = _mayaAudioCode(track.language,track.label);
+                          final alternatives = siteLabels.where((l) =>
+                              requested.isNotEmpty && _mayaAudioCode('',l)==requested).toList();
+                          if (!sheet.mounted || controller?.videoPlayerController?.textureId != texture) return;
+                          if (alternatives.length != 1 || onSiteAudio == null ||
+                              alternatives.single == activeSiteLabel) throw StateError('Selection failed');
+                          Navigator.of(sheet).pop();
+                          onSiteAudio(alternatives.single);
+                          return;
+                        }
                         if (controller?.videoPlayerController?.textureId != texture) return;
                         if (sheet.mounted) update(() => nativeSelected = track.key);
                         final code = _mayaAudioCode(track.language, track.label);

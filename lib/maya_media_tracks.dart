@@ -88,11 +88,11 @@ class MayaNativeMediaTracks {
   }
 
   static Future<bool> confirm(int textureId, bool Function(MayaNativeAudioTrack) matches) async {
-    for (var i = 0; i < 12; i++) {
+    for (var i = 0; i < 30; i++) {
       if (i > 0) await Future<void>.delayed(const Duration(milliseconds: 150));
       final tracks = await audio(textureId, quick: true);
       if (tracks.any((t) => t.selected && matches(t))) return true;
-      if (tracks.isEmpty) return false;
+      if (tracks.isEmpty && i >= 2) return false;
     }
     return false;
   }
