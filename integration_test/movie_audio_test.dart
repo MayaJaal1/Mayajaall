@@ -97,6 +97,27 @@ void main() {
       }
       expect(c.videoPlayerController!.value.position.inMilliseconds,greaterThanOrEqualTo(1000));
       await c.pause();
+      if (!korea) {
+        final alternate = session.nextServer('hi');
+        if (alternate == null) throw StateError('No alternate server');
+        addTearDown(alternate.dispose);
+        final next = await waitWithLiveFrames(tester,alternate.takeController(),timeout:const Duration(seconds:85));
+        if (next == null) throw StateError('Backup did not initialize');
+        addTearDown(()=>next.dispose(forceDispose:true));
+        expect(alternate.selectedServerName,isNot(session.selectedServerName));
+        expect(c.isPlaying(),isFalse);
+        await tester.pumpWidget(MaterialApp(home: Scaffold(body: BetterPlayer(controller:next))));
+        const resume = Duration(minutes:11,seconds:23);
+        await next.seekTo(resume);
+        await next.play();
+        for(var i=0;i<60 && next.videoPlayerController!.value.position <= resume;i++) {
+          await tester.pump(const Duration(milliseconds:250));
+        }
+        expect(next.videoPlayerController!.value.position,greaterThan(resume));
+        expect((await MayaNativeMediaTracks.audio(next.videoPlayerController?.textureId)).any((t)=>t.selected),isTrue);
+        await next.pause();
+        debugPrint('AUDIO_CHECK recovered ${session.selectedServerName} to ${alternate.selectedServerName} at ${next.videoPlayerController!.value.position}');
+      }
       debugPrint('AUDIO_CHECK ${title.title} S1E1 playing site=${session.audioLabels} native=${tracks.map((t)=>t.language).toList()}');
     },timeout:const Timeout(Duration(minutes:4)));
   }

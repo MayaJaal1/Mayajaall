@@ -12778,6 +12778,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _lastAdTick = _adClock.elapsedMilliseconds;
       _adBreakRunning = false;
       if (mounted) _queueAdResume();
+      if (mounted && _cinema) _monitorMultiPlayback();
     }
   }
 
@@ -12995,6 +12996,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     _positionTicker = Timer.periodic(const Duration(milliseconds: 350), (_) {
       if (mounted) _queueAdResume();
+      if (mounted && _cinema) _monitorMultiPlayback();
       if (mounted && _isInitialized) {
         if (_playing) unawaited(_saveCinemaProgress());
         _watchEpisodeEnd();
@@ -13770,6 +13772,28 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       message = 'TeraBox video could not be played. Tap Retry to refresh the source. If it still fails, the media format or provider stream may be unsupported.';
     }
     setState(() => _streamError = message);
+  }
+
+  Duration? _lastMultiPosition;
+  final _multiStall = Stopwatch();
+  void _monitorMultiPlayback() {
+    final video = _betterPlayerController?.videoPlayerController?.value;
+    if (!_cinema || !_isInitialized || video == null || !_playing ||
+        _cinemaSession?.detail?.title.uri.host != 'm1.multimovies.bar' ||
+        covered || _qualityChanging || _pendingSeeks != 0 || _adBreakRunning ||
+        _resumeAdBusy || _pipRequested || _hasError ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        video.position != _lastMultiPosition) {
+      _lastMultiPosition = video?.position;
+      _multiStall..stop()..reset();
+      return;
+    }
+    if (!_multiStall.isRunning) _multiStall.start();
+    if (_multiStall.elapsed >= const Duration(seconds:12)) {
+      _multiStall.reset();
+      _recoverCatalogPlayback(_playbackAttempt, video.position, true);
+    }
   }
 
   bool _recoverCatalogPlayback(int attempt, Duration position, bool autoplay) {
@@ -14975,6 +14999,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     } finally {
       _downloadOpening = false;
       if (mounted) _queueAdResume();
+      if (mounted && _cinema) _monitorMultiPlayback();
     }
   }
 
