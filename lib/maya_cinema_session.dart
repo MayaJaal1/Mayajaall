@@ -277,6 +277,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       await _cancelServerAttempts();
     }
   }
+  List<MayaNativeAudioTrack> preparedTracks = const [];
   final _ghostClients = <http.Client>{};
   void _stopGhostChecks() {
     for (final client in _ghostClients) { client.close(); }
@@ -730,6 +731,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
       final tracks = await MayaNativeMediaTracks.audio(id,quick:true);
       if (_disposed) return;
+      if (data.title.uri.host == 'ghostflix.st') preparedTracks = List.unmodifiable(tracks);
       for (final track in tracks) {
         if (wanted.isEmpty || (MayaContentLanguage.code(track.language) != wanted &&
             MayaContentLanguage.code(track.label) != wanted)) continue;

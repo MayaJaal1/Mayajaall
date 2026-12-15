@@ -8230,6 +8230,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         _videoSize = _cinemaSizeText(media,session.previewController);
         if (_videoSize.isEmpty) _videoSize = 'Size unavailable';
         if (_ghostPreview) {
+          _ghostTracks = _cinemaAudioText(session.preparedTracks,session.audioLabels);
           final duration = session.previewController?.videoPlayerController?.value.duration;
           if (duration != null && duration > Duration.zero) {
             _previewDuration = duration.toString().split('.').first;
@@ -8243,11 +8244,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               ? '${media.duration.inMinutes} min' : '${media.duration.inSeconds} sec';
         }
       });
-      if (_ghostPreview) {
-        final tracks = await MayaNativeMediaTracks.audio(session.previewController?.videoPlayerController?.textureId);
-        if (!mounted || !identical(session,_previewCinema) || _previewHandedOff) return;
-        setState(()=>_ghostTracks=_cinemaAudioText(tracks,session.audioLabels));
-      }
+
     } catch (_) {
       // Catalog details can still be shown if stream preparation fails.
     }
