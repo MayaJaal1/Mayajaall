@@ -15374,11 +15374,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           if (!widget.privateTelegram && Platform.isAndroid)
             IconButton(tooltip: 'Picture in picture', icon: const Icon(Icons.picture_in_picture_alt),
               onPressed: _isInitialized && !_hasError && _playing ? _enterVideoPip : null),
-          IconButton(
-            tooltip: cinemaText('audio'),
-            icon: const Icon(Icons.translate),
-            onPressed: () => mayaShowPlaybackLanguages(context,_betterPlayerController,onAudioChanged:(code){_chosenAudio=code;if(!widget.privateTelegram)unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));}),
-          ),
           if (widget.onTelegramShare != null) IconButton(tooltip: 'Share video',
             icon: const Icon(Icons.share_outlined), onPressed: () => unawaited(widget.onTelegramShare!(context))),
           if (!widget.liveMode && !widget.privateTelegram) IconButton(
