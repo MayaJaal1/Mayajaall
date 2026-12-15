@@ -54,6 +54,7 @@ void main() {
                 'https://beta3.luxedrive.dad/file/ab45ab7db7169669',
           };
   final cases = {
+    'MultiMovies Maharaja': 'https://m1.multimovies.bar/movie/maharaja-55664',
     'MultiMovies Colombiana': 'https://m1.multimovies.bar/movie/colombiana',
     'MultiMovies The Paradise': 'https://m1.multimovies.bar/movie/the-paradise-176946',
     ...relatedCases,
@@ -143,6 +144,9 @@ void main() {
             'height': video?.size?.height ?? 0,
             'volume': video?.volume ?? 0,
             'audioTracks': tracks.length,
+            'siteAudio': session.audioLabels,
+            'siteActive': session.activeAudio,
+            'nativeLanguages': tracks.map((t) => t.language).toList(),
             'selectedAudioTracks': tracks.where((t) => t.selected).length,
           });
           await controller.pause();

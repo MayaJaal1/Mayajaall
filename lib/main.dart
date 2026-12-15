@@ -1,3 +1,4 @@
+import 'maya_playback_routes.dart';
 import 'maya_ai.dart';
 import 'maya_ads.dart';
 import 'dart:async';
@@ -4389,7 +4390,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         now.difference(_lastOpenedAt!) < const Duration(seconds: 2)) return;
     _lastOpenedLink = target;
     _lastOpenedAt = now;
-    nav.push(MaterialPageRoute(builder: (_) => _mayaLinkScreen(target)));
+    mayaOpenLinkOnce(nav, target, (_) => _mayaLinkScreen(target));
   }
 
   @override
@@ -4501,7 +4502,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           builder: (context, currentTheme, _) {
             return MaterialApp(
               navigatorKey: navigatorKey,
-              navigatorObservers:[mayaResumeObserver],
+              navigatorObservers:[mayaResumeObserver, mayaMediaRoutes],
               title: 'MayaJaal',
               debugShowCheckedModeBanner: false,
               themeMode: ThemeMode.dark,
@@ -5192,6 +5193,89 @@ class _LoginScreenState extends State<LoginScreen>
 // ═══════════════════════════════════════════════════════════════════════════════
 // MAYAJAAL BUILT-IN BROWSER (Telegram Web + ordinary web links)
 // ═══════════════════════════════════════════════════════════════════════════════
+// Use the original title page for tracks that only the website can play.
+// The visible player owns its controls. No app JavaScript channel is exposed.
+class _MayaOriginalMovie extends StatefulWidget {
+  final Uri title;
+  const _MayaOriginalMovie({required this.title});
+  @override
+  State<_MayaOriginalMovie> createState() => _MayaOriginalMovieState();
+}
+
+class _MayaOriginalMovieState extends State<_MayaOriginalMovie>
+    with WidgetsBindingObserver, MayaPauseWhenCovered<_MayaOriginalMovie> {
+  late final WebViewController web;
+  bool loading = true;
+  bool failed = false;
+  bool stopped = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    web = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(Colors.black)
+      ..setNavigationDelegate(NavigationDelegate(
+        onNavigationRequest: (request) {
+          if (request.url == 'about:blank') return NavigationDecision.navigate;
+          final uri = Uri.tryParse(request.url);
+          if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty ||
+              (request.isMainFrame && uri.origin != widget.title.origin)) {
+            return NavigationDecision.prevent;
+          }
+          return NavigationDecision.navigate;
+        },
+        onPageFinished: (_) { if (mounted) setState(() => loading = false); },
+        onWebResourceError: (e) {
+          if (mounted && !stopped && e.isForMainFrame == true) setState(() => failed = true);
+        },
+      ))
+      ..loadRequest(widget.title);
+  }
+
+  @override
+  void pauseMedia() {
+    if (stopped) return;
+    stopped = true;
+    unawaited(web.loadRequest(Uri.parse('about:blank')).catchError((Object _) {}));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) pauseMedia();
+    if (state == AppLifecycleState.resumed && stopped && mounted && !covered) {
+      setState(() => failed = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    pauseMedia();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.black,
+    appBar: AppBar(title: const Text('MultiMovies'), actions: [
+      IconButton(icon: const Icon(Icons.refresh), tooltip: 'Reload', onPressed: () {
+        setState(() { failed = false; loading = true; stopped = false; });
+        web.loadRequest(widget.title);
+      }),
+    ]),
+    body: SafeArea(child: Column(children: [
+      if (loading && !failed) const LinearProgressIndicator(),
+      if (failed)
+        const Expanded(child: Center(child: Text('Reload to reopen the website player.',
+            style: TextStyle(color: Colors.white))))
+      else
+        Expanded(child: WebViewWidget(controller: web)),
+    ])),
+  );
+}
+
 class MayaJaalBrowserScreen extends StatefulWidget {
   final String initialUrl;
   final bool showAppBar;
@@ -5205,7 +5289,29 @@ class MayaJaalBrowserScreen extends StatefulWidget {
   State<MayaJaalBrowserScreen> createState() => _MayaJaalBrowserScreenState();
 }
 
-class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
+class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> with MayaPauseWhenCovered<MayaJaalBrowserScreen> {
+  @override
+  void pauseMedia() {
+    unawaited(_controller.runJavaScript(
+      """document.querySelectorAll('video,audio').forEach(m => m.pause());"""
+    ).catchError((Object _) {}));
+  }
+
+  bool _backBusy = false;
+  Future<bool> _browserBack() async {
+    if (_backBusy) return false;
+    _backBusy = true;
+    try {
+      if (!await _controller.canGoBack()) return true;
+      if (mounted) await _controller.goBack();
+      return false;
+    } on PlatformException {
+      return true;
+    } finally {
+      _backBusy = false;
+    }
+  }
+
   late final WebViewController _controller;
   late final TextEditingController _addressController;
   bool _loading = true;
@@ -5348,7 +5454,7 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return WillPopScope(onWillPop: _browserBack, child: Scaffold(
       backgroundColor: AppThemes.kBg,
       appBar:
           widget.showAppBar
@@ -5440,8 +5546,7 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
                   onPressed:
                       _canGoBack
                           ? () async {
-                            await _controller.goBack();
-                            _refreshNavigation();
+                            await _browserBack();
                           }
                           : null,
                   icon: const Icon(Icons.arrow_back_ios, size: 18),
@@ -5475,7 +5580,7 @@ class _MayaJaalBrowserScreenState extends State<MayaJaalBrowserScreen> {
           ),
         ],
       ),
-    );
+    ));
   }
 }
 
@@ -5586,30 +5691,21 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
           if (uri != null &&
               (_isSocialLink(url) || _fileExtension(uri) != null)) {
             _openedShare=true;
-            Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => MayaSocialMediaScreen(source: uri),
-              ),
-            );
+            mayaOpenLinkOnce(Navigator.of(context), uri.toString(),
+                (_) => MayaSocialMediaScreen(source: uri));
             break;
           }
           if (uri != null &&
               (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri))) {
             _openedShare=true;
-            Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => _mayaLinkScreen(uri.toString()),
-              ),
-            );
+            mayaOpenLinkOnce(Navigator.of(context), uri.toString(),
+                (_) => _mayaLinkScreen(uri.toString()));
             break;
           }
           if (uri != null && TeraBoxResolver.isTeraBoxLink(url)) {
             _openedShare=true;
-            Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => StreamPreviewScreen(targetUrl: uri.toString()),
-              ),
-            );
+            mayaOpenLinkOnce(Navigator.of(context), uri.toString(),
+                (_) => StreamPreviewScreen(targetUrl: uri.toString()));
             break;
           }
         }
@@ -5630,16 +5726,24 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
   }
 
   Future<bool> _handleMainBack() async {
-    // Tabs share one route; Back returns to Home without stacking screens.
-    if (_currentIndex != 0) {
-      setState(() {
-        _currentIndex = 0;
-        _telegramInsideChat = false;
-      });
-      mayaResumeObserver.selectTab(0, ModalRoute.of(context));
-      return false;
+    final route = ModalRoute.of(context);
+    switch (mayaTabBack(_currentIndex,
+        drawer: _scaffoldKey.currentState?.isDrawerOpen == true,
+        nested: route?.popDisposition == RoutePopDisposition.doNotPop)) {
+      case MayaTabBack.drawer:
+        _scaffoldKey.currentState?.closeDrawer();
+        return false;
+      case MayaTabBack.nested:
+      case MayaTabBack.leave:
+        return true;
+      case MayaTabBack.home:
+        setState(() {
+          _currentIndex = 0;
+          _telegramInsideChat = false;
+        });
+        mayaResumeObserver.selectTab(0, route);
+        return false;
     }
-    return true;
   }
 
   @override
@@ -8357,6 +8461,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       return;
     }
 
+    if (_loadingPlayback || ModalRoute.of(context)?.isCurrent != true) return;
     SoundService.playClick();
     setState(() => _loadingPlayback = true);
     final prepared = _previewDirect;
@@ -12440,7 +12545,13 @@ class NativeVideoPlayerScreen extends StatefulWidget {
 }
 
 class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
-    with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen>, MayaResumeRoute<NativeVideoPlayerScreen> {
+    with WidgetsBindingObserver, MayaCinemaLocaleState<NativeVideoPlayerScreen>, MayaResumeRoute<NativeVideoPlayerScreen>, MayaPauseWhenCovered<NativeVideoPlayerScreen> {
+  @override
+  void pauseMedia() => unawaited(_pauseForAnotherVideo());
+
+  bool get _canStart => mounted && !covered && _pendingPlay &&
+      identical(_activePlaybackScreen, this) && mediaPageActive;
+
   @override
   Map<String,dynamic> get resumePlace => widget.privateTelegram
     ? {'type':'tab','tab':mayaResumeObserver.tab}
@@ -12451,12 +12562,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   // Only one native video screen may own active playback at a time.
   static _NativeVideoPlayerScreenState? _activePlaybackScreen;
   Future<void> _pauseForAnotherVideo() async {
+    covered = true;
     _pendingPlay = false;
     _resumeAdTimer?.cancel();
     _resumeAdPosition = null;
     _resumeAdAttempt = null;
-    try { await _directPlayer?.pause(); } catch (_) {}
-    try { await _betterPlayerController?.pause(); } catch (_) {}
+    final direct = _directPlayer;
+    final better = _betterPlayerController;
+    try { await direct?.pause(); } catch (_) {}
+    try { await better?.pause(); } catch (_) {}
   }
   BetterPlayerController? _betterPlayerController;
   VideoPlayerController? _directPlayer;
@@ -12484,32 +12598,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId);
     if(!mounted || !identical(controller,_betterPlayerController))return;
     setState(()=>_audioPresent=tracks.isNotEmpty?true:null);
-    // Apply the requested language to the actual decoder track, not only
-    // the source resolver. Never select an unadvertised language.
-    String normalizeAudioLanguage(String raw) {
-      final code = raw.trim().toLowerCase().replaceAll('_', '-').split('-').first;
-      const aliases = <String, String>{
-        'hin': 'hi', 'hindi': 'hi',
-        'tam': 'ta', 'tamil': 'ta',
-        'eng': 'en', 'english': 'en',
-        'tel': 'te', 'telugu': 'te',
-        'mal': 'ml', 'malayalam': 'ml',
-        'kan': 'kn', 'kannada': 'kn',
-      };
-      return aliases[code] ?? code;
-    }
-    final wanted = normalizeAudioLanguage(_chosenAudio ?? '');
-    if (wanted.isNotEmpty && tracks.isNotEmpty) {
-      final matching = tracks.where((track) {
-        final code = normalizeAudioLanguage(track.language);
-        return code == wanted;
-      }).toList();
-      if (matching.isNotEmpty && !matching.any((track) => track.selected)) {
-        await MayaNativeMediaTracks.select(
-          controller.videoPlayerController?.textureId, matching.first);
-        if (!mounted || !identical(controller, _betterPlayerController)) return;
-      }
-    }
+    // Restore runs once before playback. Late discovery must never undo a manual choice.
     if(tracks.isNotEmpty || !_social || _audioRecoveryTried)return;
     _audioRecoveryTried=true;
     try{
@@ -12988,7 +13077,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     // Prefer Hindi when no language was requested or saved; keep manual choices.
     // The source resolver/player may fall back if Hindi is not available.
     if (_cinema && (_chosenAudio == null || _chosenAudio!.trim().isEmpty)) {
-      _chosenAudio = 'hi';
+      final saved = (await SharedPreferences.getInstance()).getString('maya_preferred_audio');
+      _chosenAudio = saved == null || saved.isEmpty ? 'hi' : saved;
     }
     var resume=point?.resume??Duration.zero;
     if(point==null && _cinema){
@@ -13875,8 +13965,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
     final stream = Uri.parse(realVideoUrl);
     final isTeraBox = TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl);
-    final isHls = _playbackFormat.toLowerCase() == 'hls' || stream.path.toLowerCase().endsWith('.m3u8') ||
-      (isTeraBox && _playbackFormat.isEmpty && !stream.path.toLowerCase().endsWith('.mp4'));
+    final format = _playbackFormat.trim().toLowerCase();
+    final isHls = const {'hls', 'm3u8', 'application/vnd.apple.mpegurl', 'application/x-mpegurl'}.contains(format) || stream.path.toLowerCase().endsWith('.m3u8') ||
+      (isTeraBox && format.isEmpty && !RegExp(r'\.(mp4|mkv|webm|mpd|mov|m4v)$', caseSensitive: false).hasMatch(stream.path));
     final headers = <String, String>{
       if (isTeraBox) ...{
         'User-Agent':
@@ -13947,7 +14038,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       BetterPlayerDataSourceType.network,
       realVideoUrl,
       liveStream: widget.liveMode,
-      videoFormat: isHls ? BetterPlayerVideoFormat.hls : (widget.liveMode && (_playbackFormat == 'dash' || stream.path.toLowerCase().endsWith('.mpd')) ? BetterPlayerVideoFormat.dash : null),
+      videoFormat: isHls ? BetterPlayerVideoFormat.hls : ((format == 'dash' || format == 'mpd' || stream.path.toLowerCase().endsWith('.mpd')) ? BetterPlayerVideoFormat.dash : null),
       headers: headers,
       // Keep HLS alternate audio renditions discoverable even for cinema proxy streams.
       useAsmsAudioTracks: true,
@@ -14018,7 +14109,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             await controller.setSpeed(_playbackSpeed);
             await mayaRestorePlaybackLanguages(controller,preferred:_chosenAudio);
             if (!mounted || attempt != _playbackAttempt || !identical(_betterPlayerController, controller)) return;
-            if (playWhenReady && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await controller.play();
+            if (playWhenReady && _canStart && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await controller.play();
             if (!mounted ||
                 attempt != _playbackAttempt ||
                 !identical(_betterPlayerController, controller))
@@ -14026,14 +14117,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             if (!initialized.isCompleted) initialized.complete();
             setState(() => _isInitialized = true);
             unawaited(_checkAudio(controller));
-            if (playWhenReady && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+            if (playWhenReady && _canStart && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
               _resumeAdPosition = startPosition;
               _resumeAdAttempt = attempt;
             }
             _resetControlTimer();
             _startWatchTracking();
             unawaited(_recordStarted());
-            unawaited(_mayaKeepAwake(playWhenReady));
+            unawaited(_mayaKeepAwake(playWhenReady && _canStart));
             _captureThumbnail();
           } catch (_) {
             showFailure();
@@ -14119,13 +14210,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       if (!isActive()) return;
       await direct.setVolume(_volume);
       await direct.setPlaybackSpeed(_playbackSpeed);
-      if (playWhenReady && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await direct.play();
+      if (!isActive()) return;
+      if (playWhenReady && _canStart && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await direct.play();
       if (!isActive() || _hasError) return;
       setState(() {
         _directPlayerReady = true;
         _isInitialized = true;
       });
-      if (playWhenReady && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      if (playWhenReady && _canStart && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
         _resumeAdPosition = startPosition;
         _resumeAdAttempt = attempt;
       }
@@ -14422,6 +14514,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (preparation != null && !preparation.isCompleted) preparation.complete(null);
     _cinemaPreparation = null;
     _betterPlayerController?.dispose(forceDispose: true);
+    _pendingSiteAudio?.dispose();
     _cinemaSession?.dispose();
     final direct = _directPlayer;
     _directPlayer = null;
@@ -14447,6 +14540,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _resumeAdTimer?.cancel();
     _resumeAdPosition = null;
     _resumeAdAttempt = null;
+    if (!_playing) {
+      if (ModalRoute.of(context)?.isCurrent != true) return;
+      final previous = _activePlaybackScreen;
+      _activePlaybackScreen = this;
+      covered = false;
+      if (previous != null && previous != this) await previous._pauseForAnotherVideo();
+      if (!mounted || covered) return;
+    }
     _pendingPlay = !_playing;
     if (_playing) {
       await _directPlayer?.pause();
@@ -14454,7 +14555,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     } else {
       if (_duration > Duration.zero && _position >= _duration)
         await _seekTo(Duration.zero);
+      if (!_canStart) return;
       await _directPlayer?.play();
+      if (!_canStart) return;
       await _betterPlayerController?.play();
     }
     unawaited(_mayaKeepAwake(_playing));
@@ -15105,9 +15208,111 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     return names.isNotEmpty?names.join(' / '):row['multiAudio']==true?'Multi audio · unspecified':'Audio language unspecified';
   }
   String _premiereQualityLabel(Map<String,dynamic> row)=>(row['quality']?.toString()??'').isNotEmpty?row['quality'].toString():'Original';
-  void _showActualAudioTracks()=>mayaShowPlaybackLanguages(context,_betterPlayerController,onAudioChanged:(code){
+  MayaCinemaSession? _pendingSiteAudio;
+
+  Future<void> _switchSiteAudio(String label) async {
+    final old = _cinemaSession;
+    if (!_cinema || old == null || _qualityChanging || _switchingEpisode ||
+        _pendingSiteAudio != null || !old.audioLabels.contains(label)) return;
+    final attempt = _playbackAttempt;
+    final code = _mayaAudioCode('', label);
+    MayaCinemaSession? next;
+    final messenger = ScaffoldMessenger.of(context);
+    _qualityChanging = true;
+    messenger.showSnackBar(SnackBar(content: Text('Loading audio · $label'),
+        duration: const Duration(seconds: 2)));
+    try {
+      next = old.withAudio(label, code);
+      _pendingSiteAudio = next;
+      final media = await next.media.timeout(const Duration(seconds: 45));
+      if (!mounted || covered || attempt != _playbackAttempt ||
+          !identical(old, _cinemaSession)) return;
+      if (next.activeAudio != label || media.url == old.resolved?.url) {
+        throw StateError('No confirmed alternate stream');
+      }
+      final resume = _position;
+      final autoplay = _playing;
+      final previousCode = _chosenAudio;
+      final previousUrl = _qualityUrl;
+      final previousFormat = _playbackFormat;
+      final previousHeaders = _playbackHeaders;
+      _chosenAudio = code;
+      _cinemaSession = next;
+      _pendingSiteAudio = null;
+      _qualityUrl = '';
+      try {
+        await _initVideo(startPosition: resume, playWhenReady: autoplay);
+        if (!mounted || !identical(_cinemaSession, next)) return;
+        if (!_isInitialized || _hasError) throw StateError('Audio init failed');
+      } catch (_) {
+        if (mounted && identical(_cinemaSession, next)) {
+          _cinemaSession = old;
+          _qualityUrl = previousUrl;
+          _chosenAudio = previousCode;
+          _playbackHeaders = previousHeaders;
+          _playbackFormat = previousFormat;
+          await _initVideo(startPosition: resume, playWhenReady: autoplay && !covered);
+        }
+        rethrow;
+      } finally {
+        if (!identical(_cinemaSession, old)) old.dispose();
+      }
+      if (code.isNotEmpty && !widget.privateTelegram) {
+        unawaited(MayaWatchProgress.setAudio(_watchOwner, Uri.parse(widget.sourcePageUrl), code));
+        unawaited(SharedPreferences.getInstance().then<void>((p) async {
+          await p.setString('maya_preferred_audio', code);
+        }));
+      }
+    } catch (_) {
+      if (mounted && !covered && messenger.mounted) {
+        messenger.showSnackBar(const SnackBar(content: Text('Could not switch this audio track.')));
+      }
+    } finally {
+      if (next != null && !identical(_cinemaSession, next)) next.dispose();
+      _pendingSiteAudio = null;
+      _qualityChanging = false;
+    }
+  }
+
+  bool _openingOriginalPlayer = false;
+
+  Future<void> _openOriginalPlayer(Uri title) async {
+    if (!mounted || _openingOriginalPlayer || _pendingSiteAudio != null) return;
+    _openingOriginalPlayer = true;
+    try {
+      await _pauseForAnotherVideo();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (_isFullscreen) _toggleSmartFullscreen();
+      await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+        builder: (_) => _MayaOriginalMovie(title: title),
+      ));
+    } finally {
+      _openingOriginalPlayer = false;
+    }
+  }
+
+  void _showActualAudioTracks() {
+    if (_pendingSiteAudio != null || _openingOriginalPlayer) return;
+    final page = Uri.tryParse(widget.sourcePageUrl);
+    final original = page != null && page.scheme == 'https' && page.userInfo.isEmpty &&
+        page.host == 'm1.multimovies.bar' && page.port == 443 &&
+        (page.path.startsWith('/movie/') || page.path.startsWith('/series/')) ? page : null;
+    if (_betterPlayerController == null && original == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Audio tracks are unavailable in this playback mode.')));
+      return;
+    }
+    final session = _cinema ? _cinemaSession : null;
+    mayaShowPlaybackLanguages(context,_betterPlayerController,
+      onOriginalPlayer: original == null ? null : () => unawaited(_openOriginalPlayer(original)),
+      siteLabels: session?.audioLabels ?? const [],
+      activeSiteLabel: session?.activeAudio ?? '',
+      onSiteAudio: (label) => unawaited(_switchSiteAudio(label)),
+      onAudioChanged:(code){
+    if (!mounted) return;
     _chosenAudio=code;if(!widget.privateTelegram)unawaited(MayaWatchProgress.setAudio(_watchOwner,Uri.parse(widget.sourcePageUrl),code));
   });
+  }
   void _showPremiereAudioOrTracks(){
     if(widget.resolvePremiereEdition==null||widget.premiereEditions.length<2){_showActualAudioTracks();return;}
     _showPremiereEditionMenu(language:true);
@@ -15397,10 +15602,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         body: SizedBox.expand(child: _buildUnifiedPlayback()));
     }
     if (_isFullscreen)
-      return WillPopScope(
-        onWillPop: () async {
-          _toggleSmartFullscreen();
-          return false;
+      return MayaFullscreenBack(
+        exit: () {
+          if (mounted && _isFullscreen) _toggleSmartFullscreen();
         },
         child: Scaffold(
           backgroundColor: Colors.black,
@@ -17512,7 +17716,11 @@ class MayaOfflineVideo extends StatefulWidget {
   State<MayaOfflineVideo> createState() => _MayaOfflineVideoState();
 }
 
-class _MayaOfflineVideoState extends State<MayaOfflineVideo> {
+class _MayaOfflineVideoState extends State<MayaOfflineVideo> with MayaPauseWhenCovered<MayaOfflineVideo> {
+  @override
+  void pauseMedia() {
+    if (controller.value.isInitialized) unawaited(controller.pause());
+  }
   late final VideoPlayerController controller;
   late final Future<void> ready;
 
@@ -17521,6 +17729,7 @@ class _MayaOfflineVideoState extends State<MayaOfflineVideo> {
     super.initState();
     controller = VideoPlayerController.file(widget.file);
     ready = controller.initialize().then((_) async {
+      if (!mounted || covered || !mediaPageActive) return;
       await controller.play();
       await WatchHistory.recordPlayback({
         'id': 'offline_${crypto.sha256.convert(utf8.encode(widget.file.path))}',

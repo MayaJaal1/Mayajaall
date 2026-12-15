@@ -1,0 +1,66 @@
+import 'package:better_player/better_player.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:mayajaal/maya_catalog_browser.dart';
+import 'package:mayajaal/maya_catalog_data.dart';
+import 'package:mayajaal/maya_cinema_session.dart';
+import 'package:mayajaal/maya_media_tracks.dart';
+import 'live_wait.dart';
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('Maharaja exposes Hindi and Tamil and plays both in BetterPlayer', (tester) async {
+    MayaCatalogRepository.renderDocument = MayaCatalogBrowser.load;
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Text('Audio check'))));
+    final source = Uri.parse('https://m1.multimovies.bar/movie/maharaja-55664');
+    final session = MayaCinemaSession.prepare(source, exclusive: true, audioLanguage:'hi',
+        repository: MayaCatalogRepository(includeAdditionalSources: false));
+    addTearDown(session.dispose);
+    Future<BetterPlayerController> prepare(MayaCinemaSession s) async {
+      final c = await waitWithLiveFrames(tester, s.takeController(), timeout: const Duration(seconds:100));
+      if (c == null) throw StateError('No native player');
+      addTearDown(() => c.dispose(forceDispose:true));
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: BetterPlayer(controller:c))));
+      return c;
+    }
+    Future<void> checkPlay(BetterPlayerController c) async {
+      final before = c.videoPlayerController!.value.position;
+      await c.play();
+      for(var i=0;i<36;i++) {
+        await tester.pump(const Duration(milliseconds:250));
+        if(c.videoPlayerController!.value.position > before + const Duration(milliseconds:500)) break;
+      }
+      expect(c.videoPlayerController!.value.position, greaterThan(before + const Duration(milliseconds:500)));
+      await c.pause();
+    }
+    final c = await prepare(session);
+    final id = c.videoPlayerController?.textureId;
+    final tracks = await MayaNativeMediaTracks.audio(id);
+    String code(MayaNativeAudioTrack t) => MayaContentLanguage.code(t.language).isEmpty ?
+      MayaContentLanguage.code(t.label) : MayaContentLanguage.code(t.language);
+    debugPrint('AUDIO_CHECK site=${session.audioLabels} selected=${session.activeAudio} native=${tracks.map(code).toList()} count=${tracks.length}');
+    final labels = session.audioLabels.map(MayaContentLanguage.code);
+    expect({...labels,...tracks.map(code)}, containsAll(['hi','ta']));
+    for (final lang in ['hi','ta']) {
+      final matching=tracks.where((t)=>code(t)==lang);
+      if (matching.isNotEmpty) {
+        expect(await MayaNativeMediaTracks.selectVerified(id,matching.first),isTrue);
+        await checkPlay(c);
+      } else if (MayaContentLanguage.code(session.activeAudio)==lang) {
+        expect(tracks,isNotEmpty);
+        await checkPlay(c);
+      } else {
+        final label = session.audioLabels.firstWhere((s)=>MayaContentLanguage.code(s)==lang);
+        final next=session.withAudio(label,lang);
+        addTearDown(next.dispose);
+        final alternate=await prepare(next);
+        expect(next.activeAudio,label);
+        expect(next.resolved?.url,isNot(session.resolved?.url));
+        expect(await MayaNativeMediaTracks.audio(alternate.videoPlayerController?.textureId),isNotEmpty);
+        await checkPlay(alternate);
+      }
+      debugPrint('AUDIO_CHECK confirmed $lang');
+    }
+  },timeout:const Timeout(Duration(minutes:4)));
+}

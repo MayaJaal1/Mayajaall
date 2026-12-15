@@ -49,21 +49,8 @@ class MayaMediaChoices {
         }
       }
     }
-    // Prefer an explicitly advertised adaptive HLS variant before a standalone
-    // MP4: HLS master playlists can expose alternate language renditions.
-    // Only choose an HLS candidate when it is actually present in the
-    // resolver's playable variants, and never choose a known-silent source.
-    final adaptive=usable.where((v) =>
-      v.url.path.toLowerCase().endsWith('.m3u8') &&
-      v.audioAvailable != false).toList();
-    if (adaptive.isNotEmpty) {
-      if (serverDefault != null) {
-        for (final variant in adaptive) {
-          if (variant.url == serverDefault) return variant;
-        }
-      }
-      return adaptive.first;
-    }
+    // Without a server-selected master, prefer a compatible complete file
+    // to a pending mux that may not yet be playable.
     final complete=usable.where((v)=>v.completeFile && v.compatibleVideo).toList();
     if(complete.isNotEmpty) {
       final known=complete.where((v)=>v.resolution>0 && v.resolution<=1080).toList()
