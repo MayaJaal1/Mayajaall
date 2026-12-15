@@ -122,10 +122,20 @@ void _mayaTrackFailure(BuildContext context) {
 // Prefer actual language metadata; never infer a language from a track number.
 String _mayaPlaybackAudioTitle(String language, String label, int index, int count) {
   final name = MayaContentLanguage.names[_mayaAudioCode(language, label)];
-  if (name != null) return name;
   final clean = label.trim();
+  if (name != null) {
+    final alias = MayaContentLanguage.code(clean);
+    if (clean.isNotEmpty && alias.isEmpty &&
+        !RegExp(r'^(?:audio|track|und|unknown|default|original)(?:\s*(?:track)?\s*\d+)?$', caseSensitive:false).hasMatch(clean)) {
+      return '$name · $clean';
+    }
+    return name;
+  }
   final generic = clean.isEmpty || RegExp(r'^(?:audio|track|und|unknown|default|original)(?:\s*(?:track)?\s*\d+)?$', caseSensitive: false).hasMatch(clean);
   if (!generic) return clean;
+  final tag = language.trim();
+  if (RegExp(r'^[a-z]{2,3}([-_][a-z0-9]{2,8})*$', caseSensitive:false).hasMatch(tag) &&
+      !const {'und','zxx','mul','mis'}.contains(tag.toLowerCase())) return tag;
   final hi = languageNotifier.value == 'Hindi';
   return count == 1 ? (hi ? 'मूल आवाज़' : 'Default audio') : (hi ? 'ऑडियो ' : 'Audio track ') + (index + 1).toString();
 }
@@ -159,14 +169,9 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
   try {
     final texture = controller?.videoPlayerController?.textureId;
     var nativeAudio = await MayaNativeMediaTracks.audio(texture, quick: true);
-    // Track discovery can finish after the first player callback.
-    if (texture != null && nativeAudio.length < 2) {
-      await Future<void>.delayed(const Duration(milliseconds: 220));
-      if (controller?.videoPlayerController?.textureId == texture) {
-        final refreshed = await MayaNativeMediaTracks.audio(texture);
-        if (refreshed.length >= nativeAudio.length) nativeAudio = refreshed;
-      }
-    }
+    // Display the first snapshot immediately and keep listening for late renditions.
+    bool discoveryStarted = false;
+    int selectionRevision = 0;
     if (!context.mounted || controller?.videoPlayerController?.textureId != texture ||
         ModalRoute.of(context)?.isCurrent != true) return;
     String? nativeSelected;
@@ -179,6 +184,25 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
       backgroundColor: const Color(0xFF0B120E), showDragHandle: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
       builder: (sheet) => StatefulBuilder(builder: (sheet, update) {
+        if (!discoveryStarted && texture != null) {
+          discoveryStarted = true;
+          unawaited(() async {
+            for (var poll = 0; poll < 8; poll++) {
+              await Future<void>.delayed(const Duration(milliseconds: 500));
+              if (!sheet.mounted || controller?.videoPlayerController?.textureId != texture) return;
+              if (changing) continue;
+              final revision = selectionRevision;
+              final latest = await MayaNativeMediaTracks.audio(texture, quick: true);
+              if (!sheet.mounted || controller?.videoPlayerController?.textureId != texture) return;
+              if (changing || selectionRevision != revision || latest.length < nativeAudio.length) continue;
+              final selected = latest.where((t) => t.selected).firstOrNull?.key;
+              update(() {
+                nativeAudio = latest;
+                nativeSelected = selected;
+              });
+            }
+          }());
+        }
         final hi = languageNotifier.value == 'Hindi';
         final audio = controller?.betterPlayerAsmsAudioTracks ?? <BetterPlayerAsmsAudioTrack>[];
         final subtitles = [...?controller?.betterPlayerSubtitlesSourceList];
@@ -219,6 +243,7 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
         final count = (unnamedSingle ? 0 : nativeAudio.length) + manifestAudio.length + siteOnly.length;
         Future<void> change(Future<void> Function() action) async {
           if (changing) return;
+          selectionRevision++;
           update(() => changing = true);
           try { await action(); }
           catch (_) { _mayaTrackFailure(sheet); }

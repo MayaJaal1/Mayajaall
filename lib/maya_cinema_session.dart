@@ -346,17 +346,32 @@ class MayaCinemaSession with WidgetsBindingObserver {
     startNext();
     try {
       while (!_disposed && running.isNotEmpty) {
-        final outcome = await Future.any<_MayaCinemaAttemptResult?>([
+        final ready = await Future.any<_MayaCinemaAttemptResult?>([
           ...running.values,
           if (canStartBackup) backup.future,
         ]);
         if (_disposed) return;
-        if (outcome == null) {
+        if (ready == null) {
           canStartBackup = false;
           startNext();
           continue;
         }
 
+        var outcome = ready;
+        // A mirror can finish during discovery of the preferred server's
+        // multilingual playlist. Keep that mirror ready for decoder fallback.
+        if (waitForMenu && ready.media != null && ready.attempt.audioLabels.length < 2 &&
+            ready.attempt.server != servers.first) {
+          final primary = running.entries.where((e) => e.key.server == servers.first).firstOrNull;
+          if (primary != null) {
+            final preferred = await Future.any<_MayaCinemaAttemptResult?>([
+              primary.value,
+              Future<_MayaCinemaAttemptResult?>.delayed(const Duration(seconds: 6), () => null),
+            ]);
+            if (_disposed) return;
+            if (preferred != null && preferred.media != null) outcome = preferred;
+          }
+        }
         final attempt = outcome.attempt;
         running.remove(attempt);
         final server = attempt.server;

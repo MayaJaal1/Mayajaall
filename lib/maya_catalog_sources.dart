@@ -25,7 +25,11 @@ class MayaContentLanguage {
   };
   static String code(String raw) {
     final value = raw.toLowerCase().trim().split(RegExp('[-_]')).first;
-    for (final entry in aliases.entries) { if (entry.value.contains(value)) return entry.key; }
+    for (final entry in aliases.entries) {
+      if (entry.value.contains(value) || names[entry.key]?.toLowerCase() == value) return entry.key;
+    }
+    const iso = {'mar':'mr','pan':'pa','guj':'gu'};
+    if (iso.containsKey(value)) return iso[value]!;
     return '';
   }
   static List<String> detect(String metadata) => aliases.entries.where((entry) =>

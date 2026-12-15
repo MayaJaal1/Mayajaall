@@ -1,8 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/main.dart';
+import 'package:mayajaal/maya_catalog_data.dart';
 
 void main() {
+  test('localized audio names and language tags resolve to the same track', () {
+    for (final entry in MayaContentLanguage.names.entries) {
+      expect(MayaContentLanguage.code(entry.value), entry.key);
+    }
+    for (final entry in const {'guj':'gu','pan':'pa','mar':'mr','hi-IN':'hi','ta_IN':'ta'}.entries) {
+      expect(MayaContentLanguage.code(entry.key), entry.value);
+    }
+    expect(MayaContentLanguage.code('und'), isEmpty);
+  });
   testWidgets('website audio menu selects an exact label and forgets the previous title', (tester) async {
     var labels = ['हिन्दी', 'தமிழ்'];
     var selection = '';
