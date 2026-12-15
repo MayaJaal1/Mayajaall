@@ -306,7 +306,8 @@ class MayaCatalogProviders {
         final context = _clean([
           own, link.attributes['title'], link.attributes['aria-label'],
           link.attributes['data-quality'], link.attributes['data-size'],
-          if (row != null && row.querySelectorAll('a[href]').length == 1) row.text,
+          if (row != null && row.querySelectorAll('a[href]').length == 1)
+            row.querySelectorAll('th,td').map((cell) => cell.text).join(' '),
           if (direct(target)) target.pathSegments.last.replaceAll('_',' '),
         ].whereType<String>().join(' '));
         final qualities = downloadQualities(context);
