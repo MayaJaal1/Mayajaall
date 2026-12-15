@@ -336,6 +336,16 @@ class MayaCinemaSession with WidgetsBindingObserver {
   Future<void> _race(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String key, {MayaCatalogServer? refresh}) async {
     final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
     var queue = servers.iterator;
+    // When every primary source lacks the requested language, give the
+    // website audio menu one fresh attempt before accepting unnamed audio.
+    if (refresh == null && _failedIndices.isEmpty) {
+      for (final server in servers) {
+        if (server != null && server.name.toLowerCase() == 'gd mirror') {
+          refresh = server;
+          break;
+        }
+      }
+    }
     final pending = <MayaCinemaSession, Future<MayaCinemaSession>>{};
     MayaCinemaSession? fallback;
     Object? failure;
@@ -431,6 +441,13 @@ class MayaCinemaSession with WidgetsBindingObserver {
     } finally {
       for (final child in _probes.toList()) { discard(child); }
     }
+  }
+  Future<bool> confirmsLanguage(String code) async {
+    final tracks = await MayaNativeMediaTracks.audio(_controller?.videoPlayerController?.textureId);
+    return !_disposed && code.isNotEmpty && tracks.any((t) => t.selected &&
+        (MayaContentLanguage.code(t.language) == code || MayaContentLanguage.code(t.label)==code ||
+        (tracks.length==1 && MayaContentLanguage.code(t.language).isEmpty &&
+         MayaContentLanguage.code(activeAudio)==code)));
   }
   bool _preferredReady = false;
   int _trackCount = 0;
@@ -659,7 +676,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
       final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
-          ? const [104, 36, 88, 60][rank]
+          ? const [104, 32, 88, 80][rank]
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));

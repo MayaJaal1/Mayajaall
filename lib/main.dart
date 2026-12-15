@@ -15247,10 +15247,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   String _premiereQualityLabel(Map<String,dynamic> row)=>(row['quality']?.toString()??'').isNotEmpty?row['quality'].toString():'Original';
   MayaCinemaSession? _pendingSiteAudio;
 
-  Future<void> _switchSiteAudio(String label) async {
+  Future<void> _switchSiteAudio(String label, {bool backup=false}) async {
     final old = _cinemaSession;
     if (!_cinema || old == null || _qualityChanging || _switchingEpisode ||
-        _pendingSiteAudio != null || !old.audioLabels.contains(label)) return;
+        _pendingSiteAudio != null || (!backup && !old.audioLabels.contains(label))) return;
     final attempt = _playbackAttempt;
     final code = _mayaAudioCode('', label);
     MayaCinemaSession? next;
@@ -15259,12 +15259,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     messenger.showSnackBar(SnackBar(content: Text('Loading audio · $label'),
         duration: const Duration(seconds: 2)));
     try {
-      next = old.withAudio(label, code);
+      next = backup ? old.nextServer(code) : old.withAudio(label, code);
+      if (next == null) throw StateError('No alternate source');
       _pendingSiteAudio = next;
-      final media = await next.media.timeout(const Duration(seconds: 45));
+      final media = await next.media.timeout(Duration(seconds: backup ? 95 : 45));
+      if (backup && !await next.confirmsLanguage(code)) throw StateError('Unconfirmed audio');
       if (!mounted || covered || attempt != _playbackAttempt ||
           !identical(old, _cinemaSession)) return;
-      if (next.activeAudio != label || media.url == old.resolved?.url) {
+      if (!backup && (next.activeAudio != label || media.url == old.resolved?.url)) {
         throw StateError('No confirmed alternate stream');
       }
       final resume = _position;
@@ -15344,6 +15346,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       onOriginalPlayer: original == null ? null : () => unawaited(_openOriginalPlayer(original)),
       siteLabels: session?.audioLabels ?? const [],
       activeSiteLabel: session?.activeAudio ?? '',
+      onBackupAudio: session?.detail?.title.uri.host == 'm1.multimovies.bar'
+          ? (code) => unawaited(_switchSiteAudio(code,backup:true)) : null,
       onSiteAudio: (label) => unawaited(_switchSiteAudio(label)),
       onAudioChanged:(code){
     if (!mounted) return;

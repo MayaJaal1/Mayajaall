@@ -56,14 +56,18 @@ void main() {
         expect(tracks,isNotEmpty);
         await checkPlay(c);
       } else {
-        final label = session.audioLabels.firstWhere((s)=>MayaContentLanguage.code(s)==lang);
-        final next=session.withAudio(label,lang);
+        final labelsForLanguage = session.audioLabels.where((s)=>MayaContentLanguage.code(s)==lang);
+        final site = labelsForLanguage.length == 1 && labelsForLanguage.single != session.activeAudio;
+        final next = site ? session.withAudio(labelsForLanguage.single,lang) : session.nextServer(lang);
+        if (next == null) throw StateError('Missing requested language');
         addTearDown(next.dispose);
         final alternate=await prepare(next);
-        expect(next.activeAudio,label);
-        expect(next.resolved?.url,isNot(session.resolved?.url));
+        if (site) {
+          expect(next.activeAudio,labelsForLanguage.single);
+          expect(next.resolved?.url,isNot(session.resolved?.url));
+        }
         final changed = await MayaNativeMediaTracks.audio(alternate.videoPlayerController?.textureId);
-        expect(changed.any((t)=>t.selected && (code(t)==lang || (changed.length==1 && code(t).isEmpty))),isTrue);
+        expect(changed.any((t)=>t.selected && (code(t)==lang || (site && changed.length==1 && code(t).isEmpty))),isTrue);
         await checkPlay(alternate);
       }
       debugPrint('AUDIO_CHECK ${movie.key} confirmed $lang');

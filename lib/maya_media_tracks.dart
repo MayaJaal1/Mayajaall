@@ -83,8 +83,12 @@ class MayaNativeMediaTracks {
   }
   static Future<bool> selectVerified(int? textureId, MayaNativeAudioTrack track) async {
     if (textureId == null || !await select(textureId, track)) return false;
-    return confirm(textureId, (candidate) => candidate.key == track.key &&
-        candidate.language == track.language && candidate.label == track.label);
+    bool matches(MayaNativeAudioTrack candidate) => candidate.key == track.key &&
+        candidate.language == track.language && candidate.label == track.label;
+    if (await confirm(textureId, matches)) return true;
+    final current = await audio(textureId, quick:true);
+    if (!current.any(matches) || !await select(textureId,track)) return false;
+    return confirm(textureId,matches);
   }
 
   static Future<bool> confirm(int textureId, bool Function(MayaNativeAudioTrack) matches) async {

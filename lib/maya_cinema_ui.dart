@@ -163,7 +163,7 @@ Widget _mayaPlaybackChoice({required String title, String? subtitle, required bo
 
 Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerController? controller,{ValueChanged<String>? onAudioChanged,
     List<String> siteLabels = const [], String activeSiteLabel = '',
-    ValueChanged<String>? onSiteAudio, VoidCallback? onOriginalPlayer}) async {
+    ValueChanged<String>? onBackupAudio, ValueChanged<String>? onSiteAudio, VoidCallback? onOriginalPlayer}) async {
   if (_mayaLanguageSheetOpen) return;
   _mayaLanguageSheetOpen = true;
   try {
@@ -321,7 +321,12 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                               requested.isNotEmpty && _mayaAudioCode('',l)==requested).toList();
                           if (!sheet.mounted || controller?.videoPlayerController?.textureId != texture) return;
                           if (alternatives.length != 1 || onSiteAudio == null ||
-                              alternatives.single == activeSiteLabel) throw StateError('Selection failed');
+                              alternatives.single == activeSiteLabel) {
+                            if (requested.isEmpty || onBackupAudio == null) throw StateError('Selection failed');
+                            Navigator.of(sheet).pop();
+                            onBackupAudio(requested);
+                            return;
+                          }
                           Navigator.of(sheet).pop();
                           onSiteAudio(alternatives.single);
                           return;
