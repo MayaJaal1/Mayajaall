@@ -221,7 +221,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       MayaCatalogDetail original;
       var hasOriginal = true;
       try {
-        original = await repository.libraryDetail(source);
+        original = await repository.libraryDetail(source,
+            force: source.host == 'ghostflix.st' && allowSlowerServers);
       } catch (_) {
         final remembered = await repository.rememberedDetail(source);
         if (remembered == null) rethrow;
@@ -328,7 +329,59 @@ class MayaCinemaSession with WidgetsBindingObserver {
     for (final client in _nineClients) { client.close(); }
     _nineClients.clear();
   }
+  List<MayaNativeAudioTrack> preparedTracks = const [];
+  final _ghostClients = <http.Client>{};
+  void _stopGhostChecks() {
+    for (final client in _ghostClients) { client.close(); }
+    _ghostClients.clear();
+  }
+  Future<bool> _ghostFiles(MayaCatalogDetail data) async {
+    final links = <Uri>{
+      for (final server in data.servers) if (server.direct) server.uri,
+      for (final file in data.downloads) file.uri,
+    }.iterator;
+    final pending = <Uri,Future<(Uri,MayaCinemaMedia?)>>{};
+    Future<(Uri,MayaCinemaMedia?)> check(Uri uri) async {
+      final client = http.Client();
+      _ghostClients.add(client);
+      try {
+        final media = await MayaCinemaLinkResolver.resolve([uri],source:data.title.uri,client:client)
+            .timeout(const Duration(seconds:9));
+        return (uri,media);
+      } catch (_) {
+        return (uri,null);
+      } finally {
+        if (_ghostClients.remove(client)) client.close();
+      }
+    }
+    try {
+      final seen = <Uri>{};
+      while (!_disposed) {
+        while (pending.length<3 && links.moveNext()) {
+          pending[links.current] = check(links.current);
+        }
+        if (pending.isEmpty) break;
+        final (link,media) = await Future.any(pending.values);
+        pending.remove(link);
+        if (_disposed || media == null || !seen.add(media.url)) continue;
+        try {
+          await _resolved(media);
+          return true;
+        } catch (_) {
+          if (!_disposed) status.value = 'Checking another quality…';
+        }
+      }
+      return false;
+    } finally { _stopGhostChecks(); }
+  }
   Future<void> _attempt(MayaCatalogDetail data) async {
+      if (data.title.uri.host == 'ghostflix.st') {
+        if (await _ghostFiles(data) || _disposed) return;
+        if (!data.browserPlayback) {
+          throw const MayaCinemaSourceException('No playable file is available for this title.');
+        }
+        return _attemptBrowser(data,[null],MayaCinemaEpisodes.identity(data.title.uri));
+      }
       if (data.title.uri.host == '9xflix.review' && !data.browserPlayback && data.downloads.isNotEmpty) {
         return _tryNineFiles(data);
       }
@@ -722,7 +775,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final timeoutSeconds = !fast ? 20 : hasNamedAudio ? 30 :
         data!.servers.any((s)=>_rank(s.name)<3) ? 16 : 9;
     await preparing.timeout(Duration(seconds:timeoutSeconds));
-    if (!_disposed && data != null && (data.title.uri.host == '9xflix.review' ||
+    if (!_disposed && data != null && (data.title.uri.host == '9xflix.review' || data.title.uri.host == 'ghostflix.st' ||
         (_multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length)))) {
       status.value = 'Checking audio…';
       final id = controller.videoPlayerController?.textureId;
@@ -733,6 +786,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
       final tracks = await MayaNativeMediaTracks.audio(id,quick:true);
       if (_disposed) return;
+      if (data.title.uri.host == 'ghostflix.st') preparedTracks = List.unmodifiable(tracks);
       for (final track in tracks) {
         if (wanted.isEmpty || (MayaContentLanguage.code(track.language) != wanted &&
             MayaContentLanguage.code(track.label) != wanted)) continue;
@@ -764,6 +818,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     if (_disposed) return;_disposed=true;
     WidgetsBinding.instance.removeObserver(this);
     _closeNineFiles();
+    _stopGhostChecks();
     _fail(const MayaCinemaSourceException('Video preparation closed.'));
     _controller?.dispose(forceDispose:true);_controller=null;
     unawaited(_cancelServerAttempts());

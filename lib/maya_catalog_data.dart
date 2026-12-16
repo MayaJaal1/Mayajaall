@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'maya_playback_sources.dart';
 
 part 'maya_catalog_sources.dart';
+part 'maya_ghost_catalog.dart';
 part 'maya_catalog_feed.dart';
 part 'maya_catalog_display.dart';
 part 'maya_catalog_library.dart';
@@ -404,6 +405,7 @@ class MayaCatalogRepository {
   final bool persist;
   final bool additionalSources;
   final bool requirePlaybackEvidence;
+  final _ghostIndex = _GhostIndex();
   static Future<String> Function(Uri)? renderDocument;
   final DateTime Function() now;
   final updates = StreamController<MayaCatalogPage>.broadcast();
@@ -435,7 +437,7 @@ class MayaCatalogRepository {
           requirePlaybackEvidence: requirePlaybackEvidence);
 
   Iterable<MayaCatalogProvider> get discoveryProviders => additionalSources
-      ? MayaCatalogProviders.all.where((source) => !requirePlaybackEvidence ||
+      ? MayaCatalogProviders.all.where((source) => source.host == _ghostHost || !requirePlaybackEvidence ||
           MayaPlaybackSources.hasRecentStarts(MayaCatalogSource.siteHost(source.host)))
       : const [];
 

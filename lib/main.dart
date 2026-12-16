@@ -7949,6 +7949,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   String _videoSize = '';
   String _previewQuality='',_previewDuration='',_previewLanguage='';
+  bool get _ghostPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'ghostflix.st';
+  String _ghostTracks='', _ghostFormats='';
   String _videoAge = '';
 
   String _thumbnailUrl = '';
@@ -8235,6 +8237,13 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         final measured = _cinemaSizeText(media,session.previewController);
         if (!_isNinePost || measured.isNotEmpty) _videoSize = measured;
         if (_videoSize.isEmpty && !_isNinePost) _videoSize = 'Size unavailable';
+        if (_ghostPreview) {
+          _ghostTracks = _cinemaAudioText(session.preparedTracks,session.audioLabels);
+          final duration = session.previewController?.videoPlayerController?.value.duration;
+          if (duration != null && duration > Duration.zero) {
+            _previewDuration = duration.toString().split('.').first;
+          }
+        }
         if (size != null && size.isFinite && !size.isEmpty) {
           _previewQuality = '${math.min(size.width, size.height).round()}p';
         }
@@ -8270,6 +8279,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
             _previewQuality = RegExp(r'\b(?:\d{3,4}p|4k)\b',caseSensitive:false)
                 .allMatches(labels).map((m)=>m[0]!).toSet().join(' · ');
           }
+        }
+        if (_ghostPreview) {
+          _ghostFormats = detail.servers.map((s)=>s.name).where((v)=>!v.startsWith('Source ')).toSet().join('  •  ');
         }
         if (widget.initialTitle.isEmpty) _videoTitle = detail.title.title;
         if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster;
@@ -8762,6 +8774,16 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   const SizedBox(height:4),
                   Text(fact.value,style:const TextStyle(color:Colors.white,height:1.35)),
                 ],
+              ],
+              if (_ghostPreview && _ghostFormats.isNotEmpty) ...[
+                const SizedBox(height:14),
+                Text('Available formats',style:Theme.of(context).textTheme.labelMedium),
+                Text(_ghostFormats),
+              ],
+              if (_ghostPreview && _ghostTracks.isNotEmpty) ...[
+                const SizedBox(height:14),
+                Text('Detected audio tracks',style:Theme.of(context).textTheme.labelMedium),
+                Text(_ghostTracks),
               ],
               if(_videoAge.isNotEmpty)...[const SizedBox(height:14),_previewDetailFact(Icons.calendar_today_outlined,'Uploaded',_videoAge)],
             ])),

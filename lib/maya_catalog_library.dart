@@ -22,6 +22,18 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
             episodes.episodes.isNotEmpty && episodes.episodes.every((e)=>e.season==20))return episodes;
       }catch(_){}
     }
+    if (source.host == _ghostHost && original.title.year.isEmpty &&
+        original.externalId.isEmpty && original.servers.isEmpty && !original.browserPlayback &&
+        original.episodes.isEmpty) {
+      final saved = await rememberedDetail(source);
+      if (saved != null && saved.title.kind == original.title.kind &&
+          name(_ghostName(saved.title.title)) == name(original.title.title)) {
+        return MayaCatalogDetail(title:MayaCatalogTitle(uri:source,title:original.title.title,
+          poster:original.title.poster.isEmpty?saved.title.poster:original.title.poster,
+          kind:original.title.kind,year:saved.title.year,languages:original.title.languages),
+          browserPlayback:false);
+      }
+    }
     if(primary || !needsEpisodes)return original;
     return await matchingDetail(original,source:source,requireEpisodes:needsEpisodes)??original;
   }
