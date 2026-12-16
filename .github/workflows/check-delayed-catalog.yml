@@ -1,0 +1,20 @@
+name: Check GhostFlix preview
+on:
+  push:
+    branches: [check/ghostflix-delayed-page]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.29.0
+      - run: flutter pub get
+      - run: flutter test test/ghost_catalog_test.dart test/cinemalux_download_preview_test.dart test/nineflix_detail_test.dart test/maya_catalog_renderer_test.dart test/maya_catalog_fallback_test.dart --reporter expanded
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
