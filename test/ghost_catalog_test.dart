@@ -39,13 +39,14 @@ void main() {
   });
   test('Discovery needs no prior playback and follows the actual second page once', () async {
     final paths=<String>[];
-    final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,requirePlaybackEvidence:true,
+    final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,requirePlaybackEvidence:true,includeGhostCatalog:true,
       client:MockClient((request) async {
         if (request.url.host!='ghostflix.st') return http.Response('No results',200);
         paths.add(request.url.toString());
         return http.Response(request.url.hasQuery ? '<a href="/movie/2">Two</a>' :
           '<a href="/movie/1">One</a><a rel="next" href="?page=second">Next</a>',200);
       }));
+    expect(MayaCatalogRepository.shared.includeGhostCatalog,isTrue);
     expect(repo.discoveryHosts,contains('ghostflix.st'));
     await repo.watchPage(force:true).toList();
     await repo.watchPage(page:2,force:true).toList();

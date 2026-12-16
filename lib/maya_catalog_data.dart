@@ -389,7 +389,7 @@ class MayaCatalogParser {
 }
 
 class MayaCatalogRepository {
-  static final shared = MayaCatalogRepository(requirePlaybackEvidence: true);
+  static final shared = MayaCatalogRepository(requirePlaybackEvidence: true, includeGhostCatalog: true);
   static final _networkRepositories = <String, MayaCatalogRepository>{};
   static MayaCatalogRepository forProvider(String provider) {
     if (provider.isEmpty) return shared;
@@ -405,6 +405,9 @@ class MayaCatalogRepository {
   final bool persist;
   final bool additionalSources;
   final bool requirePlaybackEvidence;
+  // The combined app feed opts in. Strict playback-only feeds retain their
+  // existing rule for every host, including GhostFlix.
+  final bool includeGhostCatalog;
   final _ghostIndex = _GhostIndex();
   static Future<String> Function(Uri)? renderDocument;
   final DateTime Function() now;
@@ -425,7 +428,7 @@ class MayaCatalogRepository {
   Timer? _saveFeed;
   MayaCatalogRepository({
     http.Client? client, Uri? origin, this.persist = true, this.provider = '', DateTime Function()? clock,
-    bool? includeAdditionalSources, this.requirePlaybackEvidence = false,
+    bool? includeAdditionalSources, this.requirePlaybackEvidence = false, this.includeGhostCatalog = false,
   }) : _client = client ?? http.Client(),
        origin = origin ?? MayaCatalogSource.base,
        additionalSources = provider.isEmpty && (includeAdditionalSources ?? (client == null && origin == null)),
@@ -434,10 +437,10 @@ class MayaCatalogRepository {
   MayaCatalogRepository withProvider(String value) => value == provider ? this :
       MayaCatalogRepository(client: _client, origin: origin, persist: persist,
           clock: now, provider: value, includeAdditionalSources: additionalSources,
-          requirePlaybackEvidence: requirePlaybackEvidence);
+          requirePlaybackEvidence: requirePlaybackEvidence, includeGhostCatalog: includeGhostCatalog);
 
   Iterable<MayaCatalogProvider> get discoveryProviders => additionalSources
-      ? MayaCatalogProviders.all.where((source) => source.host == _ghostHost || !requirePlaybackEvidence ||
+      ? MayaCatalogProviders.all.where((source) => (includeGhostCatalog && source.host == _ghostHost) || !requirePlaybackEvidence ||
           MayaPlaybackSources.hasRecentStarts(MayaCatalogSource.siteHost(source.host)))
       : const [];
 
