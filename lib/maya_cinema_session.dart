@@ -283,7 +283,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (_disposed) return;
 
       status.value = 'Checking another source for this title…';
-      final hosts = MayaPlaybackSources.preferred(repository.discoveryHosts)
+      final hosts = MayaPlaybackSources.preferred({
+        ...repository.discoveryHosts,
+        if (cinegram && original.externalId.isNotEmpty && repository.additionalSources) 'nightflix.st',
+      })
           .where((host)=>match==null || host!=repository.origin.host)
           .where((host) => !tried.contains(host) &&
               host != MayaCatalogSource.siteHost(original.title.uri.host));
@@ -480,6 +483,11 @@ class MayaCinemaSession with WidgetsBindingObserver {
           throw rejectedFile ?? const MayaCinemaSourceException('A playable file is not available for this title right now.');
         }
       }
+      if (source.host=='cinegram.tv' && data.title.uri.host=='7reels.cc') {
+        // Use advertised controls only and try one decoder at a time.
+        const priority=[3,1,4,5,0,2];
+        choices.sort((a,b)=>priority.indexOf(a.index).compareTo(priority.indexOf(b.index)));
+      }
       final attempts = choices.isEmpty ? <MayaCatalogServer?>[null] : choices.cast<MayaCatalogServer?>();
       await _attemptBrowser(data, attempts, titleKey);
   }
@@ -496,7 +504,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
          MayaContentLanguage.code(activeAudio)==code)));
   }
   Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
-    final serial = _multi(data.title.uri);
+    final serial = _multi(data.title.uri) || source.host=='cinegram.tv';
     final seven = data.title.uri.host == '7reels.cc';
     final overlap = !serial && servers.length > 1 && (seven || MayaCatalogSource.sameOrigin(data.title.uri));
     final remaining = servers.iterator;
@@ -725,7 +733,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (found.isCompleted) { timer.cancel(); return; }
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
-      final limit = page.host=='cinegram.tv' ? (checking || allowSlowerServers ? 104 : 52) : _multi(data.title.uri) && _requestedLabel.isEmpty
+      final limit = source.host=='cinegram.tv' && page.host!='cinegram.tv' && !checking && !allowSlowerServers
+          ? 32 : page.host=='cinegram.tv' ? (checking || allowSlowerServers ? 104 : 52) : _multi(data.title.uri) && _requestedLabel.isEmpty
           ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
               ? 88 : const [56, 20, 64, 36][rank]))
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
@@ -806,7 +815,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final timeoutSeconds = !fast ? 20 : hasNamedAudio ? 30 :
         data!.servers.any((s)=>_rank(s.name)<3) ? 16 : 9;
     await preparing.timeout(Duration(seconds:timeoutSeconds));
-    if (!_disposed && data != null && (data.title.uri.host == 'cinegram.tv' || data.title.uri.host == '7reels.cc' || data.title.uri.host == '9xflix.review' || data.title.uri.host == 'ghostflix.st' ||
+    if (!_disposed && data != null && (source.host=='cinegram.tv' || data.title.uri.host == 'cinegram.tv' || data.title.uri.host == '7reels.cc' || data.title.uri.host == '9xflix.review' || data.title.uri.host == 'ghostflix.st' ||
         (_multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length)))) {
       status.value = 'Checking audio…';
       final id = controller.videoPlayerController?.textureId;
@@ -817,7 +826,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
       final tracks = await MayaNativeMediaTracks.audio(id,quick:true);
       if (_disposed) return;
-      if (const {'ghostflix.st','7reels.cc','cinegram.tv'}.contains(data.title.uri.host)) preparedTracks = List.unmodifiable(tracks);
+      if (source.host=='cinegram.tv' || const {'ghostflix.st','7reels.cc','cinegram.tv'}.contains(data.title.uri.host)) preparedTracks = List.unmodifiable(tracks);
       for (final track in tracks) {
         if (wanted.isEmpty || (MayaContentLanguage.code(track.language) != wanted &&
             MayaContentLanguage.code(track.label) != wanted)) continue;

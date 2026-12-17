@@ -97,12 +97,15 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         (episode != null ? original.selectedSeason : null);
     if (source.path.startsWith('/episodes/') && (season == null || episode == null)) return;
     final query = title.title.replaceAll(RegExp(r'\b(?:19|20)\d{2}\b'), '').trim();
-    final hosts = MayaPlaybackSources.preferred(discoveryHosts).where((host) =>
+    final hosts = MayaPlaybackSources.preferred({
+      ...discoveryHosts,
+      if (title.uri.host=='cinegram.tv' && original.externalId.isNotEmpty && additionalSources && onlyHost=='nightflix.st') 'nightflix.st',
+    }).where((host) =>
         host != MayaCatalogSource.siteHost(title.uri.host) && !excludeHosts.contains(host) &&
         (onlyHost == null || host == onlyHost));
     for (final host in hosts) {
       final candidates = <Uri, MayaCatalogTitle>{};
-      if (title.uri.host=='cinegram.tv' && host=='7reels.cc' &&
+      if (title.uri.host=='cinegram.tv' && const {'7reels.cc','nightflix.st'}.contains(host) &&
           RegExp(r'^[1-9]\d{0,10}$').hasMatch(original.externalId)) {
         final target=Uri.https(host,'/${title.kind==MayaCatalogKind.series?"tv":"movie"}/${original.externalId}');
         candidates[target]=MayaCatalogTitle(uri:target,title:title.title,kind:title.kind,year:title.year);
@@ -112,7 +115,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
       for (final candidate in _localTitles.values.where((t) => MayaCatalogSource.siteHost(t.uri.host) == host && sameTitle(t)).take(3)) {
         candidates[candidate.uri] = candidate;
       }
-      if (candidates.length < 3 && !(host=="7reels.cc" && candidates.isNotEmpty && title.uri.host=="cinegram.tv")) {
+      if (candidates.length < 3 && !(const {'7reels.cc','nightflix.st'}.contains(host) && candidates.isNotEmpty && title.uri.host=="cinegram.tv")) {
         try {
           final address = MayaCatalogSource.catalogUri(kind: title.kind, query: query, origin: origin);
           final provider = MayaCatalogProviders.forUri(Uri.https(host));

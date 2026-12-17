@@ -459,7 +459,7 @@ class MayaCatalogProviders {
       selectedSeason:uri.host=='9xflix.review' && requestedSeason==null && seasons.isNotEmpty?seasons.last:selectedSeason,
       servers: servers, downloads: lux ? downloads.where((d) =>
           !d.uri.path.toLowerCase().endsWith('.m3u8') && d.uri != uri).toList() : downloads,
-      externalId:uri.host=='7reels.cc'?uri.pathSegments[1]:uri.host=='cinegram.tv'?(doc.querySelector('.episode[data-tmdbid]')?.attributes['data-tmdbid']??
+      externalId:uri.host=='nightflix.st'?uri.pathSegments.last:uri.host=='7reels.cc'?uri.pathSegments[1]:uri.host=='cinegram.tv'?(doc.querySelector('.episode[data-tmdbid]')?.attributes['data-tmdbid']??
         RegExp(r'''["']t["']\s*:\s*["'](\d+)["']''').firstMatch(source)?.group(1)??''):'',
       browserPlayback: (uri.host == '7reels.cc' && servers.any((s) => !s.direct)) || uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
   }
