@@ -8253,7 +8253,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         if (!_isNinePost || measured.isNotEmpty) _videoSize = measured;
         if (_videoSize.isEmpty && !_isNinePost) _videoSize = 'Size unavailable';
         if (_ghostPreview || _cinegramPreview || _sevenPreview) {
-          _detectedPreviewTracks = _sevenPreview
+          _detectedPreviewTracks = _sevenPreview || _ghostPreview
               ? _sevenAudioText(session.preparedTracks, session.audioLabels)
               : _cinemaAudioText(session.preparedTracks,session.audioLabels);
           final duration = session.previewController?.videoPlayerController?.value.duration;
@@ -8269,7 +8269,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               ? '${media.duration.inMinutes} min' : '${media.duration.inSeconds} sec';
         }
       });
-      if (_sevenPreview) {
+      if (_sevenPreview || _ghostPreview) {
         final controller = session.previewController;
         final id = controller?.videoPlayerController?.textureId;
         if (id == null) return;
@@ -8293,10 +8293,20 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   Future<void> _loadCinemaPreview() async {
     try {
-      final detail = await MayaCatalogRepository.shared.detail(Uri.parse(widget.targetUrl));
+      final uri = Uri.parse(widget.targetUrl);
+      final card = MayaCatalogRepository.shared.displayCard(uri);
+      if (card != null && mounted) {
+        setState(() {
+          if (widget.initialTitle.isEmpty || widget.initialTitle == 'Cinema') _videoTitle = card.title;
+          if (_thumbnailUrl.isEmpty) _thumbnailUrl = card.poster;
+          _channelPostYear = card.year;
+          _previewLanguage = card.languages.map((code)=>MayaContentLanguage.names[code]??code).join(' / ');
+        });
+      }
+      final detail = await MayaCatalogRepository.shared.detail(uri);
       if (!mounted) return;
       setState(() {
-        _channelPostYear = detail.title.year;
+        if (detail.title.year.isNotEmpty) _channelPostYear = detail.title.year;
         if (_isNinePost) {
           _ninePost = detail;
           final labels = detail.downloads.map((d)=>d.label).join(' ');
@@ -8312,8 +8322,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         if (_ghostPreview) {
           _ghostFormats = detail.servers.map((s)=>s.name).where((v)=>!v.startsWith('Source ')).toSet().join('  •  ');
         }
-        if (widget.initialTitle.isEmpty) _videoTitle = detail.title.title;
-        if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster;
+        if (_thumbnailUrl.isEmpty) {
+          _thumbnailUrl = MayaCatalogRepository.shared.displayCard(Uri.parse(widget.targetUrl))?.poster ?? '';
+        }
+        if (widget.initialTitle.isEmpty || widget.initialTitle == 'Cinema') _videoTitle = detail.title.title;
+        if (_thumbnailUrl.isEmpty) _thumbnailUrl = detail.title.poster.isNotEmpty ? detail.title.poster : detail.backdrop;
         if (_previewQuality.isEmpty) _previewQuality = detail.quality;
         if (_luxDownload) {
           final labels = detail.downloads.map((d) => d.label).join(' ');
@@ -8324,7 +8337,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         }
         if (detail.runtime.isNotEmpty && (!_sevenPreview || _previewDuration.isEmpty)) _previewDuration = detail.runtime;
         final languages=detail.title.languages.map((code)=>MayaContentLanguage.names[code]??code).join(' / ');
-        _previewLanguage=detail.language.isNotEmpty?detail.language:languages;
+        if (detail.language.isNotEmpty || languages.isNotEmpty) {
+          _previewLanguage=detail.language.isNotEmpty?detail.language:languages;
+        }
       });
     } catch (_) {
       // The next page offers source retry; metadata failure never invents a stream.
@@ -11840,7 +11855,7 @@ class _SavedVideosScreenState extends State<SavedVideosScreen> {
                         Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (_) => _mayaPlaybackEntry(url),
+                            builder: (_) => _mayaPlaybackEntry(url, record: item),
                           ),
                         ).then((_) => _loadSaved());
                       },
@@ -12128,7 +12143,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (_) => _mayaPlaybackEntry(url),
+                            builder: (_) => _mayaPlaybackEntry(url, record: item),
                           ),
                         ).then((_) => _loadHistory());
                       },
@@ -12737,7 +12752,7 @@ Duration _mayaSourceDuration(dynamic seconds, [String label = '']) {
       : Duration.zero;
 }
 
-Widget _mayaPlaybackEntry(String source) {
+Widget _mayaPlaybackEntry(String source, {Map<dynamic,dynamic>? record}) {
   final local = Uri.tryParse(source);
   if(MayaTelegramUi.parseHistoryReference(local)!=null){
     final uid=FirebaseAuth.instance.currentUser?.uid;
@@ -12749,7 +12764,13 @@ Widget _mayaPlaybackEntry(String source) {
     return _mayaLinkScreen(source);
   }
   if (MayaCatalogSource.isWatchUri(local)) {
-    return MayaCatalogDetailScreen(source: local!);
+    final name = record?['title']?.toString().trim() ?? '';
+    final poster = record == null ? '' : _storedVideoThumbnail(record);
+    return MayaCatalogDetailScreen(source: local!, initialTitle:
+        name.isEmpty || name == 'Cinema' || name == 'null' ? null :
+        MayaCatalogTitle(uri: local!, title: name, kind: MayaCatalogProviders.kind(local!),
+            poster: poster.startsWith('https://') ? poster : ''),
+        savedArtwork: poster);
   }
   if (local != null && _mayaChannelId(local) != null) {
     if ((local.queryParameters['post'] ?? '').isNotEmpty)
@@ -12897,7 +12918,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final session = _cinemaSession;
       final media = session?.resolved;
       setState(() {
-        if (session != null && session.detail?.title.uri.host == '7reels.cc') {
+        if (session != null && (session.detail?.title.uri.host == '7reels.cc' || session.source.host == 'ghostflix.st')) {
           if (tracks.isNotEmpty) _cinemaAudioSummary = _sevenAudioText(tracks, session.audioLabels);
         } else {
           _cinemaAudioSummary = _cinemaAudioText(tracks, session?.audioLabels ?? const []);
@@ -14180,7 +14201,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _playbackFormat = media.format;
         _sourceDuration = media.duration;
         _videoSize = _cinemaSizeText(media,session.previewController);
-        _cinemaAudioSummary = resolvedSource?.host == '7reels.cc'
+        _cinemaAudioSummary = resolvedSource?.host == '7reels.cc' || session.source.host == 'ghostflix.st'
             ? _sevenAudioText(session.preparedTracks, session.audioLabels) : '';
         bufferedCinema = await session.takeController();
         if (!mounted || attempt != _playbackAttempt) { bufferedCinema?.dispose(forceDispose:true); return; }
@@ -16207,7 +16228,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                       if (source.isNotEmpty)
                         Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (_) => _mayaPlaybackEntry(source),
+                            builder: (_) => _mayaPlaybackEntry(source, record: item),
                           ),
                         );
                     },

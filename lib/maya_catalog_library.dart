@@ -5,8 +5,9 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
     .replaceAll(RegExp(r'[^a-z0-9\u0080-\uffff]+'),' ').trim();
   /// Resolve the same published title to a player catalog when an imported
   /// series only links season archives, or a source's embed is unavailable.
-  Future<MayaCatalogDetail> libraryDetail(Uri source,{bool force=false}) async {
-    final original=await detail(source,force:force);
+  Future<MayaCatalogDetail> libraryDetail(Uri source,{bool force=false, void Function(MayaCatalogDetail)? onMetadata}) async {
+    var original=await detail(source,force:force);
+    onMetadata?.call(original);
     final primary=MayaCatalogSource.sameOrigin(source,origin);
     final needsEpisodes=original.title.kind==MayaCatalogKind.series && original.episodes.isEmpty;
     // This supplied CinemaLux title is the Hindi S20 season folder. Its
@@ -23,15 +24,11 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
       }catch(_){}
     }
     if (source.host == _ghostHost && original.title.year.isEmpty &&
-        original.externalId.isEmpty && original.servers.isEmpty && !original.browserPlayback &&
-        original.episodes.isEmpty) {
+        original.externalId.isEmpty) {
       final saved = await rememberedDetail(source);
       if (saved != null && saved.title.kind == original.title.kind &&
           name(_ghostName(saved.title.title)) == name(original.title.title)) {
-        return MayaCatalogDetail(title:MayaCatalogTitle(uri:source,title:original.title.title,
-          poster:original.title.poster.isEmpty?saved.title.poster:original.title.poster,
-          kind:original.title.kind,year:saved.title.year,languages:original.title.languages),
-          browserPlayback:false);
+        original = original.withCard(saved.title);
       }
     }
     if(primary || !needsEpisodes)return original;
@@ -105,7 +102,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         (onlyHost == null || host == onlyHost));
     for (final host in hosts) {
       final candidates = <Uri, MayaCatalogTitle>{};
-      if (title.uri.host=='cinegram.tv' && const {'7reels.cc','nightflix.st'}.contains(host) &&
+      if (const {'cinegram.tv',_ghostHost}.contains(title.uri.host) && const {'7reels.cc','nightflix.st'}.contains(host) &&
           RegExp(r'^[1-9]\d{0,10}$').hasMatch(original.externalId)) {
         final target=Uri.https(host,'/${title.kind==MayaCatalogKind.series?"tv":"movie"}/${original.externalId}');
         candidates[target]=MayaCatalogTitle(uri:target,title:title.title,kind:title.kind,year:title.year);
@@ -115,7 +112,8 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
       for (final candidate in _localTitles.values.where((t) => MayaCatalogSource.siteHost(t.uri.host) == host && sameTitle(t)).take(3)) {
         candidates[candidate.uri] = candidate;
       }
-      if (candidates.length < 3 && !(const {'7reels.cc','nightflix.st'}.contains(host) && candidates.isNotEmpty && title.uri.host=="cinegram.tv")) {
+      if (candidates.length < 3 && !(const {'7reels.cc','nightflix.st'}.contains(host) && candidates.isNotEmpty && (title.uri.host=="cinegram.tv" ||
+          (title.uri.host==_ghostHost && original.externalId.isNotEmpty)))) {
         try {
           final address = MayaCatalogSource.catalogUri(kind: title.kind, query: query, origin: origin);
           final provider = MayaCatalogProviders.forUri(Uri.https(host));
@@ -132,7 +130,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         try {
           var alternative = await detail(candidate.uri).timeout(const Duration(seconds: 8));
           if (alternative.title.kind != title.kind) continue;
-          if (title.uri.host=='cinegram.tv' && name(alternative.title.title)!=titleKey) continue;
+          if (const {'cinegram.tv',_ghostHost}.contains(title.uri.host) && name(alternative.title.title)!=titleKey) continue;
           final year = alternative.title.year;
           final id = alternative.externalId;
           if (title.year.isNotEmpty && year.isNotEmpty && title.year != year) continue;

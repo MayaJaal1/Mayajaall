@@ -3,9 +3,10 @@ part of 'main.dart';
 class MayaCatalogDetailScreen extends StatefulWidget {
   final Uri source;
   final MayaCatalogTitle? initialTitle;
+  final String savedArtwork;
   final MayaCatalogRepository? repository;
   const MayaCatalogDetailScreen({
-    super.key, required this.source, this.initialTitle, this.repository,
+    super.key, required this.source, this.initialTitle, this.repository, this.savedArtwork = '',
   });
   @override
   State<MayaCatalogDetailScreen> createState() => _MayaCatalogDetailScreenState();
@@ -68,13 +69,23 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     final prefs=await SharedPreferences.getInstance();
     if(audio.isEmpty){await prefs.remove('maya_preferred_audio');}else{await prefs.setString('maya_preferred_audio',audio);}
   }
-  MayaCatalogTitle get _title => _detail?.title ?? widget.initialTitle ??
+  MayaCatalogTitle? _card;
+  MayaCatalogTitle get _title => _detail?.title.fillMissing(_card) ?? _card ??
       MayaCatalogTitle(uri: widget.source, title: 'Cinema');
   @override
   void initState() {
     super.initState();
+    final known = _repo.displayCard(widget.source);
+    _card = known?.fillMissing(widget.initialTitle) ?? widget.initialTitle;
     _load();
+    if (_card == null || _card!.poster.isEmpty || _card!.year.isEmpty) {
+      unawaited(_restoreCard());
+    }
     _readSaved();
+  }
+  Future<void> _restoreCard() async {
+    final card = await _repo.restoreCard(widget.source);
+    if (mounted && card != null) setState(() => _card = card.fillMissing(_card));
   }
   Future<void> _readSaved() async {
     final uid = MayaJaalAccount.cachedUid ?? 'guest';
@@ -88,7 +99,11 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
     setState(() { _loading = true; _error = ''; });
     try {
       final uri = changingSeason?MayaCatalogSource.seasonUri(_root,_season):widget.source;
-      final detail = await _repo.libraryDetail(uri, force: force);
+      final detail = await _repo.libraryDetail(uri, force: force, onMetadata: (info) {
+        if (mounted && generation == _generation && !changingSeason) {
+          setState(() => _detail = info);
+        }
+      });
       if (!mounted || generation != _generation) return;
       setState(() { _detail = detail;_resolvedRoot=Uri.parse(MayaWatchProgress.family(detail.title.uri)); _season = detail.selectedSeason; });
       rememberPlace();
@@ -135,7 +150,8 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
       if (!mounted) return;
       await Navigator.of(context).push<void>(MaterialPageRoute(
         builder: (_) => StreamPreviewScreen(
-          targetUrl: target.toString(), initialTitle: name, initialThumbnail: _title.poster,
+          targetUrl: target.toString(), initialTitle: name, initialThumbnail: _title.poster.isNotEmpty ? _title.poster :
+              (_detail?.backdrop.isNotEmpty == true ? _detail!.backdrop : widget.savedArtwork),
           channelPostPoster: widget.initialTitle?.poster ?? '',preferredAudio:_audio,
         ),
       ));
@@ -168,8 +184,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   Widget build(BuildContext context) {
     final data = _detail;
     final title = _title;
-    final poster = widget.initialTitle?.poster.isNotEmpty == true
-        ? widget.initialTitle!.poster : title.poster;
+    final poster = title.poster;
     return Scaffold(
       backgroundColor: AppThemes.kBg,
       appBar: AppBar(
@@ -210,7 +225,15 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
           padding: const EdgeInsets.only(bottom: 20),
           children: [
             SizedBox(height: 310, child: Stack(fit: StackFit.expand, children: [
-              _CinemaImage(url: data?.backdrop.isNotEmpty == true ? data!.backdrop : poster),
+              if (poster.isNotEmpty)
+                _CinemaImage(url: poster)
+              else if (widget.savedArtwork.isNotEmpty)
+                _MayaPoster(thumb:widget.savedArtwork,title:title.title)
+              else
+                const _CinemaImage(url: ''),
+              if (data != null && data.backdrop.isNotEmpty && data.backdrop != poster)
+                Image.network(data.backdrop, fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => const SizedBox.shrink()),
               const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
                 begin: Alignment.topCenter, end: Alignment.bottomCenter,
                 colors: [Color(0x22000000), AppThemes.kBg],

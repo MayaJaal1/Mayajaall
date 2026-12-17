@@ -559,7 +559,20 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
       try {
         final rendered = await renderer(page).timeout(const Duration(seconds: 9));
         final detail = MayaCatalogProviders.parseDetail(rendered,_redirectedUri(uri));
-        if (detail.browserPlayback || detail.servers.isNotEmpty || detail.episodes.isNotEmpty) return detail;
+        if (detail.browserPlayback || detail.servers.isNotEmpty || detail.episodes.isNotEmpty ||
+            detail.downloads.isNotEmpty || detail.title.year.isNotEmpty || detail.externalId.isNotEmpty) {
+          try {
+            final initial = MayaCatalogProviders.parseDetail(source,_redirectedUri(uri));
+            if (MayaCatalogLibrary.name(initial.title.title) == MayaCatalogLibrary.name(detail.title.title)) {
+              if (detail.title.year.isNotEmpty && initial.title.year.isNotEmpty &&
+                  detail.title.year != initial.title.year) return initial;
+              return detail.withCard(initial.title, fallbackId:initial.externalId);
+            }
+            if (!detail.browserPlayback && detail.servers.isEmpty && detail.downloads.isEmpty &&
+                detail.episodes.isEmpty) return initial;
+          } on MayaCatalogException { /* The initial JS shell had no title. */ }
+          return detail;
+        }
       } on Exception {
         // Keep the original poster, release date and external ID for matching.
       }

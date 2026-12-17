@@ -24,7 +24,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
         if (rows is! List) continue;
         for (final row in rows.whereType<Map>()) {
           final title = MayaCatalogTitle.fromJson(row,origin);
-          if (title!=null){_localTitles[title.uri.toString()] = title;_firstSeen.putIfAbsent(title.uri.toString(),()=>0);}
+          if (title!=null){_localTitles[title.uri.toString()] = title.fillMissing(_localTitles[title.uri.toString()]);_firstSeen.putIfAbsent(title.uri.toString(),()=>0);}
         }
       } catch (_) {}
     }
@@ -50,8 +50,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     for (final title in items) {
       final key = title.uri.toString();
       final cached = (previous ?? _localTitles)[key];
-      _localTitles[key] = cached?.isAnime == true && !title.isAnime
-          ? title.withMetadata(isAnime: true) : title;
+      _localTitles[key] = title.fillMissing(cached);
       if (_seenLoaded) _firstSeen.putIfAbsent(key, () => now().millisecondsSinceEpoch);
     }
     if(previous!=null)for(final row in previous.entries)_localTitles.putIfAbsent(row.key,()=>row.value);
