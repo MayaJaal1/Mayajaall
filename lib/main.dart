@@ -6618,7 +6618,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
-              MayaCinemaHomeShelf(active:widget.adsActive, title: 'New on MayaJaal'),
+              MayaCatalogShelf(active:widget.adsActive),
 
               // A separate sponsored slot below the stream URL input.
               MayaAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
@@ -9024,6 +9024,208 @@ bool mayaIsMultiMoviesHdPage(Uri uri) =>
     uri.port == 443 && uri.userInfo.isEmpty &&
     RegExp(r'^/movie/[1-9][0-9]*/[a-zA-Z0-9_-]+/?$').hasMatch(uri.path);
 
+
+// MultiMoviesHD is a separate website. Its pages never enter the native
+// MultiMovies resolver, provider rankings, or the legacy playback cache.
+class _HdMovies {
+  static final root = Uri.https('multimovieshd.com', '/');
+  static final updates = ValueNotifier<int>(0);
+  static final _byOwner = <String, Map<String, (DateTime, MayaCatalogTitle)>>{};
+  static bool doomsday(MayaCatalogTitle title) =>
+      title.uri.host == root.host && title.uri.pathSegments[1] == '1003596';
+
+  static List<MayaCatalogTitle> recent() {
+    final rows = _byOwner[FirebaseAuth.instance.currentUser?.uid];
+    if (rows == null) return [];
+    final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+    final titles = rows.values.where((row) => row.$1.isAfter(cutoff))
+        .map((row) => row.$2).toList().reversed;
+    return [...titles.where(doomsday), ...titles.where((t) => !doomsday(t))];
+  }
+
+  static void record(String uid, MayaCatalogTitle title) {
+    if (uid != FirebaseAuth.instance.currentUser?.uid || !_mayaAuthorized(uid)) return;
+    final rows = _byOwner.putIfAbsent(uid, () => {});
+    final id = title.uri.pathSegments[1];
+    rows.remove(id);
+    rows[id] = (DateTime.now(), title);
+    updates.value++;
+  }
+
+  static void open(BuildContext context, Uri page) {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => _mayaLinkScreen(page.toString())));
+  }
+}
+
+class _HdMoviePage extends StatefulWidget {
+  final Uri page;
+  const _HdMoviePage(this.page);
+  @override
+  State<_HdMoviePage> createState() => _HdMoviePageState();
+}
+
+class _HdMoviePageState extends State<_HdMoviePage>
+    with WidgetsBindingObserver, MayaPauseWhenCovered<_HdMoviePage> {
+  late final WebViewController web;
+  final owner = FirebaseAuth.instance.currentUser?.uid;
+  Timer? poll;
+  bool busy = false, stopped = false, failed = false, loading = true;
+  int epoch = 0;
+  String lastSource = '';
+  double lastTime = 0, advanced = 0;
+  Uri? lastPage;
+  final recorded = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    web = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(Colors.black)
+      ..setNavigationDelegate(NavigationDelegate(
+        onNavigationRequest: (r) {
+          if (r.url == 'about:blank') return NavigationDecision.navigate;
+          final u = Uri.tryParse(r.url);
+          if (u == null || !u.hasAuthority || u.scheme != 'https' ||
+              u.userInfo.isNotEmpty || u.port != 443 ||
+              (r.isMainFrame && u.host != _HdMovies.root.host)) {
+            return NavigationDecision.prevent;
+          }
+          return NavigationDecision.navigate;
+        },
+        onPageStarted: (_) {
+          epoch++;
+          lastSource = '';
+          advanced = 0;
+          if (mounted && !stopped) setState(() { loading = true; failed = false; });
+        },
+        onPageFinished: (_) {
+          if (mounted && !stopped) setState(() => loading = false);
+        },
+        onWebResourceError: (e) {
+          if (mounted && !stopped && e.isForMainFrame == true) {
+            setState(() { failed = true; loading = false; });
+          }
+        },
+      ))
+      ..loadRequest(widget.page);
+    poll = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(sample()));
+  }
+
+  // Read only the visible document's playback progress. No JS bridge, stream
+  // URLs, cookies, or access to embedded third-party documents.
+  static const probe = r'''(() => {
+    if (document.hidden) return '';
+    const players = [...document.querySelectorAll('video')].filter(v =>
+      !v.paused && !v.ended && !v.seeking && !v.error && v.readyState >= 2 &&
+      v.videoWidth > 0 && v.getBoundingClientRect().width >= 160 &&
+      v.getBoundingClientRect().height >= 90 && Number.isFinite(v.duration) &&
+      v.duration >= 1200 && v.playbackRate > 0 && v.playbackRate <= 2);
+    if (players.length !== 1) return '';
+    const v = players[0];
+    const meta = key => document.querySelector('meta[property="og:'+key+'"]')?.content || '';
+    const poster = meta('image') || v.poster;
+    const name = meta('title') || document.querySelector('h1')?.innerText;
+    if (!poster || !name) return '';
+    return JSON.stringify([location.href, name.slice(0,200), new URL(poster,location.href).href,
+      v.currentTime, v.duration, v.getVideoPlaybackQuality?.().totalVideoFrames || 0]);
+  })()''';
+  int lastFrames = 0;
+  Future<void> sample() async {
+    if (busy || !mounted || failed || loading || stopped || covered ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    final generation = epoch;
+    busy = true;
+    try {
+      final uri = Uri.tryParse(await web.currentUrl() ?? '');
+      if (uri == null || !mayaIsMultiMoviesHdPage(uri) || recorded.contains(uri.path)) {
+        lastSource = '';
+        return;
+      }
+      lastPage = uri;
+      final raw = await web.runJavaScriptReturningResult(probe);
+      if (!mounted || stopped || generation != epoch || covered) return;
+      dynamic data = jsonDecode(raw.toString());
+      if (data is String) data = jsonDecode(data);
+      if (data is! List || data.length != 6 || Uri.tryParse(data[0] as String) != uri) {
+        lastSource = '';
+        return;
+      }
+      final poster = _mediaLink(data[2] as String);
+      final name = (data[1] as String).trim();
+      if (poster == null || poster.port != 443 || name.isEmpty) return;
+      final source = uri.path + '|' + data[4].toString();
+      final time = (data[3] as num).toDouble();
+      final frames = (data[5] as num).toInt();
+      final delta = time - lastTime;
+      if (source != lastSource || delta <= 0 || delta > 2.5 || frames <= lastFrames) {
+        advanced = 0;
+      } else {
+        advanced += delta > 1 ? 1.0 : delta;
+      }
+      lastTime = time;
+      lastFrames = frames;
+      lastSource = source;
+      final uid = owner;
+      if (advanced >= 3 && uid != null && recorded.add(uri.path)) {
+        _HdMovies.record(uid, MayaCatalogTitle(
+          uri: Uri.https(uri.host, uri.path), title: name, poster: poster.toString()));
+      }
+    } catch (_) {
+      lastSource = '';
+    } finally {
+      busy = false;
+    }
+  }
+
+  @override
+  void pauseMedia() {
+    if (stopped) return;
+    stopped = true;
+    epoch++;
+    unawaited(web.loadRequest(Uri.parse('about:blank')).catchError((Object _) {}));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) pauseMedia();
+    if (state == AppLifecycleState.resumed && mounted && stopped) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    poll?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    pauseMedia();
+    super.dispose();
+  }
+
+  void load(Uri page) {
+    setState(() { stopped = false; loading = true; failed = false; lastPage = page; });
+    web.loadRequest(page);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.black,
+    appBar: AppBar(title: const Text('MultiMoviesHD'), actions: [
+      IconButton(tooltip: 'Browse MultiMoviesHD', icon: const Icon(Icons.home_outlined),
+        onPressed: () => load(_HdMovies.root)),
+      IconButton(tooltip: 'Reload', icon: const Icon(Icons.refresh),
+        onPressed: () => load(lastPage ?? widget.page)),
+    ]),
+    body: SafeArea(child: Column(children: [
+      if (loading && !failed && !stopped) const LinearProgressIndicator(),
+      Expanded(child: failed || stopped
+        ? Center(child: TextButton(onPressed: () => load(lastPage ?? widget.page),
+            child: const Text('Reload MultiMoviesHD')))
+        : WebViewWidget(controller: web)),
+    ])),
+  );
+}
+
 bool mayaTelegramCanOpenLink(Uri target) {
   if(target.scheme!='https'||target.userInfo.isNotEmpty||target.port!=443)return false;
   return mayaIsMultiMoviesHdPage(target)||_mayaCatalogShareId(target)!=null||_mayaChannelId(target)!=null||
@@ -9048,8 +9250,8 @@ Widget _mayaLinkScreen(String target) {
     return const _MayaProtectedRouteRedirect();
   }
   final uri = Uri.tryParse(target);
-  if (uri != null && mayaIsMultiMoviesHdPage(uri)) {
-    return _MayaOriginalMovie(title: uri);
+  if (uri != null && (uri == _HdMovies.root || mayaIsMultiMoviesHdPage(uri))) {
+    return _HdMoviePage(uri);
   }
   final referralId = _mayaCatalogShareId(uri);
   if (referralId != null) return _MayaCatalogReferralEntry(id: referralId);
