@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'maya_catalog_data.dart' show MayaCatalogProviders;
 
 /// Adapt the source's normal playback controls to the app's full-screen surface.
 /// The source page stays loaded, preserving its normal iframe origin and session.
 String mayaCinemaPlayerScript(Uri source, int? serverIndex) => _playerScript
+    .replaceFirst('__SEVEN_NAMES__', jsonEncode(MayaCatalogProviders.sevenServers))
     .replaceAll('__MAYA_ORIGIN__', jsonEncode(source.origin))
     .replaceAll('__MAYA_SEASON__', (int.tryParse(source.queryParameters['season']??source.queryParameters['s']??'')??1).toString())
     .replaceAll('__MAYA_EPISODE__', (int.tryParse(source.queryParameters['episode']??source.queryParameters['e']??'')??1).toString())
@@ -36,8 +38,8 @@ const _playerScript = r'''
   if (!stage) {
     if(location.hostname==='7reels.cc'){
       const wanted=Number.isInteger(__MAYA_SERVER__)?__MAYA_SERVER__:1;
-      const names=['VidEasy','VidFast'];
-      const button=Array.from(document.querySelectorAll('button')).find(b=>(b.textContent||'').trim().toLowerCase().startsWith((names[wanted]||'VidFast').toLowerCase()));
+      const names=__SEVEN_NAMES__;
+      const button=Array.from(document.querySelectorAll('button')).find(b=>!b.disabled && b.getAttribute('aria-disabled')!=='true' && (b.textContent||'').trim().toLowerCase().startsWith((names[wanted]||'VidFast').toLowerCase()));
       if(button&&window.__mayaSourceServer!==wanted){window.__mayaSourceServer=wanted;button.click();}
     }
     if(location.hostname==='7reels.cc' && location.pathname.startsWith('/tv/')){
