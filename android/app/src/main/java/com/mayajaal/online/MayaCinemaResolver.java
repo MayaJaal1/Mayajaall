@@ -167,6 +167,9 @@ public final class MayaCinemaResolver {
                 if(publicHttps(candidate))origins.add(origin(candidate));
             }
             web=new WebView(context);
+            // These offscreen slots only discover sources. BetterPlayer owns audio.
+            boolean canMute=WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO);
+            if(canMute) WebViewCompat.setAudioMuted(web,true);
             web.setBackgroundColor(Color.BLACK);
             root.addView(web,new FrameLayout.LayoutParams(-1,-1));
             channel=new MethodChannel(messenger,"mayajaal/cinema_source/"+id);
@@ -174,7 +177,7 @@ public final class MayaCinemaResolver {
             settings.setJavaScriptEnabled(true);
             settings.setUserAgentString("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
             settings.setDomStorageEnabled(true);
-            settings.setMediaPlaybackRequiresUserGesture(documentMode);
+            settings.setMediaPlaybackRequiresUserGesture(documentMode || !canMute);
             android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(web,true);
             settings.setAllowFileAccess(false);
             settings.setAllowContentAccess(false);

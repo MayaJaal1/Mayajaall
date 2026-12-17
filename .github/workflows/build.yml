@@ -5,6 +5,7 @@ name: Build MayaJaal APK
     - main
     - fix/playback-v17
     - fix/playback-v18
+    - fix/silent-preview-1217
     - telegram-native-playback
   workflow_dispatch:
     inputs:
@@ -609,6 +610,13 @@ jobs:
                 versionCode flutter.versionCode
                 versionName flutter.versionName
                 multiDexEnabled true
+            }
+
+            // Compress bundled .so files in the universal APK, retaining every ABI.
+            packagingOptions {
+                jniLibs {
+                    useLegacyPackaging = true
+                }
             }
 
             signingConfigs {

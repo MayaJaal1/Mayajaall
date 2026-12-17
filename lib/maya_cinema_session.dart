@@ -522,7 +522,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     }
 
     final backup = Completer<_MayaCinemaAttemptResult?>();
-    final timer = overlap ? Timer.periodic(seven ? const Duration(milliseconds: 400) : const Duration(seconds: 2), (timer) {
+    final timer = overlap ? Timer.periodic(Duration(milliseconds: seven ? 400 : 750), (timer) {
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
       timer.cancel();
@@ -815,6 +815,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final timeoutSeconds = !fast ? 20 : hasNamedAudio ? 30 :
         data!.servers.any((s)=>_rank(s.name)<3) ? 16 : 9;
     await preparing.timeout(Duration(seconds:timeoutSeconds));
+    if (_disposed || !identical(controller, _controller)) return;
+    // The player restores the user's volume after it claims this decoder.
+    await controller.setVolume(0);
     if (!_disposed && data != null && (source.host=='cinegram.tv' || data.title.uri.host == 'cinegram.tv' || data.title.uri.host == '7reels.cc' || data.title.uri.host == '9xflix.review' || data.title.uri.host == 'ghostflix.st' ||
         (_multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length)))) {
       status.value = 'Checking audio…';
