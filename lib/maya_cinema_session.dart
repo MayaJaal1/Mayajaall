@@ -522,7 +522,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     }
 
     final backup = Completer<_MayaCinemaAttemptResult?>();
-    final timer = overlap ? Timer.periodic(seven ? const Duration(milliseconds: 650) : const Duration(seconds: 2), (timer) {
+    final timer = overlap ? Timer.periodic(seven ? const Duration(milliseconds: 400) : const Duration(seconds: 2), (timer) {
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
       timer.cancel();
@@ -565,7 +565,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
         if (outcome.media != null) {
           // Give the active decoder time to finish. Cut its wait short only
           // when a second server has already supplied a verified stream.
-          final grace = const Duration(seconds: 7) - decoderClock.elapsed;
+          final grace = Duration(seconds: seven ? 5 : 7) - decoderClock.elapsed;
           if (grace > Duration.zero) {
             await Future.any<void>([
               Future<void>.delayed(grace),

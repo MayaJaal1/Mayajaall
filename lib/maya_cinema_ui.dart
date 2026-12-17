@@ -79,7 +79,7 @@ String _mayaAudioCode(String language,String label){
     name.length>=3&&RegExp(r'(^|[^a-z])'+RegExp.escape(name)+r'([^a-z]|$)',caseSensitive:false).hasMatch(label))).map((e)=>e.key).toList();
   return longAliases.length==1?longAliases.first:'';
 }
-Future<void> mayaRestorePlaybackLanguages(BetterPlayerController controller,{String? preferred}) async {
+Future<void> mayaRestorePlaybackLanguages(BetterPlayerController controller,{String? preferred, bool fastStart = false}) async {
   try {
     final prefs = await SharedPreferences.getInstance();
     final savedAudio = prefs.getString('maya_preferred_audio');
@@ -88,15 +88,17 @@ Future<void> mayaRestorePlaybackLanguages(BetterPlayerController controller,{Str
     final selected = MayaContentLanguage.code(requestedAudio ?? 'hi');
     var nativeSelected = false;
     if (selected.isNotEmpty) {
+      var hasPlayableAudio = false;
       for(var attempt=0;attempt<2&&!nativeSelected;attempt++){
-        final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId, quick: attempt == 0);
+        final tracks=await MayaNativeMediaTracks.audio(controller.videoPlayerController?.textureId, quick: attempt == 0 || (fastStart && hasPlayableAudio));
+        hasPlayableAudio = tracks.any((t) => t.selected);
         for(final track in tracks){
           if(_mayaAudioCode(track.language,track.label)==selected){
             try{nativeSelected=track.selected || await MayaNativeMediaTracks.selectVerified(controller.videoPlayerController?.textureId,track);}catch(_){}
             if(nativeSelected)break;
           }
         }
-        if(!nativeSelected&&attempt<2)await Future<void>.delayed(const Duration(milliseconds:180));
+        if(!nativeSelected && (attempt == 0 || !fastStart))await Future<void>.delayed(const Duration(milliseconds:180));
       }
     }
     if (selected.isNotEmpty && !nativeSelected) {

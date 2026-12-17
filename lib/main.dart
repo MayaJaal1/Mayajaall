@@ -7787,6 +7787,20 @@ String _cinemaSizeText(MayaCinemaMedia media, BetterPlayerController? controller
   return rates.length == 1 ? media.sizeInMB(bitrate:rates.single,playbackDuration:video?.duration) : '';
 }
 
+String _sevenAudioText(List<MayaNativeAudioTrack> tracks, List<String> labels) {
+  final names = <String>[];
+  for (var i = 0; i < tracks.length; i++) {
+    final track = tracks[i];
+    names.add(_mayaPlaybackAudioTitle(track.language, track.label, i, tracks.length));
+  }
+  final known = tracks.map((t) => _mayaAudioCode(t.language, t.label)).where((v) => v.isNotEmpty).toSet();
+  for (final label in labels) {
+    if (label.trim().isEmpty || known.contains(_mayaAudioCode('', label))) continue;
+    if (!names.contains(label)) names.add(label);
+  }
+  return names.join(' · ');
+}
+
 String _cinemaAudioText(List<MayaNativeAudioTrack> tracks, List<String> labels) {
   final result = <String>{};
   for (final track in tracks) {
@@ -7894,17 +7908,19 @@ class StreamPreviewScreen extends StatefulWidget {
   final Future<void> Function(BuildContext)? onTelegramShare;
   final String localTelegramPoster, localTelegramDetails, localTelegramQuality, localTelegramDuration;
   final String? catalogReferral;
+  // Scoped to one share lookup and its validated preview.
+  final Stopwatch? shareClock;
   final bool resolvingReferral;
   final String referralError;
   final VoidCallback? retryReferral;
-  const StreamPreviewScreen({super.key, required this.targetUrl, this.catalogReferral,
+  const StreamPreviewScreen({super.key, this.shareClock, required this.targetUrl, this.catalogReferral,
     this.initialTitle = '', this.initialThumbnail = '',this.channelPostPoster = '',this.preferredAudio})
     :resolvingReferral=false,referralError='',retryReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen? player,
     this.initialTitle='',this.localTelegramPending=false,this.localTelegramError='',this.retryLocalTelegram,this.requestLocalTelegramJoin,this.localTelegramLanguage='',
     this.telegramPoster,this.onTelegramShare,this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
-    :resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialThumbnail='',channelPostPoster='',preferredAudio=null;
-  const StreamPreviewScreen.referral({super.key,required this.resolvingReferral,this.referralError='',this.retryReferral})
+    :shareClock=null,resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialThumbnail='',channelPostPoster='',preferredAudio=null;
+  const StreamPreviewScreen.referral({super.key,this.shareClock,required this.resolvingReferral,this.referralError='',this.retryReferral})
     :targetUrl='',initialTitle='MayaJaal Video',initialThumbnail='',channelPostPoster='',preferredAudio=null,catalogReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
@@ -7946,8 +7962,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _previewQuality='',_previewDuration='',_previewLanguage='';
   bool get _ghostPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'ghostflix.st';
   bool get _cinegramPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'cinegram.tv';
-  MayaCatalogDetail? _cinegramInfo;
-  String _ghostTracks='', _ghostFormats='';
+  bool get _sevenPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == '7reels.cc';
+  MayaCatalogDetail? _catalogInfo;
+  String _detectedPreviewTracks='', _ghostFormats='';
   String _videoAge = '';
 
   String _thumbnailUrl = '';
@@ -8011,6 +8028,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     if (widget.resolvingReferral || widget.referralError.isNotEmpty) {
       _isResolving = widget.resolvingReferral;
       _resolveError = widget.referralError;
+      if (widget.resolvingReferral) _startCountdown();
       return;
     }
     if(_localTelegram){
@@ -8234,8 +8252,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         final measured = _cinemaSizeText(media,session.previewController);
         if (!_isNinePost || measured.isNotEmpty) _videoSize = measured;
         if (_videoSize.isEmpty && !_isNinePost) _videoSize = 'Size unavailable';
-        if (_ghostPreview || _cinegramPreview) {
-          _ghostTracks = _cinemaAudioText(session.preparedTracks,session.audioLabels);
+        if (_ghostPreview || _cinegramPreview || _sevenPreview) {
+          _detectedPreviewTracks = _sevenPreview
+              ? _sevenAudioText(session.preparedTracks, session.audioLabels)
+              : _cinemaAudioText(session.preparedTracks,session.audioLabels);
           final duration = session.previewController?.videoPlayerController?.value.duration;
           if (duration != null && duration > Duration.zero) {
             _previewDuration = duration.toString().split('.').first;
@@ -8249,6 +8269,17 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               ? '${media.duration.inMinutes} min' : '${media.duration.inSeconds} sec';
         }
       });
+      if (_sevenPreview) {
+        final controller = session.previewController;
+        final id = controller?.videoPlayerController?.textureId;
+        if (id == null) return;
+        final tracks = await MayaNativeMediaTracks.audio(id);
+        if (!mounted || _previewHandedOff || !identical(session, _previewCinema) ||
+            session.previewController?.videoPlayerController?.textureId != id) return;
+        if (tracks.length >= session.preparedTracks.length) {
+          setState(() => _detectedPreviewTracks = _sevenAudioText(tracks, session.audioLabels));
+        }
+      }
       if (_isNinePost) {
         final id = session.previewController?.videoPlayerController?.textureId;
         final tracks = await MayaNativeMediaTracks.audio(id);
@@ -8277,7 +8308,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 .allMatches(labels).map((m)=>m[0]!).toSet().join(' · ');
           }
         }
-        if (_cinegramPreview) _cinegramInfo = detail;
+        if (_cinegramPreview || _sevenPreview) _catalogInfo = detail;
         if (_ghostPreview) {
           _ghostFormats = detail.servers.map((s)=>s.name).where((v)=>!v.startsWith('Source ')).toSet().join('  •  ');
         }
@@ -8291,7 +8322,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           if (qualities.isNotEmpty) _previewQuality = qualities.join(' · ');
           if (sizes.isNotEmpty) _videoSize = sizes.join(' · ');
         }
-        if (detail.runtime.isNotEmpty) _previewDuration = detail.runtime;
+        if (detail.runtime.isNotEmpty && (!_sevenPreview || _previewDuration.isEmpty)) _previewDuration = detail.runtime;
         final languages=detail.title.languages.map((code)=>MayaContentLanguage.names[code]??code).join(' / ');
         _previewLanguage=detail.language.isNotEmpty?detail.language:languages;
       });
@@ -8300,24 +8331,66 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     }
   }
 
+  late final Stopwatch _visibleTime = widget.shareClock ?? Stopwatch();
+  bool _currentPreview = false;
+  bool _startedPreview = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _currentPreview = ModalRoute.of(context)?.isCurrent == true;
+    _syncPreviewTime();
+  }
+
+  @override
+  void deactivate() {
+    _currentPreview = false;
+    _visibleTime.stop();
+    super.deactivate();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _previewForeground = state == AppLifecycleState.resumed;
+    _syncPreviewTime();
+  }
+
+  void _syncPreviewTime() {
+    if (_startedPreview && !_isReadyToPlay && _currentPreview && _previewForeground) {
+      _visibleTime.start();
+    } else {
+      _visibleTime.stop();
+    }
+  }
+
+  void _readPreviewTime() {
+    // Delayed UI callbacks must not add extra seconds to the wait.
+    final seconds = _visibleTime.elapsed.inSeconds;
+    while (!_previewClock.ready && 10 - _previewClock.remaining < seconds) {
+      _previewClock.tick(visible: true);
+    }
+    _countdown = _previewClock.remaining;
+    _isReadyToPlay = _previewClock.ready;
+    if (_isReadyToPlay) {
+      _visibleTime.stop();
+      _countdownTimer?.cancel();
+    }
   }
 
   void _startCountdown() {
     _countdownTimer?.cancel();
+    if (_startedPreview) _visibleTime.reset();
+    _startedPreview = true;
     _previewClock.reset();
-    setState(() { _countdown = _previewClock.remaining; _isReadyToPlay = false; });
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+    _previewForeground = (WidgetsBinding.instance.lifecycleState ??
+        AppLifecycleState.resumed) == AppLifecycleState.resumed;
+    setState(_readPreviewTime);
+    _syncPreviewTime();
+    if (_isReadyToPlay) return;
+    _countdownTimer = Timer.periodic(const Duration(milliseconds: 200), (timer) {
       if (!mounted) { timer.cancel(); return; }
-      if (!_previewForeground || ModalRoute.of(context)?.isCurrent != true) return;
-      setState(() {
-        _previewClock.tick(visible: true);
-        _countdown = _previewClock.remaining;
-        if (_previewClock.ready) { timer.cancel(); _isReadyToPlay = true; }
-      });
-      // The timer unlocks Play; only a user tap starts playback.
+      if (!_visibleTime.isRunning || !_currentPreview || !_previewForeground) return;
+      if (_visibleTime.elapsed.inSeconds > 10 - _countdown) setState(_readPreviewTime);
     });
   }
 
@@ -8715,8 +8788,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   sourceUrl:widget.targetUrl,loopPreview:true,onFrameCaptured:(b64){
                     if(mounted&&_capturedThumbB64.isEmpty)setState(()=>_capturedThumbB64=b64);
                   }),
-              if(widget.resolvingReferral)const Center(child:CircularProgressIndicator()),
-              if(!referralPlaceholder&&!canPlay&&(_resolveError.isEmpty||widget.requestLocalTelegramJoin!=null)&&!_isReadyToPlay)_buildProfessionalCountdown(),
+              if(!canPlay&&(_resolveError.isEmpty||widget.requestLocalTelegramJoin!=null)&&!_isReadyToPlay)_buildProfessionalCountdown(),
               if(canPlay)Center(child:SizedBox(width:174,child:_buildRedSnakePlayButton())),
               if(_isResolving&&_isReadyToPlay&&_resolveError.isEmpty)const Center(child:CircularProgressIndicator()),
               if(_resolveError.isNotEmpty&&widget.requestLocalTelegramJoin==null)Center(child:Container(color:Colors.black87,padding:const EdgeInsets.all(12),
@@ -8753,7 +8825,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
                 const SizedBox(height: 16),
               ],
-              _previewDetailFact(Icons.language,_cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
+              _previewDetailFact(Icons.language,_sevenPreview ? 'Languages listed by 7reels' : _cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
               if (_isNinePost && _nineTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 _previewDetailFact(Icons.audiotrack_rounded,'Detected audio tracks',_nineTracks),
@@ -8778,8 +8850,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 Text('Available formats',style:Theme.of(context).textTheme.labelMedium),
                 Text(_ghostFormats),
               ],
-              if (_cinegramInfo case final info?) ...[
-                if (info.title.year.isNotEmpty || info.genres.isNotEmpty) ...[
+              if (_catalogInfo case final info?) ...[
+                if (info.title.year.isNotEmpty || info.genres.isNotEmpty || info.title.rating.isNotEmpty) ...[
                   const SizedBox(height:12),
                   Text([info.title.year,info.genres,if(info.title.rating.isNotEmpty) '★ ${info.title.rating}']
                       .where((s)=>s.isNotEmpty).join(' · '),style:const TextStyle(color: Colors.white70)),
@@ -8789,10 +8861,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   Text(info.overview,style:const TextStyle(color:Colors.white,height:1.35)),
                 ],
               ],
-              if ((_ghostPreview || _cinegramPreview) && _ghostTracks.isNotEmpty) ...[
+              if ((_ghostPreview || _cinegramPreview || _sevenPreview) && _detectedPreviewTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 Text('Detected audio tracks',style:Theme.of(context).textTheme.labelMedium),
-                Text(_ghostTracks),
+                Text(_detectedPreviewTracks),
               ],
               if(_videoAge.isNotEmpty)...[const SizedBox(height:14),_previewDetailFact(Icons.calendar_today_outlined,'Uploaded',_videoAge)],
             ])),
@@ -8825,7 +8897,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           if (!referralPlaceholder && _resolveError.isNotEmpty && !_isResolving &&
                (_isOpenFile || _isTeraBox || _isMayaVideoLink(Uri.tryParse(widget.targetUrl) ?? Uri())))
              OutlinedButton.icon(onPressed: _isOpenFile ? _prepareOpenFile : _isTeraBox ? _secureInitForTeraBox : _secureInit, icon: const Icon(Icons.refresh), label: const Text('RETRY VIDEO')),
-          Text(widget.requestLocalTelegramJoin!=null?'Your permission is required to join.':canPlay?'Tap Play on the preview to watch.':_resolveError.isNotEmpty?'Video unavailable.':_isResolving?'Loading video details…':'Preparing your video…',
+          Text(widget.resolvingReferral?(_isReadyToPlay?'Still checking this link…':'Checking link…'):widget.requestLocalTelegramJoin!=null?'Your permission is required to join.':canPlay?'Tap Play on the preview to watch.':_resolveError.isNotEmpty?'Video unavailable.':_isResolving?'Loading video details…':'Preparing your video…',
             textAlign:TextAlign.center,style:const TextStyle(color:Colors.white60,fontSize:12)),
           const SizedBox(height:12),
           if(!referralPlaceholder&&(widget.localTelegramPlayer==null||widget.localTelegramPlayer!.telegramAdsAllowed)) const MayaAdSlot(key:ValueKey('waiting_below_play')),
@@ -8917,13 +8989,22 @@ class _MayaCatalogReferralEntry extends StatefulWidget {
 }
 
 class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
+  Stopwatch _shareClock = Stopwatch();
   late Future<({Uri uri, String? referral})> _target = _resolve();
   Future<({Uri uri, String? referral})> _resolve() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw const HttpException('Sign in required.');
+    final client = http.Client();
+    try {
+      return await _lookup(user, client).timeout(const Duration(seconds: 20));
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<({Uri uri, String? referral})> _lookup(User user, http.Client client) async {
     Future<http.Response> get(Uri uri) => _mayaCatalogRequest(user, (token) =>
-      http.get(uri, headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'})
-        .timeout(const Duration(seconds: 20)));
+      client.get(uri, headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'}));
     var referral = widget.id;
     final alias = widget.alias;
     if (alias != null) {
@@ -9001,16 +9082,21 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
         if (_mayaUploadPost(target) || MayaOpenFileResolver.isShareUri(target) ||
             TeraBoxResolver.isTeraBoxLink(target.toString()) ||
             (referral != null && MayaCatalogSource.isWatchUri(target))) {
-          return StreamPreviewScreen(key:ValueKey(target.toString()),targetUrl: target.toString(), catalogReferral: referral);
+          return StreamPreviewScreen(key:ValueKey(target.toString()),shareClock: _shareClock,
+              targetUrl: target.toString(), catalogReferral: referral);
         }
-        return _mayaLinkScreen(target.toString());
+        return _mayaLinkScreen(target.toString(), shareClock: _shareClock);
       }
       final failed=snapshot.connectionState==ConnectionState.done&&snapshot.hasError;
       return StreamPreviewScreen.referral(
         key:ValueKey(failed?'referral_retry':'referral_loading'),
+        shareClock: _shareClock,
         resolvingReferral:!failed,
         referralError:failed?'This video could not be opened. Check your connection and retry.':'',
-        retryReferral:()=>setState(()=>_target=_resolve()),
+        retryReferral:()=>setState(() {
+          _shareClock = Stopwatch();
+          _target = _resolve();
+        }),
       );
     },
   );
@@ -9034,7 +9120,7 @@ bool _isMayaCatalogAlias(Uri uri) =>
     uri.queryParametersAll.length == 1 && uri.queryParametersAll['t']?.length == 1 &&
     RegExp(r'^(?:9999999999\.[a-f0-9]{32}|8[0-9]{9}\.[a-f0-9]{6})$').hasMatch(uri.queryParameters['t'] ?? '');
 
-Widget _mayaLinkScreen(String target) {
+Widget _mayaLinkScreen(String target, {Stopwatch? shareClock}) {
   final uid=FirebaseAuth.instance.currentUser?.uid;
   if(uid==null||!_mayaAuthorized(uid)){
     return const _MayaProtectedRouteRedirect();
@@ -9069,7 +9155,7 @@ Widget _mayaLinkScreen(String target) {
   if (uri != null && mayaChannelPostLink(uri)) return MayaChannelPostEntry(source: uri);
   final id = uri == null ? null : _mayaChannelId(uri);
   return id == null
-      ? StreamPreviewScreen(targetUrl: target)
+      ? StreamPreviewScreen(targetUrl: target, shareClock: shareClock)
       : MayaChannelPage(channel: ChannelScreen.channels.child(id));
 }
 
@@ -12811,7 +12897,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final session = _cinemaSession;
       final media = session?.resolved;
       setState(() {
-        _cinemaAudioSummary = _cinemaAudioText(tracks, session?.audioLabels ?? const []);
+        if (session != null && session.detail?.title.uri.host == '7reels.cc') {
+          if (tracks.isNotEmpty) _cinemaAudioSummary = _sevenAudioText(tracks, session.audioLabels);
+        } else {
+          _cinemaAudioSummary = _cinemaAudioText(tracks, session?.audioLabels ?? const []);
+        }
         if (media != null && _videoSize.isEmpty) _videoSize = _cinemaSizeText(media,controller);
       });
     }
@@ -14090,7 +14180,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _playbackFormat = media.format;
         _sourceDuration = media.duration;
         _videoSize = _cinemaSizeText(media,session.previewController);
-        _cinemaAudioSummary = '';
+        _cinemaAudioSummary = resolvedSource?.host == '7reels.cc'
+            ? _sevenAudioText(session.preparedTracks, session.audioLabels) : '';
         bufferedCinema = await session.takeController();
         if (!mounted || attempt != _playbackAttempt) { bufferedCinema?.dispose(forceDispose:true); return; }
         if (!pending.isCompleted) pending.complete(media);
@@ -14361,7 +14452,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               return;
             await controller.setVolume(_volume);
             await controller.setSpeed(_playbackSpeed);
-            await mayaRestorePlaybackLanguages(controller,preferred:_chosenAudio);
+            await mayaRestorePlaybackLanguages(controller, preferred:_chosenAudio,
+                fastStart: _cinemaSession?.detail?.title.uri.host == '7reels.cc');
             if (!mounted || attempt != _playbackAttempt || !identical(_betterPlayerController, controller)) return;
             if (playWhenReady && _canStart && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await controller.play();
             if (!mounted ||

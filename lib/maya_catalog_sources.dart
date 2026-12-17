@@ -279,11 +279,12 @@ class MayaCatalogProviders {
     final doc = html.parse(source);
     if (uri.host == _ghostHost) return _ghostDetail(doc,uri);
     String meta(String name) => doc.querySelector('meta[property="$name"]')?.attributes['content'] ?? '';
+    final seven = uri.host == '7reels.cc';
     final cine = uri.host=='cinegram.tv';
     final tags = cine ? doc.querySelectorAll('.movspan').map((e)=>_clean(e.text)).toList() : <String>[];
     String tag(String pattern) => tags.firstWhere((t)=>RegExp(pattern,caseSensitive:false).hasMatch(t),orElse:()=>'');
     final heading = (cine ? doc.querySelector('.ploting h1')?.text : null) ?? doc.querySelector('h1.entry-title,.data h1,h1:not(.text-logo),main h1')?.text;
-    final title = _clean(heading ?? meta('og:title')).replaceFirst(RegExp(r'\s*[-|]\s*(?:Cinegram|Nightflix|Ghostflix|9xflix|Cinema\s*Lux).*$', caseSensitive: false), '');
+    final title = _clean(heading ?? meta('og:title')).replaceFirst(RegExp(r'\s*[-|]\s*(?:Cinegram|Nightflix|Ghostflix|9xflix|Cinema\s*Lux|7REELS).*$', caseSensitive: false), '');
     if (title.isEmpty) throw const MayaCatalogException('Title details are unavailable. Please retry.');
     if (uri.host == '9xflix.review') {
       final nine = _nineDetail(doc,uri,title);
@@ -291,10 +292,26 @@ class MayaCatalogProviders {
     }
     final content = doc.querySelector('.entry-content,.entry.clearfix,.wp-content,.sbox,.videodetails,main') ?? doc.body;
     final text = _clean(content?.text);
+    // Prefer the title's own facts over years and ratings on recommendation cards.
+    String fact(String property) {
+      if (!seven) return '';
+      final node = doc.querySelector('[itemprop="$property"]');
+      return _clean(node?.attributes['content'] ?? node?.attributes['datetime'] ?? node?.text);
+    }
+    final published = fact('datePublished');
+    final release = published.isNotEmpty ? published : meta('video:release_date');
+    final sevenYear = seven ? RegExp(r'^(?:19|20)\d{2}\b').firstMatch(release)?.group(0) : null;
+    String listedRuntime() {
+      final raw = fact('duration');
+      final iso = RegExp(r'^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$').firstMatch(raw);
+      if (iso == null) return raw;
+      return [if (iso[1] != null) '${iso[1]}h', if (iso[2] != null) '${iso[2]}m',
+        if (iso[3] != null && iso[3] != '0') '${iso[3]}s'].join(' ');
+    }
     final languageLabels = doc.querySelectorAll('.custom-links p,.language,.audio,.cinejoy-badge-audio,a[href*="/search-language/"]').map((e) => _clean(e.text)).join(' ');
     final explicit = RegExp(r'Languages?\s*:\s*([^\n<]{1,110})', caseSensitive: false).firstMatch(source)?.group(1) ?? '';
     final languages = MayaContentLanguage.detect('$languageLabels $explicit ${uri.host=='9xflix.review'?title:''}');
-    final year = cine && tags.isNotEmpty ? tag(r'^(19|20)\d{2}$') :
+    final year = cine && tags.isNotEmpty ? tag(r'^(19|20)\d{2}$') : sevenYear ??
         RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(title + ' ' + text)?.group(0) ?? '';
     final servers = <MayaCatalogServer>[];
     final downloads = <MayaCatalogDownload>[];
@@ -445,13 +462,17 @@ class MayaCatalogProviders {
     final selectedSeason=int.tryParse(uri.queryParameters['season']??uri.queryParameters['s']??'')??(seasons.isEmpty?1:seasons.first);
     final image = uri.host=='7reels.cc'?_first(doc.querySelectorAll('img').where((e)=>e.attributes['alt']==title)):doc.querySelector('.poster img,.movie-poster img,.entry-content img,.entry.clearfix img');
     final poster = _imageUri(image?.attributes['data-src'] ?? image?.attributes['src'] ?? meta('og:image'), uri);
-    final genres = cine ? doc.querySelectorAll('.movspan a[href*="/genres/"]').map((e)=>_clean(e.text)).toSet().join(' · ') : '';
-    final runtime = cine ? tag(r'^\d+\s*(?:min|m|minutes?)$') : '';
-    final rating = cine ? _clean(doc.querySelector('[itemprop="ratingValue"]')?.text) : '';
+    final genres = seven ? doc.querySelectorAll('[itemprop="genre"]').map((e) =>
+        _clean(e.attributes['content'] ?? e.text)).where((s) => s.isNotEmpty).toSet().join(' · ')
+        : cine ? doc.querySelectorAll('.movspan a[href*="/genres/"]').map((e)=>_clean(e.text)).toSet().join(' · ') : '';
+    final runtime = seven ? listedRuntime() : cine ? tag(r'^\d+\s*(?:min|m|minutes?)$') : '';
+    final rating = seven ? fact('ratingValue') : cine ? _clean(doc.querySelector('[itemprop="ratingValue"]')?.text) : '';
     return MayaCatalogDetail(title: MayaCatalogTitle(uri: uri, title: title, poster: poster, year: year,rating:rating,
       kind: episodes.isNotEmpty ? MayaCatalogKind.series : kind(uri), languages: languages),
       genres:genres,runtime:runtime,
-      overview: _clean((cine ? doc.querySelector('.ploting p')?.text : null) ?? doc.querySelector('.wp-content p,.description,.entry-content p,.entry.clearfix p')?.text ??
+      overview: _clean((seven && fact('description').isNotEmpty ? fact('description') : null) ??
+        (seven && meta('og:description').isNotEmpty ? meta('og:description') : null) ??
+        (cine ? doc.querySelector('.ploting p')?.text : null) ?? doc.querySelector('.wp-content p,.description,.entry-content p,.entry.clearfix p')?.text ??
         doc.querySelector('meta[name="description"]')?.attributes['content']), backdrop: poster,
       language: languages.map((code) => MayaContentLanguage.names[code]).join(' · '),
       quality: cine && tags.isNotEmpty ? tag(r'^(?:HD|SD|FHD|UHD|4K|CAM|HDTC|HDRip|\d{3,4}p)$') : _clean(doc.querySelector('.quality-value,.featu')?.text),
