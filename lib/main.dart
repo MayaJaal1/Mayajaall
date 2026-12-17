@@ -7894,17 +7894,19 @@ class StreamPreviewScreen extends StatefulWidget {
   final Future<void> Function(BuildContext)? onTelegramShare;
   final String localTelegramPoster, localTelegramDetails, localTelegramQuality, localTelegramDuration;
   final String? catalogReferral;
+  // Scoped to one share lookup and its validated preview.
+  final Stopwatch? shareClock;
   final bool resolvingReferral;
   final String referralError;
   final VoidCallback? retryReferral;
-  const StreamPreviewScreen({super.key, required this.targetUrl, this.catalogReferral,
+  const StreamPreviewScreen({super.key, this.shareClock, required this.targetUrl, this.catalogReferral,
     this.initialTitle = '', this.initialThumbnail = '',this.channelPostPoster = '',this.preferredAudio})
     :resolvingReferral=false,referralError='',retryReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen? player,
     this.initialTitle='',this.localTelegramPending=false,this.localTelegramError='',this.retryLocalTelegram,this.requestLocalTelegramJoin,this.localTelegramLanguage='',
     this.telegramPoster,this.onTelegramShare,this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
-    :resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialThumbnail='',channelPostPoster='',preferredAudio=null;
-  const StreamPreviewScreen.referral({super.key,required this.resolvingReferral,this.referralError='',this.retryReferral})
+    :shareClock=null,resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialThumbnail='',channelPostPoster='',preferredAudio=null;
+  const StreamPreviewScreen.referral({super.key,this.shareClock,required this.resolvingReferral,this.referralError='',this.retryReferral})
     :targetUrl='',initialTitle='MayaJaal Video',initialThumbnail='',channelPostPoster='',preferredAudio=null,catalogReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
@@ -8011,6 +8013,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     if (widget.resolvingReferral || widget.referralError.isNotEmpty) {
       _isResolving = widget.resolvingReferral;
       _resolveError = widget.referralError;
+      if (widget.resolvingReferral) _startCountdown();
       return;
     }
     if(_localTelegram){
@@ -8300,24 +8303,66 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     }
   }
 
+  late final Stopwatch _visibleTime = widget.shareClock ?? Stopwatch();
+  bool _currentPreview = false;
+  bool _startedPreview = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _currentPreview = ModalRoute.of(context)?.isCurrent == true;
+    _syncPreviewTime();
+  }
+
+  @override
+  void deactivate() {
+    _currentPreview = false;
+    _visibleTime.stop();
+    super.deactivate();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _previewForeground = state == AppLifecycleState.resumed;
+    _syncPreviewTime();
+  }
+
+  void _syncPreviewTime() {
+    if (_startedPreview && !_isReadyToPlay && _currentPreview && _previewForeground) {
+      _visibleTime.start();
+    } else {
+      _visibleTime.stop();
+    }
+  }
+
+  void _readPreviewTime() {
+    // Delayed UI callbacks must not add extra seconds to the wait.
+    final seconds = _visibleTime.elapsed.inSeconds;
+    while (!_previewClock.ready && 10 - _previewClock.remaining < seconds) {
+      _previewClock.tick(visible: true);
+    }
+    _countdown = _previewClock.remaining;
+    _isReadyToPlay = _previewClock.ready;
+    if (_isReadyToPlay) {
+      _visibleTime.stop();
+      _countdownTimer?.cancel();
+    }
   }
 
   void _startCountdown() {
     _countdownTimer?.cancel();
+    if (_startedPreview) _visibleTime.reset();
+    _startedPreview = true;
     _previewClock.reset();
-    setState(() { _countdown = _previewClock.remaining; _isReadyToPlay = false; });
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+    _previewForeground = (WidgetsBinding.instance.lifecycleState ??
+        AppLifecycleState.resumed) == AppLifecycleState.resumed;
+    setState(_readPreviewTime);
+    _syncPreviewTime();
+    if (_isReadyToPlay) return;
+    _countdownTimer = Timer.periodic(const Duration(milliseconds: 200), (timer) {
       if (!mounted) { timer.cancel(); return; }
-      if (!_previewForeground || ModalRoute.of(context)?.isCurrent != true) return;
-      setState(() {
-        _previewClock.tick(visible: true);
-        _countdown = _previewClock.remaining;
-        if (_previewClock.ready) { timer.cancel(); _isReadyToPlay = true; }
-      });
-      // The timer unlocks Play; only a user tap starts playback.
+      if (!_visibleTime.isRunning || !_currentPreview || !_previewForeground) return;
+      if (_visibleTime.elapsed.inSeconds > 10 - _countdown) setState(_readPreviewTime);
     });
   }
 
@@ -8715,8 +8760,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   sourceUrl:widget.targetUrl,loopPreview:true,onFrameCaptured:(b64){
                     if(mounted&&_capturedThumbB64.isEmpty)setState(()=>_capturedThumbB64=b64);
                   }),
-              if(widget.resolvingReferral)const Center(child:CircularProgressIndicator()),
-              if(!referralPlaceholder&&!canPlay&&(_resolveError.isEmpty||widget.requestLocalTelegramJoin!=null)&&!_isReadyToPlay)_buildProfessionalCountdown(),
+              if(!canPlay&&(_resolveError.isEmpty||widget.requestLocalTelegramJoin!=null)&&!_isReadyToPlay)_buildProfessionalCountdown(),
               if(canPlay)Center(child:SizedBox(width:174,child:_buildRedSnakePlayButton())),
               if(_isResolving&&_isReadyToPlay&&_resolveError.isEmpty)const Center(child:CircularProgressIndicator()),
               if(_resolveError.isNotEmpty&&widget.requestLocalTelegramJoin==null)Center(child:Container(color:Colors.black87,padding:const EdgeInsets.all(12),
@@ -8825,7 +8869,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           if (!referralPlaceholder && _resolveError.isNotEmpty && !_isResolving &&
                (_isOpenFile || _isTeraBox || _isMayaVideoLink(Uri.tryParse(widget.targetUrl) ?? Uri())))
              OutlinedButton.icon(onPressed: _isOpenFile ? _prepareOpenFile : _isTeraBox ? _secureInitForTeraBox : _secureInit, icon: const Icon(Icons.refresh), label: const Text('RETRY VIDEO')),
-          Text(widget.requestLocalTelegramJoin!=null?'Your permission is required to join.':canPlay?'Tap Play on the preview to watch.':_resolveError.isNotEmpty?'Video unavailable.':_isResolving?'Loading video details…':'Preparing your video…',
+          Text(widget.resolvingReferral?(_isReadyToPlay?'Still checking this link…':'Checking link…'):widget.requestLocalTelegramJoin!=null?'Your permission is required to join.':canPlay?'Tap Play on the preview to watch.':_resolveError.isNotEmpty?'Video unavailable.':_isResolving?'Loading video details…':'Preparing your video…',
             textAlign:TextAlign.center,style:const TextStyle(color:Colors.white60,fontSize:12)),
           const SizedBox(height:12),
           if(!referralPlaceholder&&(widget.localTelegramPlayer==null||widget.localTelegramPlayer!.telegramAdsAllowed)) const MayaAdSlot(key:ValueKey('waiting_below_play')),
@@ -8917,13 +8961,22 @@ class _MayaCatalogReferralEntry extends StatefulWidget {
 }
 
 class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
+  Stopwatch _shareClock = Stopwatch();
   late Future<({Uri uri, String? referral})> _target = _resolve();
   Future<({Uri uri, String? referral})> _resolve() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw const HttpException('Sign in required.');
+    final client = http.Client();
+    try {
+      return await _lookup(user, client).timeout(const Duration(seconds: 20));
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<({Uri uri, String? referral})> _lookup(User user, http.Client client) async {
     Future<http.Response> get(Uri uri) => _mayaCatalogRequest(user, (token) =>
-      http.get(uri, headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'})
-        .timeout(const Duration(seconds: 20)));
+      client.get(uri, headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'}));
     var referral = widget.id;
     final alias = widget.alias;
     if (alias != null) {
@@ -9001,16 +9054,21 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
         if (_mayaUploadPost(target) || MayaOpenFileResolver.isShareUri(target) ||
             TeraBoxResolver.isTeraBoxLink(target.toString()) ||
             (referral != null && MayaCatalogSource.isWatchUri(target))) {
-          return StreamPreviewScreen(key:ValueKey(target.toString()),targetUrl: target.toString(), catalogReferral: referral);
+          return StreamPreviewScreen(key:ValueKey(target.toString()),shareClock: _shareClock,
+              targetUrl: target.toString(), catalogReferral: referral);
         }
-        return _mayaLinkScreen(target.toString());
+        return _mayaLinkScreen(target.toString(), shareClock: _shareClock);
       }
       final failed=snapshot.connectionState==ConnectionState.done&&snapshot.hasError;
       return StreamPreviewScreen.referral(
         key:ValueKey(failed?'referral_retry':'referral_loading'),
+        shareClock: _shareClock,
         resolvingReferral:!failed,
         referralError:failed?'This video could not be opened. Check your connection and retry.':'',
-        retryReferral:()=>setState(()=>_target=_resolve()),
+        retryReferral:()=>setState(() {
+          _shareClock = Stopwatch();
+          _target = _resolve();
+        }),
       );
     },
   );
@@ -9034,7 +9092,7 @@ bool _isMayaCatalogAlias(Uri uri) =>
     uri.queryParametersAll.length == 1 && uri.queryParametersAll['t']?.length == 1 &&
     RegExp(r'^(?:9999999999\.[a-f0-9]{32}|8[0-9]{9}\.[a-f0-9]{6})$').hasMatch(uri.queryParameters['t'] ?? '');
 
-Widget _mayaLinkScreen(String target) {
+Widget _mayaLinkScreen(String target, {Stopwatch? shareClock}) {
   final uid=FirebaseAuth.instance.currentUser?.uid;
   if(uid==null||!_mayaAuthorized(uid)){
     return const _MayaProtectedRouteRedirect();
@@ -9069,7 +9127,7 @@ Widget _mayaLinkScreen(String target) {
   if (uri != null && mayaChannelPostLink(uri)) return MayaChannelPostEntry(source: uri);
   final id = uri == null ? null : _mayaChannelId(uri);
   return id == null
-      ? StreamPreviewScreen(targetUrl: target)
+      ? StreamPreviewScreen(targetUrl: target, shareClock: shareClock)
       : MayaChannelPage(channel: ChannelScreen.channels.child(id));
 }
 
