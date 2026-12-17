@@ -67,7 +67,9 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
       }
     }catch(_){}
   }
+  void _hdChanged() { if (mounted && widget.title == 'New on MayaJaal') setState(() {}); }
   @override void initState() {
+    _HdMovies.updates.addListener(_hdChanged);
     super.initState();
     _shelfUpdates=MayaCatalogRepository.shared.updates.stream.listen(_applyShelf);
     _sourceRanking = MayaPlaybackSources.changes.listen((_) => _rebuildShelf());
@@ -82,6 +84,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   }
   @override
   void dispose() {
+    _HdMovies.updates.removeListener(_hdChanged);
     _rankingGeneration++;
     _refresh?.cancel();
     _feed?.cancel();
@@ -89,26 +92,39 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
     _sourceRanking?.cancel();
     super.dispose();
   }
-  @override Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+  @override Widget build(BuildContext context) {
+    final isNew = widget.title == 'New on MayaJaal';
+    final hd = isNew ? _HdMovies.recent() : <MayaCatalogTitle>[];
+    final visible = [...hd, ..._visibleItems];
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:_mayaDoomSplitRow([
       Expanded(child:Text(widget.title??cinemaText('latest'),style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800))),
       TextButton(onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const MayaCatalogScreen())),child:const Text('View all')),
     ],70))),
-    if(_visibleItems.isNotEmpty)
+    if (isNew)
+      Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Wrap(spacing: 12, children: [
+          TextButton.icon(onPressed: () => _HdMovies.open(context, _HdMovies.root),
+            icon: const Icon(Icons.language, size: 17), label: const Text('MultiMoviesHD')),
+        ])),
+    if(visible.isNotEmpty)
       SizedBox(height:214,child:ListView.separated(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16),
-        itemCount:_visibleItems.length,separatorBuilder:(_,__)=>const SizedBox(width:12),itemBuilder:(context,index) {
-          final title = _visibleItems[index];
+        itemCount:visible.length,separatorBuilder:(_,__)=>const SizedBox(width:12),itemBuilder:(context,index) {
+          final title = visible[index];
+          final isHd = index < hd.length;
           return _MayaDoomPageMotion(index:80+index,child:SizedBox(key:ValueKey(title.uri),width:118,child:InkWell(borderRadius:BorderRadius.circular(13),
-            onTap:()=>_mayaOpenCatalogTitle(context, title),
-            onLongPress:()=>_mayaCatalogShareSheet(context,title.uri,title.title),
+            onTap: isHd ? () => _HdMovies.open(context, title.uri) : () => _mayaOpenCatalogTitle(context, title),
+            onLongPress: isHd ? null : ()=>_mayaCatalogShareSheet(context,title.uri,title.title),
             child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-              ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:118,height:161,child:_MayaPoster(
+              ClipRRect(borderRadius:BorderRadius.circular(13),child:SizedBox(width:118,height:161,child: isHd ? Image.network(title.poster, fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const Icon(Icons.movie_outlined)) : _MayaPoster(
                 thumb:title.poster,title:title.title,isSmall:false,sourceUrl:title.uri.toString(),
               ))),
               const SizedBox(height:7),Text(title.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
             ]))));
         })),
   ]);
+  }
 }
 
 /// New catalog posters orbit behind the existing MayaJaal logo.
