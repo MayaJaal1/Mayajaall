@@ -1,9 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <!-- Monochrome Premiere emblem: folded M, play mark and orbit. -->
-    <path android:fillColor="#FFFFFFFF" android:pathData="M4,18.9V7.1Q4,5 5.9,5.7L12,10.4L18.1,5.7Q20,5 20,7.1V12.4L16.9,13.8V10.1L12,13.8L7.1,10.1V17.5Z"/>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M9.5,13.5L13,15.5L9.5,17.3Z"/>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M20.9,9.1C25.6,9.1 23.2,13.6 16.3,16.8C12.4,18.7 8.1,20 4,21.1V19.9C9.7,18.3 16.1,16.1 20.1,13.2C22.2,11.7 23,10.5 20.9,10Z M3,14.9C-1,17.1 0.1,19.4 3,19.7V18.5C1.5,18.1 1.4,17.5 3,16.3Z"/>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M5.9,4.6Q12,-0.7 18.1,4.6L16.9,5.3Q12,1.6 7.1,5.3Z M11,1.2H13V3.9H11Z"/>
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M3,20V4H6.6L12,12.2L17.4,4H21V20H17.5V10L12,18L6.5,10V20Z"/>
 </vector>
