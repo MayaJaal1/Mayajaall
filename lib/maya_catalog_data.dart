@@ -389,7 +389,7 @@ class MayaCatalogParser {
 }
 
 class MayaCatalogRepository {
-  static final shared = MayaCatalogRepository(requirePlaybackEvidence: true, includeGhostCatalog: true, includeSevenReels: true);
+  static final shared = MayaCatalogRepository(requirePlaybackEvidence: true, includeGhostCatalog: true, includeSevenReels: true, includeCinegram:true);
   static final _networkRepositories = <String, MayaCatalogRepository>{};
   static MayaCatalogRepository forProvider(String provider) {
     if (provider.isEmpty) return shared;
@@ -409,6 +409,7 @@ class MayaCatalogRepository {
   // existing rule for every host, including GhostFlix.
   final bool includeGhostCatalog;
   final bool includeSevenReels;
+  final bool includeCinegram;
   final _ghostIndex = _GhostIndex();
   static Future<String> Function(Uri)? renderDocument;
   final DateTime Function() now;
@@ -429,7 +430,7 @@ class MayaCatalogRepository {
   Timer? _saveFeed;
   MayaCatalogRepository({
     http.Client? client, Uri? origin, this.persist = true, this.provider = '', DateTime Function()? clock,
-    bool? includeAdditionalSources, this.requirePlaybackEvidence = false, this.includeGhostCatalog = false, this.includeSevenReels = false,
+    bool? includeAdditionalSources, this.requirePlaybackEvidence = false, this.includeGhostCatalog = false, this.includeSevenReels = false, this.includeCinegram = false,
   }) : _client = client ?? http.Client(),
        origin = origin ?? MayaCatalogSource.base,
        additionalSources = provider.isEmpty && (includeAdditionalSources ?? (client == null && origin == null)),
@@ -438,10 +439,10 @@ class MayaCatalogRepository {
   MayaCatalogRepository withProvider(String value) => value == provider ? this :
       MayaCatalogRepository(client: _client, origin: origin, persist: persist,
           clock: now, provider: value, includeAdditionalSources: additionalSources,
-          requirePlaybackEvidence: requirePlaybackEvidence, includeGhostCatalog: includeGhostCatalog, includeSevenReels: includeSevenReels);
+          requirePlaybackEvidence: requirePlaybackEvidence, includeGhostCatalog: includeGhostCatalog, includeSevenReels: includeSevenReels, includeCinegram:includeCinegram);
 
   Iterable<MayaCatalogProvider> get discoveryProviders => additionalSources
-      ? MayaCatalogProviders.all.where((source) => (includeSevenReels && source.host == '7reels.cc') || (includeGhostCatalog && source.host == _ghostHost) || !requirePlaybackEvidence ||
+      ? MayaCatalogProviders.all.where((source) => (includeCinegram && source.host=='cinegram.tv') || (includeSevenReels && source.host == '7reels.cc') || (includeGhostCatalog && source.host == _ghostHost) || !requirePlaybackEvidence ||
           MayaPlaybackSources.hasRecentStarts(MayaCatalogSource.siteHost(source.host)))
       : const [];
 

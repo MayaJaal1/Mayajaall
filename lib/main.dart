@@ -7950,6 +7950,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _videoSize = '';
   String _previewQuality='',_previewDuration='',_previewLanguage='';
   bool get _ghostPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'ghostflix.st';
+  bool get _cinegramPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'cinegram.tv';
+  MayaCatalogDetail? _cinegramInfo;
   String _ghostTracks='', _ghostFormats='';
   String _videoAge = '';
 
@@ -8237,7 +8239,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         final measured = _cinemaSizeText(media,session.previewController);
         if (!_isNinePost || measured.isNotEmpty) _videoSize = measured;
         if (_videoSize.isEmpty && !_isNinePost) _videoSize = 'Size unavailable';
-        if (_ghostPreview) {
+        if (_ghostPreview || _cinegramPreview) {
           _ghostTracks = _cinemaAudioText(session.preparedTracks,session.audioLabels);
           final duration = session.previewController?.videoPlayerController?.value.duration;
           if (duration != null && duration > Duration.zero) {
@@ -8280,6 +8282,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 .allMatches(labels).map((m)=>m[0]!).toSet().join(' · ');
           }
         }
+        if (_cinegramPreview) _cinegramInfo = detail;
         if (_ghostPreview) {
           _ghostFormats = detail.servers.map((s)=>s.name).where((v)=>!v.startsWith('Source ')).toSet().join('  •  ');
         }
@@ -8755,7 +8758,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
                 const SizedBox(height: 16),
               ],
-              _previewDetailFact(Icons.language,_isNinePost ? 'Languages listed by 9xFlix' : 'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
+              _previewDetailFact(Icons.language,_cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
               if (_isNinePost && _nineTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 _previewDetailFact(Icons.audiotrack_rounded,'Detected audio tracks',_nineTracks),
@@ -8780,7 +8783,18 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 Text('Available formats',style:Theme.of(context).textTheme.labelMedium),
                 Text(_ghostFormats),
               ],
-              if (_ghostPreview && _ghostTracks.isNotEmpty) ...[
+              if (_cinegramInfo case final info?) ...[
+                if (info.title.year.isNotEmpty || info.genres.isNotEmpty) ...[
+                  const SizedBox(height:12),
+                  Text([info.title.year,info.genres,if(info.title.rating.isNotEmpty) '★ ${info.title.rating}']
+                      .where((s)=>s.isNotEmpty).join(' · '),style:const TextStyle(color: Colors.white70)),
+                ],
+                if (info.overview.isNotEmpty) ...[
+                  const SizedBox(height:10),
+                  Text(info.overview,style:const TextStyle(color:Colors.white,height:1.35)),
+                ],
+              ],
+              if ((_ghostPreview || _cinegramPreview) && _ghostTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 Text('Detected audio tracks',style:Theme.of(context).textTheme.labelMedium),
                 Text(_ghostTracks),

@@ -814,6 +814,7 @@ jobs:
     - name: Verify Android playback, MayaGram native library and updater
       env:
         CHECK_MOVIE_AUDIO: ${{ contains(github.event.head_commit.message, '[verify-movie-audio]') }}
+        CHECK_CINEGRAM: ${{ contains(github.event.head_commit.message, '[verify-cinegram]') }}
       uses: reactivecircus/android-emulator-runner@v2
       timeout-minutes: 35
       with:
@@ -827,6 +828,7 @@ jobs:
           bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/audio_tracks_test.dart -d emulator-5554 --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}
           bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/update_native_test.dart -d emulator-5554
           if [ "$CHECK_MOVIE_AUDIO" = "true" ]; then bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/movie_audio_test.dart -d emulator-5554 --timeout=4m --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}; fi
+          if [ "$CHECK_CINEGRAM" = "true" ]; then bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/cinegram_test.dart -d emulator-5554 --timeout=4m --dart-define=MAYA_CINEMA_TEST_REV=${{ github.sha }}; fi
           bash "$RUNNER_TEMP/maya-live-playback-audit.sh"
     - name: Build release APK
       env:

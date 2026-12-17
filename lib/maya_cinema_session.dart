@@ -627,8 +627,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
         .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
         .replaceFirst("const requestedLabel = '';",'const requestedLabel = ${jsonEncode(_requestedLabel)};')
-        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage.isEmpty && (_multi(data.title.uri) || page.host == '7reels.cc') ? 'hi' : audioLanguage)};') +
-        ((MayaCatalogSource.sameOrigin(page) || page.host == '7reels.cc') ? '\n${mayaCinemaBootstrapScript(page, server?.index)}' : ''),
+        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage.isEmpty && (_multi(data.title.uri) || const {'7reels.cc','cinegram.tv'}.contains(page.host)) ? 'hi' : audioLanguage)};') +
+        ((MayaCatalogSource.sameOrigin(page) || const {'7reels.cc','cinegram.tv'}.contains(page.host)) ? '\n${mayaCinemaBootstrapScript(page, server?.index)}' : ''),
       'minimumDuration': minimum,
       'serverOrigins': data.servers.map((s) => s.uri.origin).toSet().toList(),
       if (kDebugMode && _debugDocuments != null) 'debugDocuments': _debugDocuments,
@@ -695,7 +695,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (found.isCompleted) { timer.cancel(); return; }
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
-      final limit = _multi(data.title.uri) && _requestedLabel.isEmpty
+      final limit = page.host=='cinegram.tv' && checking ? 104 : _multi(data.title.uri) && _requestedLabel.isEmpty
           ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
               ? 88 : const [56, 20, 64, 36][rank]))
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
@@ -776,7 +776,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final timeoutSeconds = !fast ? 20 : hasNamedAudio ? 30 :
         data!.servers.any((s)=>_rank(s.name)<3) ? 16 : 9;
     await preparing.timeout(Duration(seconds:timeoutSeconds));
-    if (!_disposed && data != null && (data.title.uri.host == '7reels.cc' || data.title.uri.host == '9xflix.review' || data.title.uri.host == 'ghostflix.st' ||
+    if (!_disposed && data != null && (data.title.uri.host == 'cinegram.tv' || data.title.uri.host == '7reels.cc' || data.title.uri.host == '9xflix.review' || data.title.uri.host == 'ghostflix.st' ||
         (_multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length)))) {
       status.value = 'Checking audio…';
       final id = controller.videoPlayerController?.textureId;
@@ -787,7 +787,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
       final tracks = await MayaNativeMediaTracks.audio(id,quick:true);
       if (_disposed) return;
-      if (data.title.uri.host == 'ghostflix.st' || data.title.uri.host == '7reels.cc') preparedTracks = List.unmodifiable(tracks);
+      if (const {'ghostflix.st','7reels.cc','cinegram.tv'}.contains(data.title.uri.host)) preparedTracks = List.unmodifiable(tracks);
       for (final track in tracks) {
         if (wanted.isEmpty || (MayaContentLanguage.code(track.language) != wanted &&
             MayaContentLanguage.code(track.label) != wanted)) continue;

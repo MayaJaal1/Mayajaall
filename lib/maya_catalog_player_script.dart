@@ -86,8 +86,10 @@ const _playerScript = r'''
         document.documentElement.setAttribute('data-maya-episode-ready',chosen && panel.querySelector('[data-maya-season-option]')?'1':'0');
       }
     }
+    if(location.hostname==='cinegram.tv' && document.readyState==='loading') return JSON.stringify({ready:false});
     if(location.hostname==='cinegram.tv' && location.pathname.startsWith('/tv/')) {
       const episode=document.querySelector('.episode[data-season="__MAYA_SEASON__"][data-episode="__MAYA_EPISODE__"]');
+      if(!episode && new URL(location.href).searchParams.has('episode')) return JSON.stringify({ready:false});
       if(episode && window.__mayaEpisode!=='__MAYA_SEASON__:__MAYA_EPISODE__') {
         window.__mayaEpisode='__MAYA_SEASON__:__MAYA_EPISODE__';window.__mayaSourcePlayRequested=true;episode.click();
       }
