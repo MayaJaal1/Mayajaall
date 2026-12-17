@@ -4,6 +4,15 @@ const mayaCinemaObserverScript = r'''
 (() => {
   if (window.__mayaCinemaObserved || location.protocol !== 'https:') return;
   window.__mayaCinemaObserved = true;
+  // Apply before player clicks and when a frame replaces or unmutes its media.
+  const silence = node => {
+    if (!node || !/^(VIDEO|AUDIO)$/i.test(node.tagName)) return;
+    if (!node.defaultMuted) node.defaultMuted = true;
+    if (!node.muted) node.muted = true;
+  };
+  for (const name of ['loadstart','play','playing','volumechange']) {
+    document.addEventListener(name, event => silence(event.target), true);
+  }
   const candidates = [];
   const rejected = new Set();
   const minimumDuration = 120;
@@ -124,6 +133,7 @@ const mayaCinemaObserverScript = r'''
         sent=true;emit({type:'sourceError',frame:location.href,reason:/^Please Disable Sandbox$/i.test(heading)?'unsupported_frame':'unavailable'});return;
       }
     }
+    for (const node of document.querySelectorAll('video,audio')) silence(node);
     const choices=readAudio();
     if ((preferredAudio || requestedLabel) && !audioChosen) {
       const names=audioNames[preferredAudio]||[];
