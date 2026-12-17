@@ -936,6 +936,15 @@ jobs:
         signer=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner -type f | sort -V | tail -n 1)
         test -n "$signer" || { echo "::error::apksigner missing from Android SDK."; exit 1; }
         "$signer" verify --verbose release-builds/MayaJaal.apk
+        python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+        from pathlib import Path
+        from zipfile import ZipFile
+        apk = Path("release-builds/MayaJaal.apk")
+        with ZipFile(apk) as archive:
+            libs = [f for f in archive.infolist() if f.filename.startswith("lib/") and f.filename.endswith(".so")]
+            saved = sum(f.file_size - f.compress_size for f in libs)
+            print(f"Universal APK {apk.stat().st_size / 1e6:.2f} MB. Native library compression saved {saved / 1e6:.2f} MB inside the APK.")
+        PY
     - name: Upload APK artifact
       if: env.MAYA_UPDATE_MODE != 'shorebird_patch'
       uses: actions/upload-artifact@v4
