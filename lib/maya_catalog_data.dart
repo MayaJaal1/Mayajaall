@@ -133,6 +133,16 @@ class MayaCatalogTitle {
     this.rating = '', this.kind = MayaCatalogKind.movies, this.languages = const [],
     this.isAnime = false,
   });
+  MayaCatalogTitle fillMissing(MayaCatalogTitle? prior) {
+    if (prior == null || prior.uri != uri ||
+        (year.isNotEmpty && prior.year.isNotEmpty && year != prior.year)) return this;
+    return MayaCatalogTitle(uri: uri, title: title, kind: kind,
+      poster: poster.isEmpty ? prior.poster : poster,
+      year: year.isEmpty ? prior.year : year,
+      rating: rating.isEmpty ? prior.rating : rating,
+      languages: languages.isEmpty ? prior.languages : languages,
+      isAnime: isAnime || prior.isAnime);
+  }
   MayaCatalogTitle withMetadata({List<String>? languages, bool? isAnime}) => MayaCatalogTitle(
     uri: uri, title: title, poster: poster, year: year, rating: rating,
     kind: kind, languages: languages ?? this.languages, isAnime: isAnime ?? this.isAnime,
@@ -210,6 +220,11 @@ class MayaCatalogDetail {
   final List<MayaCatalogDownload> downloads;
   final Map<String,String> publishedFacts;
   final bool browserPlayback;
+  MayaCatalogDetail withCard(MayaCatalogTitle card, {String fallbackId = ''}) => MayaCatalogDetail(
+    title:title.fillMissing(card), overview:overview, backdrop:backdrop,
+    genres:genres, quality:quality, language:language, runtime:runtime, externalId:externalId.isEmpty ? fallbackId : externalId,
+    seasons:seasons, selectedSeason:selectedSeason, episodes:episodes, servers:servers,
+    downloads:downloads, publishedFacts:publishedFacts, browserPlayback:browserPlayback);
   const MayaCatalogDetail({
     this.publishedFacts = const {},
     required this.title, this.overview = '', this.backdrop = '',
@@ -629,6 +644,50 @@ class MayaCatalogRepository {
     }
   }
 
+  final _shareCards = <String, MayaCatalogTitle>{};
+  final _pendingCards = <String, Future<void>>{};
+  void attachPublicPreview(Uri source, Future<Map?> metadata) {
+    final key = source.toString();
+    if (_pendingCards.containsKey(key)) return;
+    _pendingCards[key] = () async {
+      try {
+        final row = await metadata;
+        if (row == null || row['success'] == false || row['error'] != null) return;
+        final name = _ghostName(_value(row['filename'] ?? row['name'] ?? row['title']));
+        if (name.isEmpty || name.length > 240) return;
+        final poster = [row['thumbnail'],row['thumbnailFallback'],row['thumbnailUrl'],row['thumbUrl']]
+            .whereType<String>().firstWhere((raw) => raw.startsWith('https://') &&
+                MayaCatalogProviders.publicMediaUri(raw,source) != null,orElse:()=>'');
+        if (poster.isEmpty) return;
+        if (_shareCards.length >= 40) _shareCards.remove(_shareCards.keys.first);
+        _shareCards[key] = MayaCatalogTitle(uri:source,title:name,poster:poster,
+            kind:MayaCatalogProviders.kind(source));
+      } catch (_) {
+        // Missing share art must not stop an authenticated playback request.
+      } finally { _pendingCards.remove(key); }
+    }();
+  }
+  Future<MayaCatalogTitle?> publicCard(Uri source) async {
+    final key = source.toString();
+    final pending = _pendingCards[key];
+    if (pending != null) await pending;
+    return _shareCards[key];
+  }
+
+  // Display only. Never use a stale stream URL or server for playback.
+  MayaCatalogTitle? displayCard(Uri uri) {
+    final key = uri.removeFragment().toString();
+    final shared = _shareCards[key];
+    final local = _localTitles[key]?.fillMissing(shared) ?? shared;
+    return _details[key]?.$2.title.fillMissing(local) ?? local;
+  }
+
+  Future<MayaCatalogTitle?> restoreCard(Uri uri) async {
+    await _hydrateLocalFeed();
+    if (displayCard(uri)?.poster.isNotEmpty != true) await publicCard(uri);
+    return displayCard(uri);
+  }
+
   /// Background artwork lookup must never open a WebView or execute site scripts.
   /// Keep interactive rendering confined to user-requested detail/playback routes.
   Future<String> backgroundPoster(Uri uri) async {
@@ -637,6 +696,13 @@ class MayaCatalogRepository {
     if(cached!=null&&cached.isNotEmpty)return cached;
     final local=_localTitles[key]?.poster;
     if(local!=null&&local.isNotEmpty)return local;
+    final inflight = _pendingDetails[key];
+    if (inflight != null) {
+      try {
+        final info = await inflight;
+        return info.title.poster.isEmpty ? info.backdrop : info.title.poster;
+      } catch (_) { return ''; }
+    }
     try {
       final provider=MayaCatalogProviders.forUri(uri);
       if(provider!=null&&MayaCatalogProviders.isTitle(uri)){

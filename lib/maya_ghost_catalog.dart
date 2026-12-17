@@ -91,7 +91,8 @@ MayaCatalogPage _ghostPage(dom.Document doc,Uri base,MayaCatalogKind kind,int pa
     final anime = uri.path.startsWith('/anime/') || base.path.startsWith('/anime');
     final tags = _clean(link.attributes['data-language'] ?? link.querySelector('.language,.audio')?.text);
     titles[uri] = MayaCatalogTitle(uri:uri,title:name,poster:poster,kind:itemKind,isAnime:anime,
-      year:RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(link.text+' '+name)?.group(0) ?? '',
+      year:RegExp(r'\b(?:19|20)\d{2}\b').firstMatch([link.attributes['data-year'],
+          link.querySelector('time')?.attributes['datetime'],link.text,name].join(' '))?.group(0) ?? '',
       rating:_clean(link.querySelector('.rating')?.text),languages:MayaContentLanguage.detect(tags));
   }
   final more = _ghostMore(doc,base);
@@ -105,13 +106,39 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
   String meta(String property)=>_clean(doc.querySelector('meta[property="$property"]')?.attributes['content']);
   String label(String css)=>_clean(doc.querySelector(css)?.text);
   if (_ghostDenied(doc)) throw const MayaCatalogException('GhostFlix denied access.');
-  final title = _ghostName(doc.querySelector('main h1,h1,.movie-title')?.text ?? meta('og:title'))
+  // Only accept structured metadata for this title, never a recommended item.
+  final heading = _clean(doc.querySelector('main h1,h1,.movie-title')?.text);
+  final publishedTitle = heading.isEmpty ? meta('og:title') : heading;
+  Map schema = const {};
+  for (final script in doc.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      final row = jsonDecode(script.text);
+      if (row is! Map || !const {'Movie','TVSeries','TVEpisode'}.contains(row['@type'])) continue;
+      final name = _clean(_value(row['name']));
+      if (name.isEmpty || (publishedTitle.isNotEmpty &&
+          MayaCatalogLibrary.name(name) != MayaCatalogLibrary.name(_ghostName(publishedTitle)
+              .replaceFirst(RegExp(r'\s*[-|]\s*Ghostflix.*$',caseSensitive:false),'')))) continue;
+      schema = row;
+      break;
+    } on FormatException { continue; }
+  }
+  final title = _ghostName(publishedTitle.isEmpty ? _value(schema['name']) : publishedTitle)
       .replaceFirst(RegExp(r'\s*[-|]\s*Ghostflix.*$',caseSensitive:false),'');
   if (title.isEmpty || RegExp(r'access denied|forbidden|verify you are human',caseSensitive:false).hasMatch(title)) {
     throw const MayaCatalogException('GhostFlix title unavailable.');
   }
-  final poster = _imageUri(doc.querySelector('video[poster]')?.attributes['poster'] ??
-      doc.querySelector('.poster img')?.attributes['src'] ?? meta('og:image'),page);
+  final art = schema['image'];
+  final img = doc.querySelector('.poster img,main img[itemprop="image"]');
+  var poster = '';
+  for (final value in [doc.querySelector('video[poster]')?.attributes['poster'],
+      img?.attributes['data-src'], meta('og:image'), img?.attributes['src'],
+      doc.querySelector('meta[name="twitter:image"]')?.attributes['content'],
+      if (art is String) art, if (art is Map) _value(art['url']),
+      if (art is List && art.isNotEmpty) _value(art.first)]) {
+    if (value == null || value.isEmpty || value.startsWith('data:')) continue;
+    try { poster = _imageUri(value,page); } on FormatException { continue; }
+    if (poster.isNotEmpty) break;
+  }
   final qualities = <String>{};
   final files = <Uri,MayaCatalogDownload>{};
   final servers = <Uri,MayaCatalogServer>{};
@@ -146,7 +173,7 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
       files[uri]=MayaCatalogDownload(display,uri);
     }
   }
-  for(final el in doc.querySelectorAll('video[src],video source[src],video source[data-src],a[download][href],a.download-button[href]')) {
+  for(final el in doc.querySelectorAll('video[src],video[data-src],video source[src],video source[data-src],a[download][href],a.download-button[href]')) {
     if (_ghostRestricted(el) || el.classes.contains('trailer')) continue;
     add(el.attributes['src'] ?? el.attributes['data-src'] ?? el.attributes['href'],el);
   }
@@ -165,8 +192,12 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
   }
   final seasons = episodes.values.map((e)=>e.season).toSet().toList()..sort();
   final languageText=languages.join(' · ');
-  final tmdb = doc.querySelector('[data-tmdb-id]')?.attributes['data-tmdb-id'] ?? '';
-  final published = meta('video:release_date')+' '+_clean(doc.querySelector('time[datetime]')?.attributes['datetime']);
+  final tmdb = (doc.querySelector('[data-tmdb-id]')?.attributes['data-tmdb-id'] ??
+      doc.querySelector('main[data-tmdbid],h1[data-tmdbid]')?.attributes['data-tmdbid'] ?? '').trim();
+  final published = [meta('video:release_date'),schema['datePublished'],
+    doc.querySelector('[itemprop="datePublished"]')?.attributes['content'],
+    doc.querySelector('main[data-year],h1[data-year]')?.attributes['data-year'],
+    doc.querySelector('time[datetime]')?.attributes['datetime']].join(' ');
   final play = doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique),button[aria-label="Play"],button[title="Play Movie"],button[data-action="play"]');
   final canStart = play != null || doc.querySelectorAll('main button').any((el) =>
       RegExp(r'^(play|play movie|watch now)$',caseSensitive:false).hasMatch(_clean(el.text)));
