@@ -19,7 +19,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   int _rankingGeneration=0;
   // Home loads catalog metadata and posters, never entire video streams.
   void _applyShelf(MayaCatalogPage page) {
-    if (!mounted || page.items.isEmpty) return;
+    if (!mounted || (page.items.isEmpty && widget.title != 'New on MayaJaal')) return;
     _page = page;
     _rebuildShelf();
     unawaited(_loadPreferences(page));
@@ -39,8 +39,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
       setState(() => _visibleItems = items);
       return;
     }
-    final ready = items.where((item) =>
-        MayaPlaybackSources.isPlayable(MayaCatalogDisplay.playbackKey(item))).toList();
+    final ready = items;
     bool isDoomsday(MayaCatalogTitle item) =>
         item.kind == MayaCatalogKind.movies &&
         (item.uri.path.startsWith('/movie/1003596/') ||
