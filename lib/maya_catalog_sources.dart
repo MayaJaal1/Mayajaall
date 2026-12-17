@@ -63,6 +63,13 @@ class MayaCatalogProvider {
 }
 
 class MayaCatalogProviders {
+  // Accept individual HD titles without registering an unverified discovery feed.
+  static const multiHd = MayaCatalogProvider('multimovieshd.com', '/');
+  static bool isMultiHd(Uri uri) =>
+      uri.scheme == 'https' && uri.host == multiHd.host &&
+      uri.port == 443 && uri.userInfo.isEmpty &&
+      RegExp(r'^/movie/[1-9][0-9]*/[a-zA-Z0-9_-]+/?$').hasMatch(uri.path);
+
   static const sevenServers = ['VidEasy','VidFast','AdRock','VidBolt','VidSrc','VidLink'];
   static const all = <MayaCatalogProvider>[
     MayaCatalogProvider('cinegram.tv', '/home'),
@@ -75,6 +82,7 @@ class MayaCatalogProviders {
   ];
   static MayaCatalogProvider? forUri(Uri uri) {
     if (uri.scheme != 'https' || uri.port != 443 || uri.userInfo.isNotEmpty || uri.hasFragment) return null;
+    if (isMultiHd(uri)) return multiHd;
     for (final source in all) {
       if (MayaCatalogSource.siteHost(source.host) == MayaCatalogSource.siteHost(uri.host)) return source;
     }
@@ -278,6 +286,7 @@ class MayaCatalogProviders {
   static MayaCatalogDetail parseDetail(String source, Uri uri) {
     final doc = html.parse(source);
     if (uri.host == _ghostHost) return _ghostDetail(doc,uri);
+    final hd = isMultiHd(uri);
     String meta(String name) => doc.querySelector('meta[property="$name"]')?.attributes['content'] ?? '';
     final cine = uri.host=='cinegram.tv';
     final tags = cine ? doc.querySelectorAll('.movspan').map((e)=>_clean(e.text)).toList() : <String>[];
@@ -308,6 +317,29 @@ class MayaCatalogProviders {
           RegExp(r'youtube|youtu\.be|doubleclick|googletag|facebook|telegram|t\.me').hasMatch(target.host)) return;
       servers.add(MayaCatalogServer(servers.length, 'Source ${servers.length + 1}', target, direct: direct(target)));
       if (file || (direct(target) && !target.path.endsWith('.m3u8'))) addDownload('Video ${downloads.length + 1}', target);
+    }
+    if (hd) {
+      // Only media attached to a film video can enter native preparation.
+      for (final video in doc.querySelectorAll('video')) {
+        if (video.attributes.containsKey('loop') ||
+            RegExp(r'trailer|teaser|advert|preview', caseSensitive: false)
+                .hasMatch([video.id, video.className, video.attributes['title']].join(' '))) continue;
+        for (final element in [video, ...video.querySelectorAll('source')]) {
+          final raw = element.attributes['src'];
+          if (raw == null || Uri.tryParse(raw) == null) continue;
+          final media = publicMediaUri(raw, uri);
+          if (media != null && direct(media)) addServer(media);
+        }
+      }
+      final poster = meta('og:image').isNotEmpty ? meta('og:image') :
+          doc.querySelector('video[poster]')?.attributes['poster'];
+      return MayaCatalogDetail(
+        title: MayaCatalogTitle(uri:uri, title:title, year:year, languages:languages,
+          poster:_imageUri(poster, uri)),
+        language:languages.map((code)=>MayaContentLanguage.names[code]).join(' · '),
+        overview:_clean(meta('og:description')), servers:servers,
+        browserPlayback:false,
+      );
     }
     for (final node in doc.querySelectorAll('video[src],video source[src],iframe[src]:not(#trailerIframeUnique),[data-embed]')) {
       addServer(publicMediaUri(node.attributes['src'] ?? node.attributes['data-embed'], uri));
@@ -528,7 +560,7 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
       catch(_){
         // The confirmed Ghostflix access refusal is never retried by swapping
         // clients. Other supported pages may perform ordinary JS rendering.
-        if(renderer==null||uri.host=='ghostflix.st')rethrow;
+        if(renderer==null||uri.host=='ghostflix.st'||provider==MayaCatalogProviders.multiHd)rethrow;
         MayaCatalogRepository.diagnostics?.call(uri.host,'public DOM metadata fallback');
         source=await renderer(page);
       }
