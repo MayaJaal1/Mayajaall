@@ -42,6 +42,34 @@ void main() {
     expect(info.downloads.single.uri.path,'/full.mp4');
     expect(info.title.languages,containsAll(['hi','en']));
   });
+  test('shared poster remains usable without rating suffix or fixed image width', () async {
+    final repo = MayaCatalogRepository(persist:false);
+    const poster = 'https://image.tmdb.org/t/p/w342/bEXZjPJn5jhxBbAAqkmm12gVVhj.jpg';
+    repo.attachPublicPreview(uri,Future.value({'title':'Another Disaster Holiday, rated 7.0','thumbnail':poster}));
+    final card = await repo.publicCard(uri);
+    expect(card?.title,'Another Disaster Holiday');
+    expect(repo.displayCard(uri)?.poster,poster);
+    expect(MayaCatalogLibrary.artworkKey(poster),isNotEmpty);
+    expect(MayaCatalogLibrary.artworkKey(poster),MayaCatalogLibrary.artworkKey(poster.replaceFirst('w342','w780')));
+    expect(MayaCatalogLibrary.artworkKey(poster.replaceFirst('image.tmdb.org','other.example.org')),isEmpty);
+  });
+  test('undated movie matches only the same title and poster on another catalog', () async {
+    const name = 'Another Disaster Holiday';
+    const poster = 'https://image.tmdb.org/t/p/w342/bEXZjPJn5jhxBbAAqkmm12gVVhj.jpg';
+    var artwork = poster.replaceFirst('w342','w780');
+    final repo = MayaCatalogRepository(persist:false,includeAdditionalSources:true,
+        client:MockClient((request) async => http.Response(
+          request.url.path == '/index.php'
+          ? '<a href="/movie/123-example" title="$name"><img src="$artwork"></a>'
+          : '<h1>$name</h1><div class="poster"><img src="$artwork"></div><video src="https://media.example.org/test.mp4"></video>',200)));
+    repo.attachPublicPreview(uri,Future.value({'title':name,'thumbnail':poster}));
+    final original = MayaCatalogDetail(title:MayaCatalogTitle(uri:uri,title:name),browserPlayback:false);
+    final matches = await repo.matchingDetails(original,source:uri,onlyHost:'cinegram.tv').toList();
+    expect(matches.single.title.title,name);
+    artwork = poster.replaceFirst('bEXZ','zXXX');
+    final different = MayaCatalogDetail(title:MayaCatalogTitle(uri:uri,title:name,poster:artwork),browserPlayback:false);
+    expect(await repo.matchingDetails(different,source:uri,onlyHost:'cinegram.tv').toList(),isEmpty);
+  });
   test('access refusal is not a playable document', () {
     expect(()=>MayaCatalogProviders.parseDetail('<h1>Access denied</h1><video src="/file.mp4"></video>',uri),
       throwsA(isA<MayaCatalogException>()));

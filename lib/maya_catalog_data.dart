@@ -644,15 +644,47 @@ class MayaCatalogRepository {
     }
   }
 
+  final _shareCards = <String, MayaCatalogTitle>{};
+  final _pendingCards = <String, Future<void>>{};
+  void attachPublicPreview(Uri source, Future<Map?> metadata) {
+    final key = source.toString();
+    if (_pendingCards.containsKey(key)) return;
+    _pendingCards[key] = () async {
+      try {
+        final row = await metadata;
+        if (row == null || row['success'] == false || row['error'] != null) return;
+        final name = _ghostName(_value(row['filename'] ?? row['name'] ?? row['title']));
+        if (name.isEmpty || name.length > 240) return;
+        final poster = [row['thumbnail'],row['thumbnailFallback'],row['thumbnailUrl'],row['thumbUrl']]
+            .whereType<String>().firstWhere((raw) => raw.startsWith('https://') &&
+                MayaCatalogProviders.publicMediaUri(raw,source) != null,orElse:()=>'');
+        if (poster.isEmpty) return;
+        if (_shareCards.length >= 40) _shareCards.remove(_shareCards.keys.first);
+        _shareCards[key] = MayaCatalogTitle(uri:source,title:name,poster:poster,
+            kind:MayaCatalogProviders.kind(source));
+      } catch (_) {
+        // Missing share art must not stop an authenticated playback request.
+      } finally { _pendingCards.remove(key); }
+    }();
+  }
+  Future<MayaCatalogTitle?> publicCard(Uri source) async {
+    final key = source.toString();
+    final pending = _pendingCards[key];
+    if (pending != null) await pending;
+    return _shareCards[key];
+  }
+
   // Display only. Never use a stale stream URL or server for playback.
   MayaCatalogTitle? displayCard(Uri uri) {
     final key = uri.removeFragment().toString();
-    final local = _localTitles[key];
+    final shared = _shareCards[key];
+    final local = _localTitles[key]?.fillMissing(shared) ?? shared;
     return _details[key]?.$2.title.fillMissing(local) ?? local;
   }
 
   Future<MayaCatalogTitle?> restoreCard(Uri uri) async {
     await _hydrateLocalFeed();
+    if (displayCard(uri)?.poster.isNotEmpty != true) await publicCard(uri);
     return displayCard(uri);
   }
 

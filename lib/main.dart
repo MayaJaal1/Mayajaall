@@ -8294,6 +8294,14 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   Future<void> _loadCinemaPreview() async {
     try {
       final uri = Uri.parse(widget.targetUrl);
+      unawaited(MayaCatalogRepository.shared.publicCard(uri).then((shared) {
+        if (!mounted || shared == null || widget.targetUrl != uri.toString()) return;
+        setState(() {
+          if (_thumbnailUrl.isEmpty) _thumbnailUrl = shared.poster;
+          if (_videoTitle.isEmpty || _videoTitle == 'Loading video name…' ||
+              _videoTitle == 'Cinema' || _videoTitle == 'MayaJaal Video') _videoTitle = shared.title;
+        });
+      }));
       final card = MayaCatalogRepository.shared.displayCard(uri);
       if (card != null && mounted) {
         setState(() {
@@ -9006,12 +9014,35 @@ class _MayaCatalogReferralEntry extends StatefulWidget {
 class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
   Stopwatch _shareClock = Stopwatch();
   late Future<({Uri uri, String? referral})> _target = _resolve();
+  Future<Map?> _publicMetadata() async {
+    final alias = widget.alias;
+    final client = http.Client();
+    try {
+      final address = alias == null
+          ? Uri.parse('$kBackendBaseUrl/api/catalog-share/preview/${widget.id}')
+          : Uri.parse('$kBackendBaseUrl/api/catalog-share/alias/${alias.pathSegments.last}/preview')
+              .replace(queryParameters:{'t':alias.queryParameters['t']});
+      final request = http.Request('GET',address)..followRedirects = false;
+      final response = await client.send(request).timeout(const Duration(seconds:5));
+      if (response.statusCode != 200) return null;
+      final body = await response.stream.bytesToString().timeout(const Duration(seconds:3));
+      final raw = jsonDecode(body);
+      return raw is Map ? raw : null;
+    } catch (_) { return null; }
+    finally { client.close(); }
+  }
   Future<({Uri uri, String? referral})> _resolve() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw const HttpException('Sign in required.');
     final client = http.Client();
     try {
-      return await _lookup(user, client).timeout(const Duration(seconds: 20));
+      final metadata = _publicMetadata();
+      final target = await _lookup(user, client).timeout(const Duration(seconds: 20));
+      if (mounted && FirebaseAuth.instance.currentUser?.uid == user.uid &&
+          MayaCatalogSource.isWatchUri(target.uri)) {
+        MayaCatalogRepository.shared.attachPublicPreview(target.uri, metadata);
+      }
+      return target;
     } finally {
       client.close();
     }

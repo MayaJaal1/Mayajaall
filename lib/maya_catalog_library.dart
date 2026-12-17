@@ -3,6 +3,14 @@ part of 'maya_catalog_data.dart';
 extension MayaCatalogLibrary on MayaCatalogRepository {
   static String name(String text)=>text.toLowerCase().replaceAll(RegExp(r'\b(?:19|20)\d{2}(?:\s*[–-]\s*)?\b'),'')
     .replaceAll(RegExp(r'[^a-z0-9\u0080-\uffff]+'),' ').trim();
+  // Match only a real TMDB artwork file, independent of the thumbnail width.
+  static String artworkKey(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https' || uri.host != 'image.tmdb.org' ||
+        uri.userInfo.isNotEmpty || uri.port != 443) return '';
+    return RegExp(r'^/t/p/(?:w\d+|original)/([a-zA-Z0-9]{20,40}\.(?:jpg|png|webp))$')
+        .firstMatch(uri.path)?.group(1) ?? '';
+  }
   /// Resolve the same published title to a player catalog when an imported
   /// series only links season archives, or a source's embed is unavailable.
   Future<MayaCatalogDetail> libraryDetail(Uri source,{bool force=false, void Function(MayaCatalogDetail)? onMetadata}) async {
@@ -82,7 +90,16 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
     String? onlyHost,
   }) async* {
     final title = original.title;
-    if (title.year.isEmpty && original.externalId.isEmpty) return;
+    var art = '';
+    if (title.uri.host == _ghostHost && title.kind == MayaCatalogKind.movies &&
+        title.year.isEmpty && original.externalId.isEmpty) {
+      art = artworkKey(title.poster);
+      if (art.isEmpty) {
+        final shared = displayCard(source)?.poster.isNotEmpty == true ? displayCard(source) : await publicCard(source).timeout(const Duration(seconds:2),onTimeout:()=>null);
+        if (shared != null && name(shared.title) == name(title.title)) art = artworkKey(shared.poster);
+      }
+    }
+    if (title.year.isEmpty && original.externalId.isEmpty && art.isEmpty) return;
     final titleKey = name(title.title);
     if (titleKey.isEmpty) return;
     final path = source.pathSegments;
@@ -137,7 +154,9 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
           if (original.externalId.isNotEmpty && id.isNotEmpty && original.externalId != id) continue;
           final sameYear = title.year.isNotEmpty && title.year == year;
           final sameId = original.externalId.isNotEmpty && original.externalId == id;
-          if (!sameYear && !sameId) continue;
+          final sameArtwork = art.isNotEmpty && (artworkKey(alternative.title.poster) == art ||
+              (alternative.title.poster.isEmpty && artworkKey(candidate.poster) == art));
+          if (!sameYear && !sameId && !sameArtwork) continue;
           if (season != null && season != alternative.selectedSeason) {
             alternative = await detail(MayaCatalogSource.seasonUri(candidate.uri, season))
                 .timeout(const Duration(seconds: 8));
