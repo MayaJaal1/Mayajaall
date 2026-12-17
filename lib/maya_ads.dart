@@ -630,12 +630,13 @@ class _MayaAdSlotState extends State<MayaAdSlot> with WidgetsBindingObserver {
       }
       _widthNote = null;
       final epoch = _viewEpoch;
-      return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Column(mainAxisSize: MainAxisSize.min, children: [
-        if (_creativeLoaded)
-          const Text('Sponsored', style: TextStyle(fontSize: 10, color: Colors.white54)),
+      // Keep the native view laid out for loading without reserving visible space.
+      return Offstage(offstage: !_creativeLoaded, child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8), child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('Sponsored', style: TextStyle(fontSize: 10, color: Colors.white54)),
         SizedBox(height: widget.nativeAd ? 320 : widget.mrec ? 250 : widget.cover ? 157 : 50, width: widget.nativeAd ? box.maxWidth : (widget.mrec || widget.cover) ? 300 : 320,
           child: AndroidView(key: ValueKey('$_generation:$epoch:${widget.nativeAd}:${widget.mrec}:${widget.cover}'), viewType: 'mayajaal/inmobi_slot', creationParams: {'native': widget.nativeAd, 'mrec': widget.mrec, 'cover': widget.cover}, creationParamsCodec: const StandardMessageCodec(), onPlatformViewCreated: (id) => _onView(id, epoch))),
-      ]));
+      ])));
     });
   }
 }

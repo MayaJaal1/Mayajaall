@@ -61,6 +61,7 @@ class MayaCatalogDisplay {
     bool requirePoster = false,
     bool verifiedOnly = false,
     int startIndex = 0,
+    bool pinDoomsday = false,
     int Function(MayaCatalogTitle)? preference,
   }) {
     final hosts = catalogHosts.toSet();
@@ -103,6 +104,20 @@ class MayaCatalogDisplay {
       visible = ordered.skip(startIndex).followedBy(ordered.take(startIndex));
     } else {
       visible = ordered;
+    }
+    if (pinDoomsday) {
+      bool matches(MayaCatalogTitle item) =>
+          item.kind == MayaCatalogKind.movies &&
+          (item.year.isEmpty || item.year == '2026') &&
+          RegExp(r'^avengers[\s:–-]+doomsday(?:\s*[\[(]?2026[\])]?)?$',
+              caseSensitive: false).hasMatch(item.title.trim());
+      // Check before deduplication so a different provider cannot hide a verified copy.
+      for (final item in candidates.where(matches)) {
+        if (item.poster.trim().isEmpty ||
+            !MayaPlaybackSources.isPlayable(playbackKey(item.uri))) continue;
+        visible = [item, ...visible.where((other) => !matches(other))];
+        break;
+      }
     }
     final posters = <String>{};
     return visible

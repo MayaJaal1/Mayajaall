@@ -4,7 +4,8 @@ class MayaCinemaHomeShelf extends StatefulWidget {
   final bool active;
   final String? title;
   final int startIndex;
-  const MayaCinemaHomeShelf({super.key,this.active=true,this.title,this.startIndex=0});
+  final bool pinDoomsday;
+  const MayaCinemaHomeShelf({super.key,this.active=true,this.title,this.startIndex=0,this.pinDoomsday=false});
   @override State<MayaCinemaHomeShelf> createState()=>_MayaCinemaHomeShelfState();
 }
 class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCinemaLocaleState<MayaCinemaHomeShelf> {
@@ -33,6 +34,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
       limit: 16,
       verifiedOnly: false,
       startIndex: widget.startIndex,
+      pinDoomsday: widget.pinDoomsday,
       preference: _preferenceOwner == MayaJaalAccount.cachedUid ? _preference : null);
     setState(() => _visibleItems = items);
   }

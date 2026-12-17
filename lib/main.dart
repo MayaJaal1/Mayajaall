@@ -6618,13 +6618,8 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
-              _MayaPremiereShelf(active:widget.adsActive),
-
-              // Only verified Premiere media is promoted on Home. Other titles remain browsable through the catalog tabs.
-
-              // A separate sponsored slot below the stream URL input.
+              MayaCatalogShelf(active:widget.adsActive),
               MayaAdSlot(key: const ValueKey('home_below_paste'), active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
-              const SizedBox(height: 10),
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
@@ -6659,7 +6654,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
 
-              MayaCatalogShelf(active:widget.adsActive),
+              _MayaPremiereShelf(active:widget.adsActive),
 
               MayaAdSlot(key: const ValueKey('home_after_catalog'), placement: 'Home catalog footer', active: widget.adsActive && MediaQuery.of(context).viewInsets.bottom == 0),
 
