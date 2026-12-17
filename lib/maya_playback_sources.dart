@@ -15,7 +15,7 @@ class MayaPlaybackSources {
   static Future<void> _proofWrite = Future.value();
   static const _proofLifetime = Duration(hours: 24);
 
-  static String _proofKey(String uid) => 'maya_playable_titles_v2_$uid';
+  static String _proofKey(String uid) => 'maya_playable_titles_v1_$uid';
   static int get verificationGeneration => _proofGeneration;
 
   static void setVerificationOwner(String? uid) {
