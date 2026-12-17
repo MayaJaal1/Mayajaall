@@ -7787,6 +7787,20 @@ String _cinemaSizeText(MayaCinemaMedia media, BetterPlayerController? controller
   return rates.length == 1 ? media.sizeInMB(bitrate:rates.single,playbackDuration:video?.duration) : '';
 }
 
+String _sevenAudioText(List<MayaNativeAudioTrack> tracks, List<String> labels) {
+  final names = <String>[];
+  for (var i = 0; i < tracks.length; i++) {
+    final track = tracks[i];
+    names.add(_mayaPlaybackAudioTitle(track.language, track.label, i, tracks.length));
+  }
+  final known = tracks.map((t) => _mayaAudioCode(t.language, t.label)).where((v) => v.isNotEmpty).toSet();
+  for (final label in labels) {
+    if (label.trim().isEmpty || known.contains(_mayaAudioCode('', label))) continue;
+    if (!names.contains(label)) names.add(label);
+  }
+  return names.join(' · ');
+}
+
 String _cinemaAudioText(List<MayaNativeAudioTrack> tracks, List<String> labels) {
   final result = <String>{};
   for (final track in tracks) {
@@ -7948,8 +7962,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _previewQuality='',_previewDuration='',_previewLanguage='';
   bool get _ghostPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'ghostflix.st';
   bool get _cinegramPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'cinegram.tv';
-  MayaCatalogDetail? _cinegramInfo;
-  String _ghostTracks='', _ghostFormats='';
+  bool get _sevenPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == '7reels.cc';
+  MayaCatalogDetail? _catalogInfo;
+  String _detectedPreviewTracks='', _ghostFormats='';
   String _videoAge = '';
 
   String _thumbnailUrl = '';
@@ -8237,8 +8252,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         final measured = _cinemaSizeText(media,session.previewController);
         if (!_isNinePost || measured.isNotEmpty) _videoSize = measured;
         if (_videoSize.isEmpty && !_isNinePost) _videoSize = 'Size unavailable';
-        if (_ghostPreview || _cinegramPreview) {
-          _ghostTracks = _cinemaAudioText(session.preparedTracks,session.audioLabels);
+        if (_ghostPreview || _cinegramPreview || _sevenPreview) {
+          _detectedPreviewTracks = _sevenPreview
+              ? _sevenAudioText(session.preparedTracks, session.audioLabels)
+              : _cinemaAudioText(session.preparedTracks,session.audioLabels);
           final duration = session.previewController?.videoPlayerController?.value.duration;
           if (duration != null && duration > Duration.zero) {
             _previewDuration = duration.toString().split('.').first;
@@ -8252,6 +8269,17 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               ? '${media.duration.inMinutes} min' : '${media.duration.inSeconds} sec';
         }
       });
+      if (_sevenPreview) {
+        final controller = session.previewController;
+        final id = controller?.videoPlayerController?.textureId;
+        if (id == null) return;
+        final tracks = await MayaNativeMediaTracks.audio(id);
+        if (!mounted || _previewHandedOff || !identical(session, _previewCinema) ||
+            session.previewController?.videoPlayerController?.textureId != id) return;
+        if (tracks.length >= session.preparedTracks.length) {
+          setState(() => _detectedPreviewTracks = _sevenAudioText(tracks, session.audioLabels));
+        }
+      }
       if (_isNinePost) {
         final id = session.previewController?.videoPlayerController?.textureId;
         final tracks = await MayaNativeMediaTracks.audio(id);
@@ -8280,7 +8308,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 .allMatches(labels).map((m)=>m[0]!).toSet().join(' · ');
           }
         }
-        if (_cinegramPreview) _cinegramInfo = detail;
+        if (_cinegramPreview || _sevenPreview) _catalogInfo = detail;
         if (_ghostPreview) {
           _ghostFormats = detail.servers.map((s)=>s.name).where((v)=>!v.startsWith('Source ')).toSet().join('  •  ');
         }
@@ -8294,7 +8322,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           if (qualities.isNotEmpty) _previewQuality = qualities.join(' · ');
           if (sizes.isNotEmpty) _videoSize = sizes.join(' · ');
         }
-        if (detail.runtime.isNotEmpty) _previewDuration = detail.runtime;
+        if (detail.runtime.isNotEmpty && (!_sevenPreview || _previewDuration.isEmpty)) _previewDuration = detail.runtime;
         final languages=detail.title.languages.map((code)=>MayaContentLanguage.names[code]??code).join(' / ');
         _previewLanguage=detail.language.isNotEmpty?detail.language:languages;
       });
@@ -8797,7 +8825,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
                 const SizedBox(height: 16),
               ],
-              _previewDetailFact(Icons.language,_cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
+              _previewDetailFact(Icons.language,_sevenPreview ? 'Languages listed by 7reels' : _cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
               if (_isNinePost && _nineTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 _previewDetailFact(Icons.audiotrack_rounded,'Detected audio tracks',_nineTracks),
@@ -8822,8 +8850,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 Text('Available formats',style:Theme.of(context).textTheme.labelMedium),
                 Text(_ghostFormats),
               ],
-              if (_cinegramInfo case final info?) ...[
-                if (info.title.year.isNotEmpty || info.genres.isNotEmpty) ...[
+              if (_catalogInfo case final info?) ...[
+                if (info.title.year.isNotEmpty || info.genres.isNotEmpty || info.title.rating.isNotEmpty) ...[
                   const SizedBox(height:12),
                   Text([info.title.year,info.genres,if(info.title.rating.isNotEmpty) '★ ${info.title.rating}']
                       .where((s)=>s.isNotEmpty).join(' · '),style:const TextStyle(color: Colors.white70)),
@@ -8833,10 +8861,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   Text(info.overview,style:const TextStyle(color:Colors.white,height:1.35)),
                 ],
               ],
-              if ((_ghostPreview || _cinegramPreview) && _ghostTracks.isNotEmpty) ...[
+              if ((_ghostPreview || _cinegramPreview || _sevenPreview) && _detectedPreviewTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 Text('Detected audio tracks',style:Theme.of(context).textTheme.labelMedium),
-                Text(_ghostTracks),
+                Text(_detectedPreviewTracks),
               ],
               if(_videoAge.isNotEmpty)...[const SizedBox(height:14),_previewDetailFact(Icons.calendar_today_outlined,'Uploaded',_videoAge)],
             ])),
@@ -12869,7 +12897,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final session = _cinemaSession;
       final media = session?.resolved;
       setState(() {
-        _cinemaAudioSummary = _cinemaAudioText(tracks, session?.audioLabels ?? const []);
+        if (session != null && session.detail?.title.uri.host == '7reels.cc') {
+          if (tracks.isNotEmpty) _cinemaAudioSummary = _sevenAudioText(tracks, session.audioLabels);
+        } else {
+          _cinemaAudioSummary = _cinemaAudioText(tracks, session?.audioLabels ?? const []);
+        }
         if (media != null && _videoSize.isEmpty) _videoSize = _cinemaSizeText(media,controller);
       });
     }
@@ -14148,7 +14180,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _playbackFormat = media.format;
         _sourceDuration = media.duration;
         _videoSize = _cinemaSizeText(media,session.previewController);
-        _cinemaAudioSummary = '';
+        _cinemaAudioSummary = resolvedSource?.host == '7reels.cc'
+            ? _sevenAudioText(session.preparedTracks, session.audioLabels) : '';
         bufferedCinema = await session.takeController();
         if (!mounted || attempt != _playbackAttempt) { bufferedCinema?.dispose(forceDispose:true); return; }
         if (!pending.isCompleted) pending.complete(media);
@@ -14419,7 +14452,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               return;
             await controller.setVolume(_volume);
             await controller.setSpeed(_playbackSpeed);
-            await mayaRestorePlaybackLanguages(controller,preferred:_chosenAudio);
+            await mayaRestorePlaybackLanguages(controller, preferred:_chosenAudio,
+                fastStart: _cinemaSession?.detail?.title.uri.host == '7reels.cc');
             if (!mounted || attempt != _playbackAttempt || !identical(_betterPlayerController, controller)) return;
             if (playWhenReady && _canStart && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await controller.play();
             if (!mounted ||
