@@ -572,7 +572,7 @@ class _MayaCatalogSearchPanelState extends State<MayaCatalogSearchPanel> with Ma
 class MayaCatalogShelf extends StatelessWidget {
   final bool active;
   const MayaCatalogShelf({super.key,this.active=true});
-  @override Widget build(BuildContext context)=>MayaCinemaHomeShelf(active:active,title:'New on MayaJaal',startIndex:8);
+  @override Widget build(BuildContext context)=>MayaCinemaHomeShelf(active:active,title:'New on MayaJaal',pinDoomsday:true);
 }
 
 Map<String, dynamic> _cinemaRecord(MayaCatalogTitle item, {Uri? source, String? name}) {
