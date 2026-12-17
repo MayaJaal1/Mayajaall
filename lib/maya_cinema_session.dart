@@ -221,8 +221,16 @@ class MayaCinemaSession with WidgetsBindingObserver {
       MayaCatalogDetail original;
       var hasOriginal = true;
       try {
-        original = await repository.libraryDetail(source,
-            force: source.host == 'ghostflix.st' && allowSlowerServers);
+        final card = source.host=='cinegram.tv' && source.path.startsWith('/movie/')
+            ? await repository.rememberedDetail(source) : null;
+        if (card != null) {
+          // Load the normal player directly from the selected listing. Preview
+          // fetches richer metadata separately, without blocking playback.
+          original = card;
+        } else {
+          original = await repository.libraryDetail(source,
+              force: source.host == 'ghostflix.st' && allowSlowerServers);
+        }
       } catch (_) {
         final remembered = await repository.rememberedDetail(source);
         if (remembered == null) rethrow;
@@ -250,7 +258,18 @@ class MayaCinemaSession with WidgetsBindingObserver {
         }
       }
 
+      // An exact title/year match can prepare metadata while the public
+      // player opens. Only one media decoder may be running at a time.
+      final cinegram = original.title.uri.host=='cinegram.tv';
+      final match = cinegram && original.title.year.isNotEmpty
+          ? repository.matchingDetails(original,source:source,onlyHost:repository.origin.host)
+            .first.timeout(const Duration(seconds:12)).then<MayaCatalogDetail?>((v)=>v,onError:(Object _,StackTrace __)=>null)
+          : null;
       if (hasOriginal && await trySource(original)) return;
+      if (!_disposed && match!=null) {
+        final alternate=await match;
+        if (!_disposed && alternate!=null && await trySource(alternate)) return;
+      }
       if (_disposed) return;
 
       status.value = 'Checking another source for this title…';
@@ -695,7 +714,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (found.isCompleted) { timer.cancel(); return; }
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
-      final limit = page.host=='cinegram.tv' && checking ? 104 : _multi(data.title.uri) && _requestedLabel.isEmpty
+      final limit = page.host=='cinegram.tv' ? (checking || allowSlowerServers ? 104 : 52) : _multi(data.title.uri) && _requestedLabel.isEmpty
           ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
               ? 88 : const [56, 20, 64, 36][rank]))
           : (quick && !allowSlowerServers && !checking ? 44 : 72);

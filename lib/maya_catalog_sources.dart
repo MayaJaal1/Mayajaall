@@ -465,6 +465,15 @@ class MayaCatalogProviders {
   }
 }
 
+extension MayaCinegramListing on MayaCatalogRepository {
+  Future<MayaCatalogPage> cinegramPage(MayaCatalogKind kind,{String query='',int page=1}) async {
+    final provider=MayaCatalogProviders.forUri(Uri.https('cinegram.tv'))!;
+    final listing=await this._providerPage(provider,kind,query,page);
+    this._rememberFeed(listing.items);
+    return listing;
+  }
+}
+
 extension _MayaCatalogFederation on MayaCatalogRepository {
   Future<MayaCatalogPage> _providerPage(MayaCatalogProvider provider, MayaCatalogKind kind, String query, int page) async {
     if (provider.host == _ghostHost) {

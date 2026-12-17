@@ -33,6 +33,13 @@ void main() {
       final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:false);
       await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Cinegram playback'))));
       final uri=Uri.https('cinegram.tv','/movie/$name');
+      MayaCatalogRepository.diagnostics=(host,stage)=>debugPrint('CINEGRAM_STAGE $host $stage');
+      addTearDown(()=>MayaCatalogRepository.diagnostics=null);
+      final listing=await repo.cinegramPage(MayaCatalogKind.movies,query:'Toy Story');
+      final card=listing.items.firstWhere((item)=>item.uri.path==uri.path);
+      expect(card.poster,isNotEmpty);
+      expect(card.year,isNotEmpty);
+      debugPrint('CINEGRAM_CARD ${card.title} ${card.year}');
       final clock=Stopwatch()..start();
       final session=MayaCinemaSession.prepare(uri,exclusive:true,audioLanguage:'hi',repository:repo);
       addTearDown(session.dispose);
@@ -40,7 +47,9 @@ void main() {
       if(controller==null) throw StateError('No native player');
       addTearDown(()=>controller.dispose(forceDispose:true));
       final detail=session.detail!;
-      expect(detail.title.uri.path,uri.path);
+      expect(MayaCatalogLibrary.name(detail.title.title),MayaCatalogLibrary.name(card.title));
+      expect(detail.title.year,card.year);
+      if(detail.title.uri.host=='cinegram.tv') expect(detail.title.uri.path,uri.path);
       expect(detail.title.title,isNotEmpty);
       expect(detail.title.poster,isNotEmpty);
       expect(detail.title.year,isNotEmpty);
@@ -53,7 +62,7 @@ void main() {
       expect(controller.videoPlayerController!.value.position.inMilliseconds,greaterThanOrEqualTo(750));
       final id=controller.videoPlayerController?.textureId;
       final tracks=await MayaNativeMediaTracks.audio(id);
-      debugPrint('CINEGRAM_PLAY $name ms=$elapsed title=${detail.title.title} year=${detail.title.year} quality=${detail.quality} runtime=${detail.runtime} site=${session.audioLabels} tracks=${tracks.map((t)=>t.language).toList()}');
+      debugPrint('CINEGRAM_PLAY $name provider=${detail.title.uri.host} ms=$elapsed title=${detail.title.title} year=${detail.title.year} quality=${detail.quality} runtime=${detail.runtime} site=${session.audioLabels} tracks=${tracks.map((t)=>t.language).toList()}');
       expect(tracks.any((t)=>t.selected),isTrue);
       for(final track in tracks){
         if (!track.selected) expect(await MayaNativeMediaTracks.selectVerified(id,track),isTrue);
