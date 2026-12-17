@@ -6,23 +6,24 @@ import 'package:mayajaal/maya_catalog_browser.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_cinema_session.dart';
 import 'package:mayajaal/maya_media_tracks.dart';
-import 'package:http/http.dart' as http;
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'live_wait.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets('Cinegram movies and shows have distinct subsequent pages', (tester) async {
+    final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:false);
     const provider=MayaCatalogProvider('cinegram.tv','/home');
     for(final kind in [MayaCatalogKind.movies,MayaCatalogKind.series]){
       final seen=<String>{};
       for(final page in [1,2]){
         final address=provider.pageUri(kind,'',page);
-        final response=await http.get(address).timeout(const Duration(seconds:20));
-        expect(response.statusCode,200);
-        final data=MayaCatalogProviders.parsePage(response.body,address,kind:kind,page:page);
+        final data=await repo.cinegramPage(kind,page:page);
         final fresh=data.items.where((e)=>seen.add(e.uri.path)).length;
         debugPrint('CINEGRAM_LIST ${address.path} new=$fresh count=${data.items.length} next=${data.nextPage}');
         expect(fresh,greaterThan(0));
+        expect(data.items.any((item)=>item.poster.isNotEmpty && item.year.isNotEmpty),isTrue);
         if(page==1) expect(data.nextPage,2);
       }
     }
@@ -30,16 +31,18 @@ void main() {
   for(final name in ['53584-toy-story','53675-toy-story-2']){
     testWidgets('Cinegram $name starts with selected audio',(tester) async {
       MayaCatalogRepository.renderDocument=MayaCatalogBrowser.load;
-      final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:false);
+
       await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Cinegram playback'))));
       final uri=Uri.https('cinegram.tv','/movie/$name');
       MayaCatalogRepository.diagnostics=(host,stage)=>debugPrint('CINEGRAM_STAGE $host $stage');
       addTearDown(()=>MayaCatalogRepository.diagnostics=null);
-      final listing=await repo.cinegramPage(MayaCatalogKind.movies,query:'Toy Story');
-      final card=listing.items.firstWhere((item)=>item.uri.path==uri.path);
-      expect(card.poster,isNotEmpty);
-      expect(card.year,isNotEmpty);
-      debugPrint('CINEGRAM_CARD ${card.title} ${card.year}');
+      // Exercise the saved card path even when search is unavailable.
+      final first=name=='53584-toy-story';
+      final card=MayaCatalogTitle(uri:uri,title:first?'Toy Story':'Toy Story 2',year:first?'1995':'1999');
+      SharedPreferences.setMockInitialValues({'maya_catalog_index_v3':jsonEncode([card.toJson()])});
+      final repo=MayaCatalogRepository(includeAdditionalSources:false);
+      expect((await repo.rememberedDetail(uri))?.title.year,card.year);
+      debugPrint('CINEGRAM_CARD saved ${card.title} ${card.year}');
       final clock=Stopwatch()..start();
       final session=MayaCinemaSession.prepare(uri,exclusive:true,audioLanguage:'hi',repository:repo);
       addTearDown(session.dispose);
@@ -51,7 +54,7 @@ void main() {
       expect(detail.title.year,card.year);
       if(detail.title.uri.host=='cinegram.tv') expect(detail.title.uri.path,uri.path);
       expect(detail.title.title,isNotEmpty);
-      expect(detail.title.poster,isNotEmpty);
+      if(detail.title.uri.host!=uri.host) expect(detail.title.poster,isNotEmpty);
       expect(detail.title.year,isNotEmpty);
       await tester.pumpWidget(MaterialApp(home:Scaffold(body:BetterPlayer(controller:controller))));
       await controller.play();

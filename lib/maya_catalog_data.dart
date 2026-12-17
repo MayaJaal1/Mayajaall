@@ -474,6 +474,11 @@ class MayaCatalogRepository {
         ..followRedirects = false
         ..headers['Accept'] = 'text/html'
         ..headers['User-Agent'] = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+      // Use the standard Dart HTTP client defaults for Cinegram listings.
+      if (uri.host == 'cinegram.tv') {
+        request.headers.remove('User-Agent');
+        request.headers.remove('Accept');
+      }
       final response = await _client.send(request).timeout(const Duration(seconds: 18));
       diagnostics?.call(uri.host,'metadata HTTP ${response.statusCode}');
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
