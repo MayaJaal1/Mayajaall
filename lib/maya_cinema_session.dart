@@ -266,6 +266,16 @@ class MayaCinemaSession with WidgetsBindingObserver {
             .first.timeout(const Duration(seconds:12)).then<MayaCatalogDetail?>((v)=>v,onError:(Object _,StackTrace __)=>null)
           : null;
       if (hasOriginal && await trySource(original)) return;
+      if (cinegram && !_disposed) {
+        // Upgrade a cached movie card to its actual public metadata. A
+        // provider identifier is more precise than text-only search.
+        try {
+          final full = await repository.detail(source).timeout(const Duration(seconds:5));
+          if (full.externalId.isNotEmpty && full.title.kind == original.title.kind &&
+              MayaCatalogLibrary.name(full.title.title)==MayaCatalogLibrary.name(original.title.title) &&
+              full.title.year == original.title.year) original = full;
+        } on Exception { /* Keep the previously validated card. */ }
+      }
       if (!_disposed && match!=null) {
         final alternate=await match;
         if (!_disposed && alternate!=null && await trySource(alternate)) return;
@@ -274,6 +284,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
 
       status.value = 'Checking another source for this title…';
       final hosts = MayaPlaybackSources.preferred(repository.discoveryHosts)
+          .where((host)=>match==null || host!=repository.origin.host)
           .where((host) => !tried.contains(host) &&
               host != MayaCatalogSource.siteHost(original.title.uri.host));
       // Keep a single decoder, but use the first eligible metadata match
@@ -281,7 +292,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final alternatives = Stream.fromFutures(hosts.map((host) async {
         try {
           return await repository.matchingDetails(original,
-            source: source, audioLanguage: audioLanguage, onlyHost: host)
+            source: source, audioLanguage: cinegram && audioLanguage=='hi'?'':audioLanguage, onlyHost: host)
               .first.timeout(const Duration(seconds: 16));
         } catch (_) {
           return null;

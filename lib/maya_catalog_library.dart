@@ -102,12 +102,17 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         (onlyHost == null || host == onlyHost));
     for (final host in hosts) {
       final candidates = <Uri, MayaCatalogTitle>{};
+      if (title.uri.host=='cinegram.tv' && host=='7reels.cc' &&
+          RegExp(r'^[1-9]\d{0,10}$').hasMatch(original.externalId)) {
+        final target=Uri.https(host,'/${title.kind==MayaCatalogKind.series?"tv":"movie"}/${original.externalId}');
+        candidates[target]=MayaCatalogTitle(uri:target,title:title.title,kind:title.kind,year:title.year);
+      }
       bool sameTitle(MayaCatalogTitle candidate) =>
           candidate.kind == title.kind && name(candidate.title) == titleKey;
       for (final candidate in _localTitles.values.where((t) => MayaCatalogSource.siteHost(t.uri.host) == host && sameTitle(t)).take(3)) {
         candidates[candidate.uri] = candidate;
       }
-      if (candidates.length < 3) {
+      if (candidates.length < 3 && !(host=="7reels.cc" && candidates.isNotEmpty && title.uri.host=="cinegram.tv")) {
         try {
           final address = MayaCatalogSource.catalogUri(kind: title.kind, query: query, origin: origin);
           final provider = MayaCatalogProviders.forUri(Uri.https(host));
@@ -124,6 +129,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         try {
           var alternative = await detail(candidate.uri).timeout(const Duration(seconds: 8));
           if (alternative.title.kind != title.kind) continue;
+          if (title.uri.host=='cinegram.tv' && name(alternative.title.title)!=titleKey) continue;
           final year = alternative.title.year;
           final id = alternative.externalId;
           if (title.year.isNotEmpty && year.isNotEmpty && title.year != year) continue;

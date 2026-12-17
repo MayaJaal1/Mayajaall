@@ -28,7 +28,7 @@ void main() {
       }
     }
   },timeout:const Timeout(Duration(minutes:2)));
-  for(final name in ['53584-toy-story','53675-toy-story-2']){
+  for(final name in ['53584-toy-story','53675-toy-story-2','202724-spider-man-brand-new-day']){
     testWidgets('Cinegram $name starts with selected audio',(tester) async {
       MayaCatalogRepository.renderDocument=MayaCatalogBrowser.load;
 
@@ -38,9 +38,10 @@ void main() {
       addTearDown(()=>MayaCatalogRepository.diagnostics=null);
       // Exercise the saved card path even when search is unavailable.
       final first=name=='53584-toy-story';
-      final card=MayaCatalogTitle(uri:uri,title:first?'Toy Story':'Toy Story 2',year:first?'1995':'1999');
-      SharedPreferences.setMockInitialValues({'maya_catalog_index_v3':jsonEncode([card.toJson()])});
-      final repo=MayaCatalogRepository(includeAdditionalSources:false);
+      final fixture=MayaCatalogTitle(uri:uri,title:first?'Toy Story':'Toy Story 2',year:first?'1995':'1999');
+      SharedPreferences.setMockInitialValues({'maya_catalog_index_v3':jsonEncode([if(name.contains("toy-story")) fixture.toJson()])});
+      final repo=MayaCatalogRepository(requirePlaybackEvidence:true,includeSevenReels:true,includeCinegram:true);
+      final card=(await repo.rememberedDetail(uri))!.title;
       expect((await repo.rememberedDetail(uri))?.title.year,card.year);
       debugPrint('CINEGRAM_CARD saved ${card.title} ${card.year}');
       final clock=Stopwatch()..start();
