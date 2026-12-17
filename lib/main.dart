@@ -184,6 +184,14 @@ Future<void> _openMayaBroadcast(Map<String,dynamic> data,String uid) async {
     return;
   }
   if(type!='premiere')return;
+  // A batch may span multiple titles and categories. Open the latest shelf.
+  final count = int.tryParse(data['premiere_count']?.toString() ?? '') ?? 0;
+  if(count > 1){
+    unawaited(nav.push<void>(MaterialPageRoute(
+      builder: (_) => const _MayaTelegramCinemaCatalog(),
+    )));
+    return;
+  }
   final group=data['premiere_group']?.toString()??'';
   final category=data['premiere_category']?.toString()??'';
   if(!RegExp(r'^[a-f0-9]{64}$').hasMatch(group)||

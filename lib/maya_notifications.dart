@@ -504,7 +504,10 @@ class _MayaNotificationTileState extends State<_MayaNotificationTile> {
     };
     final thumbnailId = notice['thumbnailId'];
     final Widget image;
-    if (type == 'update') {
+    final payload = notice['data'];
+    final batch = type == 'premiere' && payload is Map &&
+        (int.tryParse(payload['premiere_count']?.toString() ?? '') ?? 0) > 1;
+    if (type == 'update' || batch) {
       image = Image.asset('assets/icon/logo.png', fit: BoxFit.cover);
     } else if (type == 'premiere' &&
         thumbnailId is String &&
