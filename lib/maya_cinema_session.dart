@@ -467,7 +467,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
   Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
     final serial = _multi(data.title.uri);
-    final overlap = !serial && servers.length > 1 && MayaCatalogSource.sameOrigin(data.title.uri);
+    final seven = data.title.uri.host == '7reels.cc';
+    final overlap = !serial && servers.length > 1 && (seven || MayaCatalogSource.sameOrigin(data.title.uri));
     final remaining = servers.iterator;
     final running = <_MayaCinemaServerAttempt, Future<_MayaCinemaAttemptResult>>{};
     Object? failure;
@@ -483,7 +484,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     }
 
     final backup = Completer<_MayaCinemaAttemptResult?>();
-    final timer = overlap ? Timer.periodic(const Duration(seconds: 2), (timer) {
+    final timer = overlap ? Timer.periodic(seven ? const Duration(milliseconds: 650) : const Duration(seconds: 2), (timer) {
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
       timer.cancel();
@@ -626,8 +627,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
         .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
         .replaceFirst("const requestedLabel = '';",'const requestedLabel = ${jsonEncode(_requestedLabel)};')
-        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage.isEmpty && _multi(data.title.uri) ? 'hi' : audioLanguage)};') +
-        (MayaCatalogSource.sameOrigin(page) ? '\n${mayaCinemaBootstrapScript(page, server?.index)}' : ''),
+        .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage.isEmpty && (_multi(data.title.uri) || page.host == '7reels.cc') ? 'hi' : audioLanguage)};') +
+        ((MayaCatalogSource.sameOrigin(page) || page.host == '7reels.cc') ? '\n${mayaCinemaBootstrapScript(page, server?.index)}' : ''),
       'minimumDuration': minimum,
       'serverOrigins': data.servers.map((s) => s.uri.origin).toSet().toList(),
       if (kDebugMode && _debugDocuments != null) 'debugDocuments': _debugDocuments,
@@ -775,7 +776,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final timeoutSeconds = !fast ? 20 : hasNamedAudio ? 30 :
         data!.servers.any((s)=>_rank(s.name)<3) ? 16 : 9;
     await preparing.timeout(Duration(seconds:timeoutSeconds));
-    if (!_disposed && data != null && (data.title.uri.host == '9xflix.review' || data.title.uri.host == 'ghostflix.st' ||
+    if (!_disposed && data != null && (data.title.uri.host == '7reels.cc' || data.title.uri.host == '9xflix.review' || data.title.uri.host == 'ghostflix.st' ||
         (_multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length)))) {
       status.value = 'Checking audio…';
       final id = controller.videoPlayerController?.textureId;
@@ -786,7 +787,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
       final tracks = await MayaNativeMediaTracks.audio(id,quick:true);
       if (_disposed) return;
-      if (data.title.uri.host == 'ghostflix.st') preparedTracks = List.unmodifiable(tracks);
+      if (data.title.uri.host == 'ghostflix.st' || data.title.uri.host == '7reels.cc') preparedTracks = List.unmodifiable(tracks);
       for (final track in tracks) {
         if (wanted.isEmpty || (MayaContentLanguage.code(track.language) != wanted &&
             MayaContentLanguage.code(track.label) != wanted)) continue;

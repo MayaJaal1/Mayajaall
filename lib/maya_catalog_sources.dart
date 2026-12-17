@@ -63,6 +63,7 @@ class MayaCatalogProvider {
 }
 
 class MayaCatalogProviders {
+  static const sevenServers = ['VidEasy','VidFast','AdRock','VidBolt','VidSrc','VidLink'];
   static const all = <MayaCatalogProvider>[
     MayaCatalogProvider('cinegram.tv', '/home'),
     MayaCatalogProvider('cinemalux.motorcycles', '/'),
@@ -296,7 +297,23 @@ class MayaCatalogProviders {
     for (final node in doc.querySelectorAll('video[src],video source[src],iframe[src]:not(#trailerIframeUnique),[data-embed]')) {
       addServer(publicMediaUri(node.attributes['src'] ?? node.attributes['data-embed'], uri));
     }
-    if(uri.host=='7reels.cc'&&servers.length==1&&servers.first.uri.host=='vidfast.vc'){final first=servers.first;servers[0]=MayaCatalogServer(1,first.name,first.uri,direct:first.direct);}
+    if (uri.host == '7reels.cc') {
+      final labels = doc.querySelectorAll('button:not([disabled]):not([aria-disabled="true"])')
+          .map((b) => _clean(b.text).toLowerCase()).toList();
+      final options = <MayaCatalogServer>[];
+      for (final i in [1,0,2,3,4,5]) {
+        final name = sevenServers[i];
+        if (labels.any((label) => label.startsWith(name.toLowerCase()))) {
+          options.add(MayaCatalogServer(i, name, playbackPage(uri)));
+        }
+      }
+      if (options.isNotEmpty) {
+        servers.removeWhere((s) => !s.direct);
+        servers.addAll(options);
+      } else if (servers.length == 1 && servers.first.uri.host == 'vidfast.vc') {
+        servers[0] = MayaCatalogServer(1, 'VidFast', servers.first.uri);
+      }
+    }
     final lux = downloadPreview(uri);
     if (lux) {
       // Read only this link and its own row, never another quality's size.
@@ -425,7 +442,7 @@ class MayaCatalogProviders {
           !d.uri.path.toLowerCase().endsWith('.m3u8') && d.uri != uri).toList() : downloads,
       externalId:uri.host=='7reels.cc'?uri.pathSegments[1]:uri.host=='cinegram.tv'?(doc.querySelector('.episode[data-tmdbid]')?.attributes['data-tmdbid']??
         RegExp(r'''["']t["']\s*:\s*["'](\d+)["']''').firstMatch(source)?.group(1)??''):'',
-      browserPlayback: uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
+      browserPlayback: (uri.host == '7reels.cc' && servers.any((s) => !s.direct)) || uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
   }
 }
 
@@ -448,7 +465,7 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     final provider = MayaCatalogProviders.forUri(uri)!;
     final renderer=MayaCatalogRepository.renderDocument;
     final page=MayaCatalogSource.canonicalUri(
-      provider.host=='nightflix.st'?MayaCatalogProviders.playbackPage(uri):uri,
+      (provider.host=='nightflix.st' || provider.host=='7reels.cc') ? MayaCatalogProviders.playbackPage(uri) : uri,
     );
     String source;
     // These SPAs need their public rendered DOM; a failed preliminary HTTP

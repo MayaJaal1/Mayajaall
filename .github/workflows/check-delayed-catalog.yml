@@ -16,5 +16,10 @@ jobs:
         with:
           flutter-version: 3.29.0
       - run: flutter pub get
+      - name: Apply BetterPlayer 0.0.84 Flutter compatibility fix
+        run: |
+          set -eu
+          player="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/better_player-0.0.84/lib"
+          find "$player" -name '*.dart' -exec sed -i 's/\bhashValues(/Object.hash(/g' {} +
       - run: flutter test test --reporter expanded
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
