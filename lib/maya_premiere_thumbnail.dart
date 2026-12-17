@@ -294,3 +294,47 @@ List<Map<String,dynamic>> mayaPremiereGroupRows(Iterable<Map<String,dynamic>> ro
   }
   return result;
 }
+
+
+// One vote per distinct resolution, regardless of duplicates or file size.
+int? mayaPremiereHeight(Map<String,dynamic> row) {
+  for (final raw in [row['quality'],row['title']]) {
+    final label = (raw ?? '').toString().toLowerCase().replaceAll('_',' ').trim();
+    final match = RegExp(r'\b(8k|4k|2k|(?:144|240|360|480|540|576|720|900|1080|1440|2160|4320)\s*p?)\b').firstMatch(label);
+    if (match != null) {
+      final value = match[1]!.trim();
+      if (value == '8k') return 4320;
+      if (value == '4k') return 2160;
+      if (value == '2k') return 1440;
+      return int.tryParse(value.replaceAll('p','').trim());
+    }
+  }
+  return null;
+}
+
+Map<String,dynamic> mayaPremiereStartEdition(
+    Map<String,dynamic> original, List<Map<String,dynamic>> editions) {
+  final available = editions.where((row) => row['playbackAvailable'] == true &&
+      row['draft'] != true && row['id'] is String && (row['id'] as String).isNotEmpty &&
+      (row['playbackMode'] == null || row['playbackMode'] == 'telegram')).toList();
+  final current = available.firstWhere((row) => row['id'] == original['id'], orElse:()=>original);
+  Set<String> languages(Map<String,dynamic> row) => (row['languages'] is List
+      ? row['languages'] as List : const []).whereType<String>()
+      .map((v)=>v.trim().toLowerCase()).where((v)=>v.isNotEmpty).toSet();
+  final preferred = languages(current);
+  final byHeight = <int,Map<String,dynamic>>{};
+  for (final row in available) {
+    if (current['editionEpisode'] != null && row['editionEpisode'] != current['editionEpisode']) continue;
+    final height = mayaPremiereHeight(row);
+    if (height == null) continue;
+    final audio = languages(row);
+    if (preferred.isNotEmpty && audio.isNotEmpty && !audio.any(preferred.contains)) continue;
+    final prior = byHeight[height];
+    if (prior == null || row['id'] == current['id'] ||
+        (prior['id'] != current['id'] && !languages(prior).any(preferred.contains) &&
+            audio.any(preferred.contains))) byHeight[height] = row;
+  }
+  if (byHeight.length < 2) return current;
+  final heights = byHeight.keys.toList()..sort();
+  return byHeight[heights[(heights.length-1) ~/ 2]]!;
+}
