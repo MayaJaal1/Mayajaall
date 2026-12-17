@@ -4,7 +4,8 @@ class MayaCinemaHomeShelf extends StatefulWidget {
   final bool active;
   final String? title;
   final int startIndex;
-  const MayaCinemaHomeShelf({super.key,this.active=true,this.title,this.startIndex=0});
+  final bool pinDoomsday;
+  const MayaCinemaHomeShelf({super.key,this.active=true,this.title,this.startIndex=0,this.pinDoomsday=false});
   @override State<MayaCinemaHomeShelf> createState()=>_MayaCinemaHomeShelfState();
 }
 class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCinemaLocaleState<MayaCinemaHomeShelf> {
@@ -25,6 +26,12 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
     unawaited(_loadPreferences(page));
   }
 
+  static final _doom = MayaCatalogTitle(
+    uri: Uri.parse('https://multimovieshd.com/movie/1003596/avengers-doomsday'),
+    title: 'Avengers: Doomsday', year: '2026',
+    poster: 'https://image.tmdb.org/t/p/w500/jzPwsojjFStf5lR5Nm07w2hH56G.jpg');
+  bool _isDoom(MayaCatalogTitle t) => t.kind == MayaCatalogKind.movies &&
+    (t.uri == _doom.uri || RegExp(r'\bavengers\W+doomsday\b',caseSensitive:false).hasMatch(t.title));
   void _rebuildShelf() {
     final page = _page;
     if (!mounted || page == null) return;
@@ -34,7 +41,12 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
       verifiedOnly: false,
       startIndex: widget.startIndex,
       preference: _preferenceOwner == MayaJaalAccount.cachedUid ? _preference : null);
-    setState(() => _visibleItems = items);
+    if (!widget.pinDoomsday) {
+      setState(() => _visibleItems = items);
+      return;
+    }
+    final pin = page.items.firstWhere((t) => t.uri == _doom.uri && t.poster.isNotEmpty, orElse: () => _doom);
+    setState(() => _visibleItems = [pin, ...items.where((t) => !_isDoom(t)).take(15)]);
   }
 
   Future<void> _loadPreferences(MayaCatalogPage page) async {
@@ -69,6 +81,7 @@ class _MayaCinemaHomeShelfState extends State<MayaCinemaHomeShelf> with MayaCine
   }
   @override void initState() {
     super.initState();
+    if(widget.pinDoomsday) _visibleItems=[_doom];
     _shelfUpdates=MayaCatalogRepository.shared.updates.stream.listen(_applyShelf);
     _sourceRanking = MayaPlaybackSources.changes.listen((_) => _rebuildShelf());
     _listen();
