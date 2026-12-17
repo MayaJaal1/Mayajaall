@@ -5696,7 +5696,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
             break;
           }
           if (uri != null &&
-              (_isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri))) {
+              (mayaIsMultiMoviesHdPage(uri) || _isMayaVideoLink(uri) || _mayaCatalogShareId(uri) != null || _mayaChannelId(uri) != null || MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri))) {
             _openedShare=true;
             mayaOpenLinkOnce(Navigator.of(context), uri.toString(),
                 (_) => _mayaLinkScreen(uri.toString()));
@@ -9018,9 +9018,15 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
   );
 }
 
+// Web-only movie pages must not be treated as direct media or verified posts.
+bool mayaIsMultiMoviesHdPage(Uri uri) =>
+    uri.scheme == 'https' && uri.host == 'multimovieshd.com' &&
+    uri.port == 443 && uri.userInfo.isEmpty &&
+    RegExp(r'^/movie/[1-9][0-9]*/[a-zA-Z0-9_-]+/?$').hasMatch(uri.path);
+
 bool mayaTelegramCanOpenLink(Uri target) {
   if(target.scheme!='https'||target.userInfo.isNotEmpty||target.port!=443)return false;
-  return _mayaCatalogShareId(target)!=null||_mayaChannelId(target)!=null||
+  return mayaIsMultiMoviesHdPage(target)||_mayaCatalogShareId(target)!=null||_mayaChannelId(target)!=null||
     ((target.host=='mayajaal.online'||target.host=='www.mayajaal.online')&&target.path.startsWith('/v/'))||
     MayaCatalogSource.isWatchUri(target)||MayaCatalogSource.isCatalogUri(target)||MayaOpenFileResolver.isShareUri(target)||TeraBoxResolver.isTeraBoxLink(target.toString());
 }
@@ -9042,6 +9048,9 @@ Widget _mayaLinkScreen(String target) {
     return const _MayaProtectedRouteRedirect();
   }
   final uri = Uri.tryParse(target);
+  if (uri != null && mayaIsMultiMoviesHdPage(uri)) {
+    return _MayaOriginalMovie(title: uri);
+  }
   final referralId = _mayaCatalogShareId(uri);
   if (referralId != null) return _MayaCatalogReferralEntry(id: referralId);
   if (uri != null && _isMayaCatalogAlias(uri)) {
@@ -9966,7 +9975,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
       match.group(0)!.replaceFirst(RegExp(r'[.,;!?)]+$'), ''),
     );
     if (uri == null) return;
-    if (_mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri) || TeraBoxResolver.isTeraBoxLink(uri.toString())) {
+    if (mayaIsMultiMoviesHdPage(uri) || _mayaChannelId(uri) != null || _isMayaVideoLink(uri) || MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri) || TeraBoxResolver.isTeraBoxLink(uri.toString())) {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => _mayaLinkScreen(uri.toString())),
       );
