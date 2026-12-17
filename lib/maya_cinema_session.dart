@@ -768,14 +768,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     }
     if (!_disposed && !_media.isCompleted) {
       onPrepared?.call();
-      final source = detail?.title.uri;
-      final video = _controller?.videoPlayerController?.value;
-      final size = video?.size;
-      if (_canUpdateVerification && source != null &&
-          size != null && size.width > 0 && size.height > 0 &&
-          (video?.duration ?? Duration.zero) > Duration.zero) {
-        MayaPlaybackSources.markPlayable(MayaCatalogDisplay.playbackKey(source));
-      }
+      // The player records successful playback after three active seconds.
       _media.complete(value);
     }
   }
