@@ -7,6 +7,7 @@ name: Build MayaJaal APK
     - fix/playback-v18
     - fix/silent-preview-1217
     - fix/catalog-cards-1217
+    - fix/premiere-middle-1217
     - telegram-native-playback
   workflow_dispatch:
     inputs:
