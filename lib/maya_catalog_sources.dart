@@ -451,14 +451,19 @@ class MayaCatalogProviders {
     final selectedSeason=int.tryParse(uri.queryParameters['season']??uri.queryParameters['s']??'')??(seasons.isEmpty?1:seasons.first);
     final image = uri.host=='7reels.cc'?_first(doc.querySelectorAll('img').where((e)=>e.attributes['alt']==title)):doc.querySelector('.poster img,.movie-poster img,.entry-content img,.entry.clearfix img');
     final poster = _imageUri(image?.attributes['data-src'] ?? image?.attributes['src'] ?? meta('og:image'), uri);
-    final genres = cine ? doc.querySelectorAll('.movspan a[href*="/genres/"]').map((e)=>_clean(e.text)).toSet().join(' · ') : '';
-    final runtime = cine ? tag(r'^\d+\s*(?:min|m|minutes?)$') : '';
-    final rating = cine ? _clean(doc.querySelector('[itemprop="ratingValue"]')?.text) : '';
+    final multi = uri.host == 'multimovieshd.com';
+    String field(String selector) {
+      final element = doc.querySelector(selector);
+      return _clean(element?.attributes['content'] ?? element?.text);
+    }
+    final genres = multi ? doc.querySelectorAll('[itemprop="genre"],.genres a,a[href*="/genre/"]').map((e)=>_clean(e.attributes['content'] ?? e.text)).where((s)=>s.isNotEmpty).toSet().join(' · ') : cine ? doc.querySelectorAll('.movspan a[href*="/genres/"]').map((e)=>_clean(e.text)).toSet().join(' · ') : '';
+    final runtime = multi ? field('[itemprop="duration"],.runtime,.duration') : cine ? tag(r'^\d+\s*(?:min|m|minutes?)$') : '';
+    final rating = multi ? field('[itemprop="ratingValue"],.rating-value,.vote-average') : cine ? _clean(doc.querySelector('[itemprop="ratingValue"]')?.text) : '';
     return MayaCatalogDetail(title: MayaCatalogTitle(uri: uri, title: title, poster: poster, year: year,rating:rating,
       kind: episodes.isNotEmpty ? MayaCatalogKind.series : kind(uri), languages: languages),
       genres:genres,runtime:runtime,
       overview: _clean((cine ? doc.querySelector('.ploting p')?.text : null) ?? doc.querySelector('.wp-content p,.description,.entry-content p,.entry.clearfix p')?.text ??
-        doc.querySelector('meta[name="description"]')?.attributes['content']), backdrop: poster,
+        doc.querySelector('meta[name="description"]')?.attributes['content'] ?? (multi ? meta('og:description') : '')), backdrop: poster,
       language: languages.map((code) => MayaContentLanguage.names[code]).join(' · '),
       quality: cine && tags.isNotEmpty ? tag(r'^(?:HD|SD|FHD|UHD|4K|CAM|HDTC|HDRip|\d{3,4}p)$') : _clean(doc.querySelector('.quality-value,.featu')?.text),
       episodes: episodes.where((e)=>e.season==selectedSeason || uri.host=='9xflix.review').toList(), seasons: seasons,
