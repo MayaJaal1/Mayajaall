@@ -35,6 +35,19 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mayajaal/device_identity")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "scopedId") {
+                    val id = runCatching {
+                        android.provider.Settings.Secure.getString(
+                            applicationContext.contentResolver, android.provider.Settings.Secure.ANDROID_ID
+                        )
+                    }.getOrNull()
+                    result.success(id)
+                } else {
+                    result.notImplemented()
+                }
+            }
         captureShare(intent)
         MayaUpdateBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         val ads = MayaAdsBridge(this, flutterEngine.dartExecutor.binaryMessenger)

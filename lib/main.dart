@@ -1445,50 +1445,62 @@ class VideoOwnerResolver {
 // DEVICE ID HELPER
 // ═══════════════════════════════════════════════════════════════════════════════
 class DeviceIdHelper {
-  static String? _cached;
+  static Future<String>? _loading;
   static String? _cachedHash;
+  static const _channel = MethodChannel('mayajaal/device_identity');
 
-  static Future<String> get() async {
-    if (_cached != null) return _cached!;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      String? stored = prefs.getString('mj_device_id');
-      if (stored != null && stored.isNotEmpty) {
-        _cached = stored;
-        return stored;
+  // Never derive a device identity from the model and OS build. Both are
+  // shared by many phones. Only a domain-separated digest leaves this helper.
+  static String? androidKey(String? value) {
+    final raw = value?.trim().toLowerCase() ?? '';
+    if (!RegExp(r'^[0-9a-f]{1,16}$').hasMatch(raw) ||
+        RegExp(r'^0+$').hasMatch(raw) || raw == '9774d56d682e549c') return null;
+    final digest = crypto.sha256.convert(utf8.encode('mayajaal:android:v2:$raw'));
+    return 'and2-${digest.toString().substring(0, 32)}';
+  }
+
+  static Future<String> get() => _loading ??= _load().catchError(
+    (Object error) {
+      _loading = null;
+      throw error;
+    },
+  );
+
+  static Future<String> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getString('mj_device_id');
+    if (Platform.isAndroid) {
+      String? key;
+      try {
+        key = androidKey(await _channel.invokeMethod<String>('scopedId'));
+      } on MissingPluginException {
+        // A Dart-only update can run on an older native shell.
+      } on PlatformException {
+        // Retain the existing binding if Android is temporarily unavailable.
       }
-      final info = DeviceInfoPlugin();
-      if (Platform.isAndroid) {
-        final a = await info.androidInfo;
-        stored = 'and-${a.id}-${a.model}'.replaceAll(
-          RegExp(r'[^a-zA-Z0-9-]'),
-          '',
-        );
-      } else if (Platform.isIOS) {
-        final i = await info.iosInfo;
-        stored = 'ios-${i.identifierForVendor ?? 'unknown'}';
-      } else {
-        stored = 'dev-${DateTime.now().millisecondsSinceEpoch}';
+      if (key != null) {
+        if (key != stored) await prefs.setString('mj_device_id', key);
+        return key;
       }
-      await prefs.setString('mj_device_id', stored);
-      _cached = stored;
-      return stored;
-    } catch (_) {
-      _cached = 'dev-${DateTime.now().millisecondsSinceEpoch}';
-      return _cached!;
     }
+    if (stored != null && stored.isNotEmpty) return stored;
+    final ios = Platform.isIOS
+        ? (await DeviceInfoPlugin().iosInfo).identifierForVendor
+        : null;
+    final random = math.Random.secure();
+    final fallback = base64Url.encode(List<int>.generate(24, (_) => random.nextInt(256)));
+    final key = ios != null && ios.isNotEmpty ? 'ios-$ios' : 'dev-$fallback';
+    if (!await prefs.setString('mj_device_id', key)) {
+      throw StateError('Device identity unavailable');
+    }
+    return key;
   }
 
   static Future<String> getHash() async {
     if (_cachedHash != null) return _cachedHash!;
-    try {
-      final raw = await get();
-      final digest = crypto.sha256.convert(utf8.encode('mj_salt_2026_$raw'));
-      _cachedHash = digest.toString().substring(0, 24);
-      return _cachedHash!;
-    } catch (_) {
-      return 'unknown';
-    }
+    final raw = await get();
+    final digest = crypto.sha256.convert(utf8.encode('mj_salt_2026_$raw'));
+    return _cachedHash = digest.toString().substring(0, 24);
   }
 }
 
@@ -13686,6 +13698,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   String? _catalogWatchSession;
   String? _catalogWatchUid;
+  bool _deviceSyncRetried = false;
 
   bool get _canMeasureCatalogWatch => _isInitialized && _playing && !_hasError &&
     _pendingSeeks == 0 && !_pipRequested && !_adBreakRunning && !_resumeAdBusy &&
@@ -13717,6 +13730,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         body: body,
       ).timeout(const Duration(seconds: 20)));
       if (!mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+      if (response.statusCode == 403 && !_deviceSyncRetried &&
+          response.body.contains('Registered device mismatch')) {
+        // A deep link can open before the post-login profile write completes.
+        // Keep an existing session and measured time. Never retry self/duplicate.
+        _deviceSyncRetried = true;
+        await MayaJaalAccount.syncUserToRTDB(user).timeout(const Duration(seconds: 8));
+        _nextViewReport = DateTime.now();
+        return;
+      }
       if (response.statusCode == 403 && session != null) {
         _catalogWatchSession = null;
         _catalogWatchClock.reset();
