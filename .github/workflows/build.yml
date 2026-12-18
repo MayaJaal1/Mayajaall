@@ -3,6 +3,7 @@ name: Build MayaJaal APK
   push:
     branches:
     - main
+    - test/reward-identity-1218
     - fix/playback-v17
     - fix/playback-v18
     - fix/silent-preview-1217
