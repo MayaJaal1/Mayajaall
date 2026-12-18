@@ -5315,8 +5315,18 @@ class _MayaOriginalMovieState extends State<_MayaOriginalMovie>
       if (widget.cinegram && !failed)
         const Padding(
           padding: EdgeInsets.all(10),
-          child: Text('If Cinegram asks for verification, complete it here to play.',
+          child: Text('Complete any Cinegram verification here, then retry in MayaJaal.',
             textAlign: TextAlign.center, style: TextStyle(color: Colors.white70)),
+        ),
+      if (widget.cinegram && !failed)
+        TextButton.icon(
+          icon: const Icon(Icons.play_arrow_rounded),
+          label: const Text('Retry in MayaJaal Player'),
+          onPressed: () {
+            if (stopped || ModalRoute.of(context)?.isCurrent != true) return;
+            pauseMedia();
+            Navigator.of(context).pop(true);
+          },
         ),
       if (failed)
         const Expanded(child: Center(child: Text('Reload to reopen the website player.',
@@ -15808,9 +15818,20 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           _streamError = 'Cinegram playback can continue in its player.';
         });
       }
-      await Navigator.of(context).push<void>(MaterialPageRoute<void>(
-        builder: (_) => _MayaOriginalMovie(title: title, cinegram: cinegram),
-      ));
+      if (cinegram) {
+        final originalSource = widget.sourcePageUrl;
+        final retry = await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(
+          builder: (_) => _MayaOriginalMovie(title: title, cinegram: true),
+        ));
+        if (retry == true && mounted && ModalRoute.of(context)?.isCurrent == true &&
+            widget.sourcePageUrl == originalSource && _cinegramBrowserPage == title) {
+          await _retryVideo();
+        }
+      } else {
+        await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+          builder: (_) => _MayaOriginalMovie(title: title, cinegram: cinegram),
+        ));
+      }
     } finally {
       _openingOriginalPlayer = false;
     }

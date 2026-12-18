@@ -175,7 +175,10 @@ public final class MayaCinemaResolver {
             channel=new MethodChannel(messenger,"mayajaal/cinema_source/"+id);
             WebSettings settings=web.getSettings();
             settings.setJavaScriptEnabled(true);
-            settings.setUserAgentString("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
+            // Match the on-device WebView used for interactive Cinegram verification.
+            if (!"cinegram.tv".equalsIgnoreCase(source.getHost())) {
+                settings.setUserAgentString("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
+            }
             settings.setDomStorageEnabled(true);
             settings.setMediaPlaybackRequiresUserGesture(documentMode || !canMute);
             android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(web,true);
