@@ -230,7 +230,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
           original = card;
         } else {
           original = await repository.libraryDetail(source,
-              force: refreshCinegram || (source.host == 'ghostflix.st' && allowSlowerServers));
+              force: refreshCinegram || (source.host == 'ghostflix.st' && allowSlowerServers) ||
+                  (source.host == '9xflix.review' && allowSlowerServers));
         }
       } catch (_) {
         final remembered = await repository.rememberedDetail(source);
@@ -316,25 +317,31 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
   final _nineClients = <http.Client>{};
   Future<void> _tryNineFiles(MayaCatalogDetail data) async {
-    final queue = data.downloads.iterator;
+    final queue = data.downloads.map((file) => file.uri).toSet().iterator;
     final pending = <Uri,Future<(Uri,MayaCinemaMedia?)>>{};
     final seen = <Uri>{};
+    final streams = <Uri,StreamIterator<MayaCinemaMedia>>{};
+    final clients = <Uri,http.Client>{};
     Future<(Uri,MayaCinemaMedia?)> check(Uri link) async {
-      final client = http.Client();
-      _nineClients.add(client);
+      final iterator = streams.putIfAbsent(link, () {
+        final client = clients[link] = http.Client();
+        _nineClients.add(client);
+        return StreamIterator<MayaCinemaMedia>(MayaCinemaLinkResolver.playableFiles(
+            [link], source: data.title.uri, client: client));
+      });
       try {
-        final media = await MayaCinemaLinkResolver.resolve([link],source:data.title.uri,client:client)
-            .timeout(const Duration(seconds:12));
-        return (link,media);
-      } catch (_) {
-        return (link,null);
-      } finally {
-        if (_nineClients.remove(client)) client.close();
-      }
+        if (await iterator.moveNext().timeout(const Duration(seconds: 22))) {
+          return (link, iterator.current);
+        }
+      } catch (_) { /* Exhaust this mirror only. */ }
+      unawaited(iterator.cancel());
+      final client = clients.remove(link);
+      if (client != null && _nineClients.remove(client)) client.close();
+      return (link,null);
     }
     void fill() {
       while (!_disposed && pending.length < 3 && queue.moveNext()) {
-        final url = queue.current.uri;
+        final url = queue.current;
         pending[url] = check(url);
       }
     }
@@ -354,11 +361,14 @@ class MayaCinemaSession with WidgetsBindingObserver {
             status.value = 'Trying another quality…';
           }
         }
+        // Resume this quality after a duplicate or a failed native prepare.
+        if (media != null && !_disposed) pending[link] = check(link);
         fill();
       }
       if (!_disposed) throw const MayaCinemaSourceException('No playable file was found for this title.');
     } finally {
       _closeNineFiles();
+      for (final iterator in streams.values) { unawaited(iterator.cancel()); }
     }
   }
   void _closeNineFiles() {

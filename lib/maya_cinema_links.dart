@@ -94,6 +94,16 @@ class MayaCinemaLinkResolver {
           }
         }
         final links = <String?>[
+          if (source.host == '9xflix.review' && !downloadOnly) ...[
+            ...document.querySelectorAll('video[data-src],video source[data-src],iframe[data-src],iframe[src]').where((node) {
+              final label = ['id','class','title','name'].map((key) => node.attributes[key] ?? '').join(' ');
+              return node.localName != 'iframe' || RegExp(r'\b(?:player|video|stream|embed)\b', caseSensitive:false).hasMatch(label);
+            }).map((node) => node.attributes['data-src'] ?? node.attributes['src']),
+            ...document.querySelectorAll('a[href]').where((node) =>
+                RegExp(r'^(?:watch(?: online| now)?|play(?: video| now)?|stream(?: online)?|mirror|server|fast download|instant download|cloud download)\b',caseSensitive:false).hasMatch(node.text.trim()) &&
+                !RegExp(r'trailer|sample|advert|\.apk',caseSensitive:false).hasMatch(node.text + (node.attributes['href'] ?? '')))
+              .map((node) => node.attributes['href']),
+          ],
           ...document.querySelectorAll('video[src],video source[src]').map((n) => n.attributes['src']),
           ...document.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"]').map((n) => n.attributes['content']),
           ...document.querySelectorAll('a[download][href],a#downloadbtn[href],a.download-button[href],#download a[href]').map((n) => n.attributes['href']),
