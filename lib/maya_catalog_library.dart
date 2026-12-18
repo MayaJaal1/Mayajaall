@@ -39,7 +39,8 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         original = original.withCard(saved.title);
       }
     }
-    if(primary || !needsEpisodes)return original;
+    if (primary) return completeSeason(original, force:force);
+    if (!needsEpisodes) return original;
     return await matchingDetail(original,source:source,requireEpisodes:needsEpisodes)??original;
   }
 

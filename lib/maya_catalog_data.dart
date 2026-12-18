@@ -215,6 +215,15 @@ class MayaCatalogDetail {
   final String overview, backdrop, genres, quality, language, runtime,externalId;
   final List<int> seasons;
   final int selectedSeason;
+  final List<int> episodeRanges;
+  final int? selectedRange;
+  final bool incompleteRanges;
+  MayaCatalogDetail withEpisodes(List<MayaCatalogEpisode> rows, bool incomplete) =>
+      MayaCatalogDetail(title:title, overview:overview, backdrop:backdrop, genres:genres,
+        quality:quality, language:language, runtime:runtime, externalId:externalId,
+        seasons:seasons, selectedSeason:selectedSeason, episodes:rows, servers:servers,
+        downloads:downloads, publishedFacts:publishedFacts, browserPlayback:browserPlayback,
+        episodeRanges:episodeRanges, selectedRange:selectedRange, incompleteRanges:incomplete);
   final List<MayaCatalogEpisode> episodes;
   final List<MayaCatalogServer> servers;
   final List<MayaCatalogDownload> downloads;
@@ -223,6 +232,7 @@ class MayaCatalogDetail {
   MayaCatalogDetail withCard(MayaCatalogTitle card, {String fallbackId = ''}) => MayaCatalogDetail(
     title:title.fillMissing(card), overview:overview, backdrop:backdrop,
     genres:genres, quality:quality, language:language, runtime:runtime, externalId:externalId.isEmpty ? fallbackId : externalId,
+    episodeRanges:episodeRanges, selectedRange:selectedRange, incompleteRanges:incompleteRanges,
     seasons:seasons, selectedSeason:selectedSeason, episodes:episodes, servers:servers,
     downloads:downloads, publishedFacts:publishedFacts, browserPlayback:browserPlayback);
   const MayaCatalogDetail({
@@ -230,6 +240,7 @@ class MayaCatalogDetail {
     required this.title, this.overview = '', this.backdrop = '',
     this.genres = '', this.quality = '', this.language = '', this.runtime = '',this.externalId='',
     this.seasons = const [], this.selectedSeason = 1,
+    this.episodeRanges = const [], this.selectedRange, this.incompleteRanges = false,
     this.episodes = const [], this.servers = const [], this.downloads = const [], this.browserPlayback = true,
   });
 }
@@ -342,11 +353,20 @@ class MayaCatalogParser {
     final badges = doc.querySelectorAll('.cinejoy-meta-pill').map((e) => _clean(e.text)).toList();
     final year = _first(badges.map((v) => RegExp(r'\b(?:19|20)\d{2}\b')
         .firstMatch(v)?.group(0)).whereType<String>()) ?? '';
-    final seasons = doc.querySelectorAll('.cinejoy-season-select option')
+    // Episode ranges and seasons share a CSS class on paged series.
+    final menus = doc.querySelectorAll('.cinejoy-season-select, #episodeRangeSelect, .episode-range-select');
+    bool isRange(dom.Element m) => m.id == 'episodeRangeSelect' ||
+        m.classes.contains('episode-range-select') ||
+        m.attributes['aria-label']?.toLowerCase() == 'episode range';
+    final seasonMenu = _first(menus.where((m) => !isRange(m)));
+    final rangeMenu = _first(menus.where(isRange));
+    List<int> options(dom.Element? menu) => (menu?.querySelectorAll('option') ?? <dom.Element>[])
         .map((e) => int.tryParse(e.attributes['value'] ?? ''))
         .whereType<int>().where((s) => s > 0).toSet().toList()..sort();
-    final selectedOption = doc.querySelector('.cinejoy-season-select option[selected]')
-        ?.attributes['value'];
+    final seasons = options(seasonMenu);
+    final ranges = options(rangeMenu);
+    final selectedOption = seasonMenu?.querySelector('option[selected]')?.attributes['value'];
+    final selectedRange = int.tryParse(rangeMenu?.querySelector('option[selected]')?.attributes['value'] ?? '');
     final episodeSeason = uri.pathSegments.length == 6
         ? int.tryParse(uri.pathSegments[3]) : null;
     final episodes = <String, MayaCatalogEpisode>{};
@@ -367,6 +387,10 @@ class MayaCatalogParser {
         runtime: _clean(card.querySelector('.cinejoy-ep-badge-time')?.text),
       ));
     }
+    for (final episode in episodes.values) {
+      if (!seasons.contains(episode.season)) seasons.add(episode.season);
+    }
+    seasons.sort();
     final servers = <MayaCatalogServer>[];
     final serverIndices = <int>{};
     for (final chip in doc.querySelectorAll('#playerServerGrid .server-chip[data-url]')) {
@@ -393,7 +417,7 @@ class MayaCatalogParser {
       quality: _clean(doc.querySelector('.cinejoy-badge-hd')?.text),
       language: _clean(doc.querySelector('.cinejoy-badge-audio')?.text),
       runtime: _first(badges.where((s) => RegExp(r'^\d+h|\d+m$').hasMatch(s))) ?? '',
-      seasons: seasons,
+      seasons: seasons, episodeRanges: ranges, selectedRange: selectedRange,
       selectedSeason: int.tryParse(uri.queryParameters['season'] ?? '') ??
           episodeSeason ?? int.tryParse(selectedOption ?? '') ??
           (seasons.isEmpty ? 1 : seasons.first),
@@ -714,6 +738,47 @@ class MayaCatalogRepository {
       }
     }catch(_){}
     return '';
+  }
+
+  // Keep range requests out of stream preparation. Only browse and auto-next need them.
+  Future<MayaCatalogDetail> completeSeason(MayaCatalogDetail first, {bool force=false}) async {
+    if (first.episodeRanges.isEmpty) return first;
+    final season = first.selectedSeason;
+    final root = MayaCatalogSource.seasonUri(first.title.uri, season);
+    final rows = <int, MayaCatalogEpisode>{};
+    void collect(MayaCatalogDetail page) {
+      for (final e in page.episodes) {
+        if (e.season == season && e.uri.pathSegments.take(2).join('/') ==
+            root.pathSegments.take(2).join('/') && MayaCatalogSource.sameOrigin(e.uri,root)) {
+          rows.putIfAbsent(e.number, () => e);
+        }
+      }
+    }
+    collect(first);
+    final pending = first.episodeRanges.where((start) =>
+        start != first.selectedRange || rows.isEmpty).toList().iterator;
+    var incomplete = false;
+    Future<void> worker() async {
+      while (pending.moveNext()) {
+        final start = pending.current;
+        final uri = root.replace(queryParameters: {...root.queryParameters,
+          'ep_range': start.toString(), 'ep_order':'oldest'});
+        try {
+          final page = await detail(uri, force:force);
+          if ((page.selectedRange != null && page.selectedRange != start) ||
+              !page.episodes.any((e) => e.season == season && e.number >= start)) {
+            incomplete = true;
+            continue;
+          }
+          collect(page);
+        } on Exception {
+          incomplete = true;
+        }
+      }
+    }
+    await Future.wait([worker(),worker()]);
+    final sorted = rows.values.toList()..sort((a,b)=>a.number.compareTo(b.number));
+    return first.withEpisodes(sorted, incomplete);
   }
 
   Future<MayaCatalogDetail> detail(Uri uri, {bool force = false, bool renderPlayback = false}) async {
