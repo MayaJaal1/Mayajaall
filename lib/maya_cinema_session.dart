@@ -221,7 +221,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       MayaCatalogDetail original;
       var hasOriginal = true;
       try {
-        final card = source.host=='cinegram.tv' && source.path.startsWith('/movie/')
+        final refreshCinegram = source.host == 'cinegram.tv' && allowSlowerServers;
+        final card = !refreshCinegram && source.host=='cinegram.tv' && source.path.startsWith('/movie/')
             ? await repository.rememberedDetail(source) : null;
         if (card != null) {
           // Load the normal player directly from the selected listing. Preview
@@ -229,7 +230,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           original = card;
         } else {
           original = await repository.libraryDetail(source,
-              force: source.host == 'ghostflix.st' && allowSlowerServers);
+              force: refreshCinegram || (source.host == 'ghostflix.st' && allowSlowerServers));
         }
       } catch (_) {
         final remembered = await repository.rememberedDetail(source);
@@ -661,6 +662,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
     unawaited(found.future.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     bool checking = false;
     final page = MayaCatalogProviders.playbackPage(data.title.uri);
+    // Keep other providers' timing even when reached as a fallback.
+    final cinegramPage = source.host == 'cinegram.tv' && page.host == 'cinegram.tv';
     final minimum = kDebugMode && _debugMinimum != null ? _debugMinimum! : 120.0;
     final id = await bridge.invokeMethod<int>('open', {
       'source': page.toString(), 'prepareScript': mayaCinemaPlayerScript(page, server?.index),
@@ -700,13 +703,24 @@ class MayaCinemaSession with WidgetsBindingObserver {
           if (!quick) status.value = 'Checking video and audio…';
           MayaCinemaMedia checked;
           if (context.isNotEmpty) {
-            final raw = await bridge.invokeMapMethod<String,dynamic>('probe', {'context':context,'url':candidate.url.toString()}).timeout(const Duration(seconds:12));
+            final raw = await bridge.invokeMapMethod<String,dynamic>('probe', {'context':context,'url':candidate.url.toString()}).timeout(Duration(seconds: cinegramPage ? 18 : 12));
             final address = Uri.tryParse('${raw?['url'] ?? ''}');
             if (!MayaCinemaMedia.publicHttps(address)) throw const MayaCinemaSourceException('Invalid video response.');
             checked = MayaCinemaMedia(url:address!,headers:Map<String,String>.from(raw?['headers'] ?? {}),
               format:'${raw?['format'] ?? ''}',duration:candidate.duration,
               fileSizeBytes: (raw?['fileSizeBytes'] as num?)?.toInt() ?? 0);
-          } else { checked = await MayaCinemaProbe.verify(candidate); }
+          } else {
+            try {
+              checked = await MayaCinemaProbe.verify(candidate);
+            } on MayaCinemaSourceException catch (error) {
+              // Retry only a timed-out prefix read, never an HTTP refusal.
+              if (!cinegramPage || _disposed || attempt.closed || found.isCompleted ||
+                  error.message != 'The video source is taking too long. Please retry.') {
+                rethrow;
+              }
+              checked = await MayaCinemaProbe.verify(candidate);
+            }
+          }
           if (!found.isCompleted && !attempt.closed) {
             final rawLabels = event is Map ? event['audioLabels'] : null;
             final labels = rawLabels is List ? rawLabels.whereType<String>()
@@ -735,7 +749,11 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (found.isCompleted) { timer.cancel(); return; }
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
-      final limit = source.host=='cinegram.tv' && page.host!='cinegram.tv' && !checking && !allowSlowerServers
+      // 250 ms ticks. Allow a late probe to finish before moving on.
+      final cinegramTicks = (allowSlowerServers ? 30 : 20) * 4;
+      final limit = cinegramPage
+          ? cinegramTicks + (checking ? 76 : 0)
+          : source.host=='cinegram.tv' && page.host!='cinegram.tv' && !checking && !allowSlowerServers
           ? 32 : page.host=='cinegram.tv' ? (checking || allowSlowerServers ? 104 : 52) : _multi(data.title.uri) && _requestedLabel.isEmpty
           ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
               ? 88 : const [56, 20, 64, 36][rank]))
