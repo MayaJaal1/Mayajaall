@@ -258,49 +258,51 @@ class MayaCinemaSession with WidgetsBindingObserver {
         }
       }
 
-      // An exact title/year match can prepare metadata while the public
-      // player opens. Only one media decoder may be running at a time.
-      final cinegram = original.title.uri.host=='cinegram.tv';
-      final match = cinegram && original.title.year.isNotEmpty
-          ? repository.matchingDetails(original,source:source,onlyHost:repository.origin.host)
-            .first.timeout(const Duration(seconds:12)).then<MayaCatalogDetail?>((v)=>v,onError:(Object _,StackTrace __)=>null)
-          : null;
-      if (hasOriginal && await trySource(original)) return;
-      if (cinegram && !_disposed) {
-        // Upgrade a cached movie card to its actual public metadata. A
-        // provider identifier is more precise than text-only search.
-        try {
-          final full = await repository.detail(source).timeout(const Duration(seconds:5));
-          if (full.externalId.isNotEmpty && full.title.kind == original.title.kind &&
-              MayaCatalogLibrary.name(full.title.title)==MayaCatalogLibrary.name(original.title.title) &&
-              full.title.year == original.title.year) original = full;
-        } on Exception { /* Keep the previously validated card. */ }
-      }
-      if (!_disposed && match!=null) {
-        final alternate=await match;
-        if (!_disposed && alternate!=null && await trySource(alternate)) return;
-      }
-      if (_disposed) return;
-
-      status.value = 'Checking another source for this title…';
-      final hosts = MayaPlaybackSources.preferred({
+      // Only metadata may overlap the original player. A successful primary
+      // never waits for a lookup and never starts a second decoder.
+      final cinegram = original.title.uri.host == 'cinegram.tv';
+      final primaryHost = MayaCatalogSource.siteHost(original.title.uri.host);
+      List<String> backupHosts() => MayaPlaybackSources.preferred({
         ...repository.discoveryHosts,
-        if (cinegram && original.externalId.isNotEmpty && repository.additionalSources) 'nightflix.st',
-      })
-          .where((host)=>match==null || host!=repository.origin.host)
-          .where((host) => !tried.contains(host) &&
-              host != MayaCatalogSource.siteHost(original.title.uri.host));
-      // Keep a single decoder, but use the first eligible metadata match
-      // that arrives instead of waiting for a slower provider to finish.
-      final alternatives = Stream.fromFutures(hosts.map((host) async {
+        if (cinegram && original.externalId.isNotEmpty && repository.additionalSources)
+          'nightflix.st',
+      }).where((host) => host != primaryHost && !tried.contains(host)).toList();
+
+      Future<MayaCatalogDetail?> lookup(String host, MayaCatalogDetail card) async {
+        if (_disposed) return null;
         try {
-          return await repository.matchingDetails(original,
-            source: source, audioLanguage: cinegram && audioLanguage=='hi'?'':audioLanguage, onlyHost: host)
-              .first.timeout(const Duration(seconds: 16));
+          return await repository.matchingDetails(card, source: source,
+              audioLanguage: cinegram && audioLanguage == 'hi' ? '' : audioLanguage,
+              onlyHost: host).first.timeout(const Duration(seconds: 16));
         } catch (_) {
           return null;
         }
-      }));
+      }
+
+      Future<MayaCatalogDetail> completeCard(MayaCatalogDetail card) async {
+        if (!cinegram || card.externalId.isNotEmpty) return card;
+        try {
+          final full = await repository.detail(source).timeout(const Duration(seconds: 5));
+          if (full.externalId.isNotEmpty && full.title.kind == card.title.kind &&
+              MayaCatalogLibrary.name(full.title.title) == MayaCatalogLibrary.name(card.title.title) &&
+              full.title.year == card.title.year) return full;
+        } catch (_) { /* Keep the validated listing. */ }
+        return card;
+      }
+
+      final primary = hasOriginal ? trySource(original) : Future.value(false);
+      final card = completeCard(original);
+      final prepared = <String, Future<MayaCatalogDetail?>>{};
+      for (final host in backupHosts().take(2)) {
+        prepared[host] = card.then((value) => lookup(host, value));
+      }
+      if (await primary || _disposed) return;
+      status.value = 'Checking another source for this title…';
+      original = await card;
+      if (_disposed) return;
+      // Reuse the pending requests. Only expand the search on failure.
+      final alternatives = Stream.fromFutures(backupHosts().map(
+          (host) => prepared[host] ?? lookup(host, original)));
       await for (final alternate in alternatives) {
         if (_disposed || (alternate != null && await trySource(alternate))) return;
       }
