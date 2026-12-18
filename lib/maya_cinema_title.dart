@@ -43,6 +43,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   }
   Uri get _root=>_resolvedRoot??widget.source;
   Future<void> _readProgress() async {
+    final generation = _generation;
     final audio=await MayaWatchProgress.audio(_owner,_root);
     var last=await MayaWatchProgress.last(_owner,_root);
     final sources=_detail?.episodes.map((e)=>e.uri).toList()??<Uri>[];
@@ -60,7 +61,13 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
         }
       }
     }
-    if(mounted)setState((){_audio=_languages.contains(audio)?audio:'';_continue=last;_progress=progress;});
+    if (!mounted || generation != _generation) return;
+    final previous = last;
+    if (previous != null && (_detail?.seasons.isNotEmpty ?? false) &&
+        !sources.any((uri)=>MayaCinemaEpisodes.identity(uri)==MayaCinemaEpisodes.identity(previous.source))) {
+      last = null;
+    }
+    setState((){_audio=_languages.contains(audio)?audio:'';_continue=last;_progress=progress;});
   }
   Future<void> _chooseAudio(String audio) async {
     if(audio.isNotEmpty&&!_languages.contains(audio))return;
@@ -313,7 +320,11 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
                     ),
                   ]),
                 ),
-                if (data.episodes.isEmpty) const Padding(
+                if (data.incompleteRanges) TextButton.icon(
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Some episodes could not load. Retry'),
+                    onPressed: _loading ? null : () => _load(force:true,changingSeason:true)),
+                  if (data.episodes.isEmpty && !data.incompleteRanges) const Padding(
                   padding: EdgeInsets.all(20),
                   child: Text('Episodes are not listed for this season yet.',
                     style: TextStyle(color: Colors.white54)),

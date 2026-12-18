@@ -7970,6 +7970,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _previewQuality='',_previewDuration='',_previewLanguage='';
   bool get _ghostPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'ghostflix.st';
   bool get _cinegramPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'cinegram.tv';
+  bool get _multiPreview => _isCinema && _previewSourceName == 'm1.multimovies.bar';
   bool get _sevenPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == '7reels.cc';
   MayaCatalogDetail? _catalogInfo;
   String _detectedPreviewTracks='', _ghostFormats='';
@@ -8260,8 +8261,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         final measured = _cinemaSizeText(media,session.previewController);
         if (!_isNinePost || measured.isNotEmpty) _videoSize = measured;
         if (_videoSize.isEmpty && !_isNinePost) _videoSize = 'Size unavailable';
-        if (_ghostPreview || _cinegramPreview || _sevenPreview) {
-          _detectedPreviewTracks = _sevenPreview || _ghostPreview
+        if (_ghostPreview || _cinegramPreview || _sevenPreview || _multiPreview) {
+          _detectedPreviewTracks = _multiPreview ? _sevenAudioText(session.preparedTracks, const []) : _sevenPreview || _ghostPreview
               ? _sevenAudioText(session.preparedTracks, session.audioLabels)
               : _cinemaAudioText(session.preparedTracks,session.audioLabels);
           final duration = session.previewController?.videoPlayerController?.value.duration;
@@ -8277,7 +8278,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               ? '${media.duration.inMinutes} min' : '${media.duration.inSeconds} sec';
         }
       });
-      if (_sevenPreview || _ghostPreview) {
+      if (_sevenPreview || _ghostPreview || _multiPreview) {
         final controller = session.previewController;
         final id = controller?.videoPlayerController?.textureId;
         if (id == null) return;
@@ -8285,7 +8286,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         if (!mounted || _previewHandedOff || !identical(session, _previewCinema) ||
             session.previewController?.videoPlayerController?.textureId != id) return;
         if (tracks.length >= session.preparedTracks.length) {
-          setState(() => _detectedPreviewTracks = _sevenAudioText(tracks, session.audioLabels));
+          setState(() => _detectedPreviewTracks = _sevenAudioText(tracks, _multiPreview ? const [] : session.audioLabels));
         }
       }
       if (_isNinePost) {
@@ -8892,7 +8893,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   Text(info.overview,style:const TextStyle(color:Colors.white,height:1.35)),
                 ],
               ],
-              if ((_ghostPreview || _cinegramPreview || _sevenPreview) && _detectedPreviewTracks.isNotEmpty) ...[
+              if ((_ghostPreview || _cinegramPreview || _sevenPreview || _multiPreview) && _detectedPreviewTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 Text('Detected audio tracks',style:Theme.of(context).textTheme.labelMedium),
                 Text(_detectedPreviewTracks),
@@ -12957,7 +12958,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final session = _cinemaSession;
       final media = session?.resolved;
       setState(() {
-        if (session != null && (session.detail?.title.uri.host == '7reels.cc' || session.source.host == 'ghostflix.st')) {
+        if (session != null && (session.detail?.title.uri.host == '7reels.cc' || session.source.host == 'ghostflix.st' || session.detail?.title.uri.host == 'm1.multimovies.bar')) {
           if (tracks.isNotEmpty) _cinemaAudioSummary = _sevenAudioText(tracks, session.audioLabels);
         } else {
           _cinemaAudioSummary = _cinemaAudioText(tracks, session?.audioLabels ?? const []);

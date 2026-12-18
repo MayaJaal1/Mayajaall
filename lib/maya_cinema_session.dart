@@ -829,7 +829,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
       final tracks = await MayaNativeMediaTracks.audio(id,quick:true);
       if (_disposed) return;
-      if (source.host=='ghostflix.st' || source.host=='cinegram.tv' || const {'ghostflix.st','7reels.cc','cinegram.tv'}.contains(data.title.uri.host)) preparedTracks = List.unmodifiable(tracks);
+      preparedTracks = List.unmodifiable(tracks);
       for (final track in tracks) {
         if (wanted.isEmpty || (MayaContentLanguage.code(track.language) != wanted &&
             MayaContentLanguage.code(track.label) != wanted)) continue;
