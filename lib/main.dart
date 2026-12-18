@@ -1519,6 +1519,10 @@ class LegalPolicyDialog {
   static const _sections = <String, List<(String, String)>>{
     'privacy': [
       (
+        'Telegram and shared sign-in',
+        'We use your Telegram ID to link your MayaJaal account across five bots. We process channel and group IDs, settings, search text and moderation records. Listing providers may receive known titles or short search prefixes. Search replies are scheduled for removal after five minutes. This does not erase your original message. /logout disconnects all five bots without deleting your account.',
+      ),
+      (
         'About this policy',
         'This policy explains how MayaJaal handles information when you use the Android app, web dashboard or official Telegram bots.',
       ),
@@ -1572,6 +1576,10 @@ class LegalPolicyDialog {
       ),
     ],
     'terms': [
+      (
+        'Bot permissions',
+        'Use only content you have permission to share. Channel owners must grant posting access and confirm /connect. Group owners confirm /setup and grant the permissions needed for moderation. Check the linked account before enabling either feature.',
+      ),
       (
         'Using MayaJaal',
         'These terms apply to the Android app, web dashboard and official Telegram bots. By creating an account or using the service, you agree to these terms.',
@@ -1631,6 +1639,10 @@ class LegalPolicyDialog {
     ],
     'dmca': [
       (
+        'Catalog search',
+        'Movie Finder searches public listings. Private uploads are not a public search directory. When reporting a result, include the exact MayaJaal link and title.',
+      ),
+      (
         'About this policy',
         'This policy describes how to report suspected copyright infringement and request review of a takedown under applicable law, including 17 U.S.C. § 512 where applicable.',
       ),
@@ -1660,6 +1672,10 @@ class LegalPolicyDialog {
       ),
     ],
     'partner': [
+      (
+        'Who earns from bot links?',
+        'Connect your own MayaJaal account once. New links you create belong to that account. Eligible views on your links count toward your earnings. A post or click alone earns nothing. As channel owner, add Expiry Bot as an admin with Post Messages. In its private chat, send /connect followed by your @channel, channel ID or a post link. Check /autopost. Each new automatic post uses your own link. Two channel owners can post the same title. Each gets a separate link, and each earns only from eligible views on their own link. Group search results and their Personal chat copies credit the connected group owner. Check approved earnings in your wallet.',
+      ),
       (
         'Who these terms apply to',
         'These terms govern MayaJaal creator participation, qualified views, ranking and content sharing.',
@@ -1698,6 +1714,10 @@ class LegalPolicyDialog {
       ),
     ],
     'support': [
+      (
+        'Connecting the five bots',
+        'Copy the /api command from My API Key. Send it once in a private chat with an official bot. Check /account. All five bots share this sign-in. Never share your key in a group or with support. If your account looks wrong, use /logout before connecting the correct account. In the app, open MayaJaal Bots for the official links.',
+      ),
       (
         'About MayaJaal',
         'MayaJaal brings media playback, downloads and your personal library together. Use Home to paste a link, MayaGram and Channels to browse your Telegram communities, and History to find videos you watched.',
@@ -2428,7 +2448,6 @@ class MayaJaalAccount {
   static String? cachedEmail;
   static String? cachedName;
   static String? cachedPhoto;
-  static String? cachedApiKey;
 
   static DatabaseReference get _rtdb => FirebaseDatabase.instance.ref();
 
@@ -2446,7 +2465,6 @@ class MayaJaalAccount {
       cachedName = user.displayName;
       cachedPhoto = user.photoURL;
       await syncUserToRTDB(user);
-      await loadApiKey();
     }
   }
 
@@ -2508,29 +2526,36 @@ class MayaJaalAccount {
     }
   }
 
-  static Future<String> loadApiKey() async {
-    if (cachedUid == null) return '';
-    try {
-      final ref = _rtdb.child('users/$cachedUid/apiKey');
-      final snap = await ref.once();
-      var key = snap.snapshot.value as String?;
+  static final _pendingKeys = <String, Future<String>>{};
 
-      if (key == null || key.length < 20) {
-        key = _generateKey();
-        await ref.set(key);
-      }
-      cachedApiKey = key;
-      return key;
-    } catch (e) {
-      debugPrint('API key load error: $e');
-      return '';
+  static Future<String> loadApiKey() {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || !_mayaAuthorized(user.uid) || cachedUid != user.uid) {
+      return Future.value('');
     }
+    final uid = user.uid;
+    return _pendingKeys.putIfAbsent(uid, () => _requestKey(user)
+        .whenComplete(() { _pendingKeys.remove(uid); }));
   }
 
-  static String _generateKey() {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    final r = math.Random.secure();
-    return List.generate(24, (_) => chars[r.nextInt(chars.length)]).join();
+  static Future<String> _requestKey(User user) async {
+    final uid = user.uid;
+    try {
+      final response = await _mayaCatalogRequest(user, (token) => http.get(
+        Uri.parse('$kBackendBaseUrl/api/user-key'),
+        headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json', 'Cache-Control': 'no-store'},
+      )).timeout(const Duration(seconds: 12));
+      if (response.statusCode != 200 || !_mayaAuthorized(uid) || cachedUid != uid) return '';
+      final body = jsonDecode(response.body);
+      if (body is! Map || body['success'] != true || body['uid'] != uid) return '';
+      final raw = body['apiKey'] ?? body['apikey'] ?? body['key'];
+      if (raw is! String) return '';
+      final key = raw.trim().replaceFirst(RegExp(r'^/api\s+', caseSensitive: false), '');
+      if (key.isEmpty || RegExp(r'\s').hasMatch(key)) return '';
+      return key;
+    } catch (_) {
+      return '';
+    }
   }
 
   static Future<UserCredential?> signInWithGoogle() async {
@@ -2609,7 +2634,6 @@ class MayaJaalAccount {
     cachedEmail = null;
     cachedName = null;
     cachedPhoto = null;
-    cachedApiKey = null;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -4730,7 +4754,6 @@ class _AuthGateState extends State<AuthGate> {
       MayaJaalAccount.cachedEmail = null;
       MayaJaalAccount.cachedName = null;
       MayaJaalAccount.cachedPhoto = null;
-      MayaJaalAccount.cachedApiKey = null;
       _notificationRequestStarted = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && generation == _generation && FirebaseAuth.instance.currentUser == null) {
@@ -4789,15 +4812,9 @@ class _AuthGateState extends State<AuthGate> {
       _MyAppState.instance?._flushPendingLink();
       unawaited(_requestNotificationPermission(user.uid));
       unawaited(SecurityGuard.postLoginDeviceChecks(user.uid, user.email ?? ''));
-      // Profile metadata and API-key loading are independent of first paint.
-      // Preserve their existing order, but don't let a stalled sync block the key.
+      // Fetch private bot credentials only when the owner opens My API Key.
       try {
         await MayaJaalAccount.syncUserToRTDB(user).timeout(const Duration(seconds: 12));
-      } catch (_) {}
-      if (!mounted || generation != _generation ||
-          !_mayaAuthorized(user.uid)) return;
-      try {
-        await MayaJaalAccount.loadApiKey().timeout(const Duration(seconds: 12));
       } catch (_) {}
     });
   }
@@ -6862,20 +6879,36 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
       title: 'MayaJaal Bots', icon: Icons.smart_toy_outlined,
       subtitle: 'Official creator automation tools',
       children: [
+        const _MayaToolCard(child: Text('Your links, your earnings\n\nConnect your own MayaJaal account once. New links you create belong to that account. Eligible views on your links count toward your earnings. A post or click alone earns nothing.', style: TextStyle(color: Colors.white, height: 1.5))),
         _MayaToolCard(child: _MayaToolRow(
           icon: Icons.cloud_upload_outlined, title: 'Upload Bot',
-          subtitle: 'Upload authorized videos and create share links.',
+          subtitle: 'Send a video you can share. Get a MayaJaal link for your audience.',
           onTap: () => _launchURL('https://t.me/Mayajaalfilebot'),
         )),
         _MayaToolCard(child: _MayaToolRow(
-          icon: Icons.link_rounded, title: 'Converter Bot',
-          subtitle: 'Convert supported links and manage sharing.',
+          icon: Icons.link_rounded, title: 'Bulk Converter Bot',
+          subtitle: 'Send several supported URLs together to create individual MayaJaal links.',
           onTap: () => _launchURL('https://t.me/MayaJaalBulkConverterbot'),
+        )),
+        _MayaToolCard(child: _MayaToolRow(
+          icon: Icons.schedule, title: 'Expiry Bot',
+          subtitle: 'Review expiring links and renew them. As channel owner, set up automatic posts with your own links.',
+          onTap: () => _launchURL('https://t.me/MayaJaalExpiryBot'),
+        )),
+        _MayaToolCard(child: _MayaToolRow(
+          icon: Icons.cloud_outlined, title: 'TeraBox Bot',
+          subtitle: 'Paste a supported TeraBox link to create a MayaJaal share link.',
+          onTap: () => _launchURL('https://t.me/TeraboxtoMayaJaalbot'),
+        )),
+        _MayaToolCard(child: _MayaToolRow(
+          icon: Icons.search, title: 'Movie Finder Bot',
+          subtitle: 'Type a title in English, Hindi or Urdu and choose a match. Group owners can add the bot as admin and send /setup. Search replies expire after five minutes.',
+          onTap: () => _launchURL('https://t.me/MayaJaalMovieFinderBot'),
         )),
         _MayaToolCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Connect your account', style: TextStyle(fontSize: 17, color: Colors.white, fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
-          const Text('Use your private API command to link your bot account. Never publish your key.', style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
+          const Text('Copy the /api command from My API Key. Send it once in a private chat with an official bot. Check /account. All five bots share this sign-in. Never share your key in a group or with support.\n\nAs channel owner, add Expiry Bot as an admin with Post Messages. In its private chat, send /connect followed by your @channel, channel ID or a post link. Check /autopost. Each new automatic post uses your own link.\n\nTwo channel owners can post the same title. Each gets a separate link, and each earns only from eligible views on their own link. Group search results and their Personal chat copies credit the connected group owner.', style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
           const SizedBox(height: 12),
           FilledButton.icon(icon: const Icon(Icons.key_outlined), label: const Text('My API key'), onPressed: () {
             final root = navigatorKey.currentState?.overlay?.context;
@@ -7129,7 +7162,7 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
                       icon: Icons.smart_toy_outlined,
                       color: AppThemes.kGold,
                       title: 'MayaJaal Bots',
-                      subtitle: 'Upload & converter tools',
+                      subtitle: 'Five Telegram bots and channel setup',
                       onTap: () {
                         Navigator.pop(context);
                         final root = navigatorKey.currentState?.overlay?.context;
@@ -7644,9 +7677,26 @@ class _MayaApiConnectionPage extends StatefulWidget {
 }
 
 class _MayaApiConnectionPageState extends State<_MayaApiConnectionPage> {
-  bool _revealed = false;
-  String get _key => widget.owner != null && _mayaAuthorized(widget.owner!)
-    ? (MayaJaalAccount.cachedApiKey ?? '').trim() : '';
+  bool _revealed = false, _loading = true;
+  String _value = '';
+  String get _key => widget.owner != null && _mayaAuthorized(widget.owner!) ? _value : '';
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshKey();
+  }
+
+  Future<void> _refreshKey() async {
+    if (!_loading) setState(() { _loading = true; _revealed = false; _value = ''; });
+    final owner = widget.owner;
+    final result = owner != null && _mayaAuthorized(owner) ? await MayaJaalAccount.loadApiKey() : '';
+    if (!mounted) return;
+    setState(() {
+      _value = owner != null && _mayaAuthorized(owner) ? result : '';
+      _loading = false;
+    });
+  }
   @override
   Widget build(BuildContext context) => StreamBuilder<User?>(
     stream: FirebaseAuth.instance.authStateChanges(),
@@ -7658,13 +7708,16 @@ class _MayaApiConnectionPageState extends State<_MayaApiConnectionPage> {
           const Text('Private API key', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700)),
           const SizedBox(height: 12),
           Row(children: [
-            Expanded(child: Text(key.isEmpty ? 'Key unavailable' : _revealed ? key : '•••• •••• •••• ••••',
+            Expanded(child: Text(_loading ? 'Loading key…' : key.isEmpty ? 'Could not load key. Check your sign-in and connection.' : _revealed ? key : '•••• •••• •••• ••••',
               style: const TextStyle(fontFamily: 'monospace', fontSize: 14, color: AppThemes.kDimGreen))),
             IconButton(tooltip: _revealed ? 'Hide key' : 'Reveal key',
               onPressed: key.isEmpty ? null : () => setState(() => _revealed = !_revealed),
               icon: Icon(_revealed ? Icons.visibility_off_outlined : Icons.visibility_outlined)),
           ]),
           const SizedBox(height: 12),
+          if (_loading) const LinearProgressIndicator(),
+          if (!_loading && key.isEmpty)
+            TextButton.icon(onPressed: _refreshKey, icon: const Icon(Icons.refresh), label: const Text('Retry')),
           SizedBox(width: double.infinity, child: FilledButton.icon(
             icon: const Icon(Icons.copy_rounded), label: const Text('Copy bot command'),
             onPressed: key.isEmpty ? null : () async {
@@ -7680,7 +7733,7 @@ class _MayaApiConnectionPageState extends State<_MayaApiConnectionPage> {
         const _MayaToolCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('How to connect', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700)),
           SizedBox(height: 12),
-          Text('1. Copy your bot command.\n\n2. Open the official MayaJaal bot in a private Telegram chat.\n\n3. Paste and send the full command once.\n\n4. Send /account to verify your connection.',
+          Text('1. Copy your bot command.\n\n2. Open the official MayaJaal bot in a private Telegram chat.\n\n3. Paste and send the full command once.\n\n4. Send /account to verify your connection.\n\nConnect your own MayaJaal account once. New links you create belong to that account. Eligible views on your links count toward your earnings. A post or click alone earns nothing.\n\nAs channel owner, add Expiry Bot as an admin with Post Messages. In its private chat, send /connect followed by your @channel, channel ID or a post link. Check /autopost. Each new automatic post uses your own link.',
             style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
         ])),
       ]);
@@ -16512,10 +16565,11 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
   Future<void> _loadData() async {
     try {
       final myUid = MayaJaalAccount.cachedUid;
+      final videos = FirebaseService.getUserVideos(_channelUid, limit: 50);
       if (myUid != null && _channelUid.isNotEmpty) {
         _isSubscribed = await FirebaseService.isSubscribed(myUid, _channelUid);
       }
-      _videos = await FirebaseService.getUserVideos(_channelUid, limit: 50);
+      _videos = await videos;
       if (mounted) setState(() => _loading = false);
     } catch (_) {
       if (mounted) setState(() => _loading = false);
@@ -16830,6 +16884,8 @@ class _StatsScreenState extends State<StatsScreen>
     with SingleTickerProviderStateMixin {
   bool _loading = true;
   Map<String, dynamic> _dashboard = {};
+  int _statsRequest = 0;
+  bool _waitingLinks = false;
   List<Map<String, dynamic>> _links = [];
   int _currentTier = 1;
   int _nextBoost = 1000;
@@ -16882,7 +16938,15 @@ class _StatsScreenState extends State<StatsScreen>
         return;
       }
 
+      final owner = MayaJaalAccount.cachedUid;
+      if (owner == null || !_mayaAuthorized(owner)) {
+        if (mounted) setState(() => _loading = false);
+        return;
+      }
+      final generation = ++_statsRequest;
+      final recent = MayaJaalAccount.getUserLinks(limit: 50);
       final dash = await MayaJaalAccount.getDashboard();
+      if (!mounted || generation != _statsRequest || !_mayaAuthorized(owner)) return;
       if (dash.isEmpty) {
         if (mounted) {
           setState(() { _dashboard = {}; _loading = false; });
@@ -16892,7 +16956,7 @@ class _StatsScreenState extends State<StatsScreen>
         }
         return;
       }
-      final links = await MayaJaalAccount.getUserLinks(limit: 50);
+
 
       final totalViews = (dash['totalViews'] ?? 0) as int;
       final tierInfo = MayaJaalAccount.getTierInfo(totalViews);
@@ -16905,12 +16969,16 @@ class _StatsScreenState extends State<StatsScreen>
       if (mounted) {
         setState(() {
           _dashboard = dash;
-          _links = links;
+          _waitingLinks = true;
           _currentTier = (tierInfo['tier'] ?? 1) as int;
           _nextBoost = (tierInfo['next'] ?? 0) as int;
           _rankIndex = newRankIndex;
           _loading = false;
         });
+      }
+      final links = await recent;
+      if (mounted && generation == _statsRequest && _mayaAuthorized(owner)) {
+        setState(() { _links = links; _waitingLinks = false; });
       }
     } catch (e) {
       debugPrint('Stats load error: $e');
@@ -17306,7 +17374,7 @@ class _StatsScreenState extends State<StatsScreen>
               ),
             ),
             const SizedBox(height: 8),
-            _links.isEmpty
+            _waitingLinks ? const LinearProgressIndicator() : _links.isEmpty
                 ? Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(

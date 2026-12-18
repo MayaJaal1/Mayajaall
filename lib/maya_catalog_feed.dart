@@ -22,7 +22,9 @@ extension _MayaFastCatalog on MayaCatalogRepository {
       try {
         final rows = jsonDecode(raw);
         if (rows is! List) continue;
+        var count = 0;
         for (final row in rows.whereType<Map>()) {
+          if (++count % 500 == 0) await Future<void>.delayed(Duration.zero);
           final title = MayaCatalogTitle.fromJson(row,origin);
           if (title!=null){_localTitles[title.uri.toString()] = title.fillMissing(_localTitles[title.uri.toString()]);_firstSeen.putIfAbsent(title.uri.toString(),()=>0);}
         }
@@ -33,6 +35,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     if (kind == MayaCatalogKind.anime && !title.isAnime) return false;
     if (kind != MayaCatalogKind.all && kind != MayaCatalogKind.anime && title.kind != kind) return false;
     if (language.isNotEmpty && !title.languages.contains(language)) return false;
+    if (query.isEmpty) return true;
     final words = query.toLowerCase().split(RegExp(r'\s+')).where((w)=>w.isNotEmpty);
     final haystack = '${title.title} ${title.year} ${title.languages.join(' ')} ${title.languages.map((l)=>MayaContentLanguage.aliases[l]?.join(' ')??'').join(' ')}'.toLowerCase();
     return words.every(haystack.contains);
@@ -67,15 +70,40 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     if(!persist)return;
     _saveFeed?.cancel();
     _saveFeed=Timer(const Duration(seconds:2),() async {
-      try { final prefs=await SharedPreferences.getInstance();await prefs.setString('maya_catalog_index_v3',jsonEncode(_localTitles.values.map((t)=>t.toJson()).toList()));_firstSeen.removeWhere((key,_)=>!_localTitles.containsKey(key));await prefs.setString('maya_catalog_seen_v2',jsonEncode(_firstSeen)); } catch (_) {}
+      try { final prefs=await SharedPreferences.getInstance();// Keep a small first screen separate from the full search index.
+        await prefs.setString('maya_home_preview_v1', jsonEncode(
+          _localTitles.values.take(60).map((t) => t.toJson()).toList()));
+        await prefs.setString('maya_catalog_index_v3',jsonEncode(_localTitles.values.map((t)=>t.toJson()).toList()));_firstSeen.removeWhere((key,_)=>!_localTitles.containsKey(key));await prefs.setString('maya_catalog_seen_v2',jsonEncode(_firstSeen)); } catch (_) {}
     });
   }
   Stream<MayaCatalogPage> _watchFeed(MayaCatalogKind kind,String query,int page,bool force,String language) async* {
+    // Only show a public, unfiltered preview on cold start. Refresh below.
+    var displayed = false;
+    if (persist && additionalSources && _hydrateFeed == null && page == 1 &&
+        kind == MayaCatalogKind.all && query.isEmpty && language.isEmpty && !force) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString('maya_home_preview_v1');
+        if (raw != null && raw.length < 512 * 1024) {
+          final rows = jsonDecode(raw) as List;
+          final hosts = discoveryHosts;
+          final items = rows.whereType<Map>().take(60)
+              .map((m) => MayaCatalogTitle.fromJson(m, origin))
+              .whereType<MayaCatalogTitle>()
+              .where((t) => !requirePlaybackEvidence || hosts.contains(MayaCatalogSource.siteHost(t.uri.host)))
+              .toList();
+          if (items.isNotEmpty) {
+            displayed = true;
+            yield MayaCatalogPage(items: items, page: 1, stale: true);
+            await Future<void>.delayed(const Duration(milliseconds: 16));
+          }
+        }
+      } catch (_) {}
+    }
     await _hydrateLocalFeed();
     final uri=MayaCatalogSource.catalogUri(kind:kind,query:query,page:page,origin:origin);
     final key='${uri.toString()}|$language${_discoveryCacheKey}';
     final cached=_pages[key];
-    var displayed=false;
     if(cached!=null) { displayed=true;yield cached.$2; }
     else if(page==1) {
       final local=_localSearch(kind,query,language);
