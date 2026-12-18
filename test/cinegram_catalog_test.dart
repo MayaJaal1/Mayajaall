@@ -3,6 +3,19 @@ import 'package:mayajaal/maya_catalog_data.dart';
 
 void main() {
   const provider = MayaCatalogProvider('cinegram.tv','/home');
+
+  test('Cinegram verification opens the actual selected episode or movie', () {
+    const title = 'https://cinegram.tv/tv/36863-maxton-hall-the-world-between-us';
+    Uri? watch(String url) => MayaCatalogProviders.cinegramWatchPage(Uri.parse(url));
+    expect(watch('$title?season=1&episode=6').toString(), '$title#season=1-episode=6');
+    expect(watch('$title?s=2&e=1').toString(), '$title#season=2-episode=1');
+    const movie = 'https://cinegram.tv/movie/123-example';
+    expect(watch(movie), Uri.parse(movie));
+    expect(watch('$title?season=1'), isNull);
+    expect(watch('$title?season=1&episode=6&episode=1'), isNull);
+    expect(watch('https://cinegram.tv.example/tv/123-example?season=1&episode=6'), isNull);
+    expect(watch('https://m1.multimovies.bar/series/example'), isNull);
+  });
   test('Cinegram feeds follow date pagination and retain poster, year and rating',(){
     expect(MayaCatalogRepository.shared.discoveryHosts,contains('cinegram.tv'));
     for(final kind in [MayaCatalogKind.movies,MayaCatalogKind.series]){

@@ -5233,7 +5233,8 @@ class _LoginScreenState extends State<LoginScreen>
 // The visible player owns its controls. No app JavaScript channel is exposed.
 class _MayaOriginalMovie extends StatefulWidget {
   final Uri title;
-  const _MayaOriginalMovie({required this.title});
+  final bool cinegram;
+  const _MayaOriginalMovie({required this.title, this.cinegram = false});
   @override
   State<_MayaOriginalMovie> createState() => _MayaOriginalMovieState();
 }
@@ -5262,7 +5263,15 @@ class _MayaOriginalMovieState extends State<_MayaOriginalMovie>
           }
           return NavigationDecision.navigate;
         },
-        onPageFinished: (_) { if (mounted) setState(() => loading = false); },
+        onPageFinished: (address) {
+          if (!mounted) return;
+          setState(() => loading = false);
+          if (widget.cinegram && Uri.tryParse(address)?.host == widget.title.host) {
+            unawaited(web.runJavaScript(
+              'document.getElementById("player")?.scrollIntoView({block:"start"});',
+            ).catchError((Object _) {}));
+          }
+        },
         onWebResourceError: (e) {
           if (mounted && !stopped && e.isForMainFrame == true) setState(() => failed = true);
         },
@@ -5295,7 +5304,7 @@ class _MayaOriginalMovieState extends State<_MayaOriginalMovie>
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.black,
-    appBar: AppBar(title: const Text('MultiMovies'), actions: [
+    appBar: AppBar(title: Text(widget.cinegram ? 'Cinegram player' : 'MultiMovies'), actions: [
       IconButton(icon: const Icon(Icons.refresh), tooltip: 'Reload', onPressed: () {
         setState(() { failed = false; loading = true; stopped = false; });
         web.loadRequest(widget.title);
@@ -5303,6 +5312,12 @@ class _MayaOriginalMovieState extends State<_MayaOriginalMovie>
     ]),
     body: SafeArea(child: Column(children: [
       if (loading && !failed) const LinearProgressIndicator(),
+      if (widget.cinegram && !failed)
+        const Padding(
+          padding: EdgeInsets.all(10),
+          child: Text('If Cinegram asks for verification, complete it here to play.',
+            textAlign: TextAlign.center, style: TextStyle(color: Colors.white70)),
+        ),
       if (failed)
         const Expanded(child: Center(child: Text('Reload to reopen the website player.',
             style: TextStyle(color: Colors.white))))
@@ -14730,7 +14745,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           color: AppThemes.kBg, child: ProfessionalLoader(message: status)),
       );
     }
-    if (_hasError)
+    if (_hasError) {
+      final cinegramPage = _cinegramBrowserPage;
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -14740,10 +14756,20 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               padding: const EdgeInsets.all(12),
               child: Text(_streamError, textAlign: TextAlign.center),
             ),
-            TextButton(onPressed: _retryVideo, child: const Text('Retry')),
+            if (cinegramPage == null)
+              TextButton(onPressed: _retryVideo, child: const Text('Retry'))
+            else
+              Wrap(alignment: WrapAlignment.center, children: [
+                TextButton(onPressed: _retryVideo, child: const Text('Retry')),
+                TextButton(
+                  onPressed: () => unawaited(_openOriginalPlayer(cinegramPage, cinegram: true)),
+                  child: const Text('Open Cinegram player'),
+                ),
+              ]),
           ],
         ),
       );
+    }
     if (!_isInitialized)
       return const ProfessionalLoader(message: 'Preparing playback…');
     return LayoutBuilder(
@@ -15759,15 +15785,31 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   bool _openingOriginalPlayer = false;
 
-  Future<void> _openOriginalPlayer(Uri title) async {
+  Uri? get _cinegramBrowserPage => _cinema
+      ? MayaCatalogProviders.cinegramWatchPage(Uri.tryParse(widget.sourcePageUrl))
+      : null;
+
+  Future<void> _openOriginalPlayer(Uri title, {bool cinegram = false}) async {
     if (!mounted || _openingOriginalPlayer || _pendingSiteAudio != null) return;
     _openingOriginalPlayer = true;
     try {
       await _pauseForAnotherVideo();
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
       if (_isFullscreen) _toggleSmartFullscreen();
+      final preparing = _cinemaPreparation;
+      if (cinegram && preparing != null) {
+        _playbackAttempt++;
+        _cinemaSession?.dispose();
+        _cinemaSession = null;
+        if (!preparing.isCompleted) preparing.complete(null);
+        setState(() {
+          _cinemaPreparation = null;
+          _hasError = true;
+          _streamError = 'Cinegram playback can continue in its player.';
+        });
+      }
       await Navigator.of(context).push<void>(MaterialPageRoute<void>(
-        builder: (_) => _MayaOriginalMovie(title: title),
+        builder: (_) => _MayaOriginalMovie(title: title, cinegram: cinegram),
       ));
     } finally {
       _openingOriginalPlayer = false;
@@ -16097,11 +16139,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           body: SafeArea(child: SizedBox.expand(child: _buildUnifiedPlayback())),
         ),
       );
+    final cinegramPage = _cinegramBrowserPage;
     return Scaffold(
       backgroundColor: AppThemes.kBg,
       appBar: AppBar(
         title: const MayaBrandTitle(section: 'Player'),
         actions: [
+          if (cinegramPage != null)
+            IconButton(
+              tooltip: 'Open Cinegram player',
+              icon: const Icon(Icons.ondemand_video_outlined),
+              onPressed: () => unawaited(_openOriginalPlayer(cinegramPage, cinegram: true)),
+            ),
           if (!widget.privateTelegram && Platform.isAndroid)
             IconButton(tooltip: 'Picture in picture', icon: const Icon(Icons.picture_in_picture_alt),
               onPressed: _isInitialized && !_hasError && _playing ? _enterVideoPip : null),

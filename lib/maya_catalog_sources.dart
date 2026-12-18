@@ -129,6 +129,25 @@ class MayaCatalogProviders {
     }
     return source;
   }
+
+  static Uri? cinegramWatchPage(Uri? source) {
+    if (source == null || source.host != 'cinegram.tv' || !isTitle(source)) {
+      return null;
+    }
+    final path = source.pathSegments.where((part) => part.isNotEmpty).toList();
+    final page = Uri(scheme: 'https', host: 'cinegram.tv', pathSegments: path);
+    final query = source.queryParametersAll;
+    if (path.first == 'movie') return query.isEmpty ? page : null;
+    if (query.isEmpty) return page;
+    if (query.length != 2 || query.values.any((values) => values.length != 1)) {
+      return null;
+    }
+    final season = query['season']?.single ?? query['s']?.single ?? '';
+    final episode = query['episode']?.single ?? query['e']?.single ?? '';
+    final number = RegExp(r'^[1-9]\d{0,5}$');
+    if (!number.hasMatch(season) || !number.hasMatch(episode)) return null;
+    return page.replace(fragment: 'season=$season-episode=$episode');
+  }
   static String _name(dom.Element link, dom.Element? card) {
     final heading = card?.querySelector('.entry-title, h3, h2, h5');
     final image = link.querySelector('img');
