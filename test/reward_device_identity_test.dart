@@ -1,20 +1,20 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/main.dart' show DeviceIdHelper;
 import 'package:mayajaal/maya_cinema_media.dart' show MayaRewardWatchClock;
 
 void main() {
-  test('same model and build can still have separate reward identities', () {
-    final first = DeviceIdHelper.androidKey('0123456789abcdef')!;
-    expect(first, matches(RegExp(r'^and2-[0-9a-f]{32}$')));
-    expect(first, isNot(contains('0123456789abcdef')));
-    expect(first, DeviceIdHelper.androidKey(' 0123456789ABCDEF '));
-    expect(first, isNot(DeviceIdHelper.androidKey('1123456789abcdef')));
-  });
-
-  test('invalid Android identifiers never become shared keys', () {
-    for (final id in [null, '', '0', '0000000000000000', '9774d56d682e549c', 'Build-A']) {
-      expect(DeviceIdHelper.androidKey(id), isNull);
-    }
+  test('separate installations stay distinct across repeated reads', () async {
+    final root = await Directory.systemTemp.createTemp('mj_identity_');
+    addTearDown(() async { await root.delete(recursive: true); });
+    final first = Directory('${root.path}/first');
+    final second = Directory('${root.path}/second');
+    final key = await DeviceIdHelper.installationKey(first);
+    expect(key, matches(RegExp(r'^and2-[a-f0-9]{48}$')));
+    expect(await DeviceIdHelper.installationKey(first), key);
+    expect(await DeviceIdHelper.installationKey(second), isNot(key));
+    await File('${first.path}/mj_install_v2').writeAsString('bad');
+    await expectLater(DeviceIdHelper.installationKey(first), throwsFormatException);
   });
 
   test('changing streams keeps watched time and excludes buffering and seeks', () {

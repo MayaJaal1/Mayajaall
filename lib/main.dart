@@ -1447,17 +1447,6 @@ class VideoOwnerResolver {
 class DeviceIdHelper {
   static Future<String>? _loading;
   static String? _cachedHash;
-  static const _channel = MethodChannel('mayajaal/device_identity');
-
-  // Never derive a device identity from the model and OS build. Both are
-  // shared by many phones. Only a domain-separated digest leaves this helper.
-  static String? androidKey(String? value) {
-    final raw = value?.trim().toLowerCase() ?? '';
-    if (!RegExp(r'^[0-9a-f]{1,16}$').hasMatch(raw) ||
-        RegExp(r'^0+$').hasMatch(raw) || raw == '9774d56d682e549c') return null;
-    final digest = crypto.sha256.convert(utf8.encode('mayajaal:android:v2:$raw'));
-    return 'and2-${digest.toString().substring(0, 32)}';
-  }
 
   static Future<String> get() => _loading ??= _load().catchError(
     (Object error) {
@@ -1466,23 +1455,33 @@ class DeviceIdHelper {
     },
   );
 
+  // Android's build ID + model is shared by unrelated handsets. Keep an
+  // installation key outside backed-up preferences so phone restores do
+  // not copy another installation's identity. Never derive it from a login.
+  static Future<String> installationKey(Directory directory) async {
+    await directory.create(recursive: true);
+    final file = File('${directory.path}/mj_install_v2');
+    if (await file.exists()) {
+      final saved = await file.readAsString();
+      if (RegExp(r'^and2-[a-f0-9]{48}$').hasMatch(saved)) return saved;
+      throw const FormatException('Invalid installation identity');
+    }
+    final random = math.Random.secure();
+    final bytes = List<int>.generate(24, (_) => random.nextInt(256));
+    final key = 'and2-${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+    final temp = File('${file.path}.tmp');
+    await temp.writeAsString(key, flush: true);
+    await temp.rename(file.path);
+    return key;
+  }
+
   static Future<String> _load() async {
+    if (Platform.isAndroid) {
+      final support = await getApplicationSupportDirectory();
+      return installationKey(Directory('${support.parent.path}/no_backup'));
+    }
     final prefs = await SharedPreferences.getInstance();
     final stored = prefs.getString('mj_device_id');
-    if (Platform.isAndroid) {
-      String? key;
-      try {
-        key = androidKey(await _channel.invokeMethod<String>('scopedId'));
-      } on MissingPluginException {
-        // A Dart-only update can run on an older native shell.
-      } on PlatformException {
-        // Retain the existing binding if Android is temporarily unavailable.
-      }
-      if (key != null) {
-        if (key != stored) await prefs.setString('mj_device_id', key);
-        return key;
-      }
-    }
     if (stored != null && stored.isNotEmpty) return stored;
     final ios = Platform.isIOS
         ? (await DeviceInfoPlugin().iosInfo).identifierForVendor
