@@ -1,0 +1,35 @@
+name: Check season pagination
+on:
+  push:
+    branches: [checks/season-audio-1218]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.29.0'
+      - run: flutter pub get
+      - run: |
+          set -euo pipefail
+          PLUGIN_PATH="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/better_player-0.0.84"
+          test -d "$PLUGIN_PATH/lib" || { echo "::error::Expected better_player 0.0.84 was not found. Check the version in pubspec.yaml."; exit 1; }
+          if ! grep -Eq '^[[:space:]]*namespace[[:space:]]' "$PLUGIN_PATH/android/build.gradle"; then
+            sed -i '/^android {/a \    namespace "com.jhomlala.better_player"' "$PLUGIN_PATH/android/build.gradle"
+          fi
+          python3 - "$PLUGIN_PATH/lib" <<'PYPLUGIN'
+          import pathlib,re,sys
+          for path in pathlib.Path(sys.argv[1]).rglob('*.dart'):
+              original=path.read_text()
+              updated=re.sub(r'\bhashValues\s*\(', 'Object.hash(', original)
+              if updated!=original:path.write_text(updated)
+          PYPLUGIN
+          python3 tool/patch_player_tracks.py "$PLUGIN_PATH"
+      - run: flutter test --reporter expanded test/catalog_episode_ranges_test.dart test/catalog_native_audio_discovery_test.dart
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
