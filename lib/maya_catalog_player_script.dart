@@ -86,13 +86,45 @@ const _playerScript = r'''
         document.documentElement.setAttribute('data-maya-episode-ready',chosen && panel.querySelector('[data-maya-season-option]')?'1':'0');
       }
     }
-    if(location.hostname==='cinegram.tv' && document.readyState==='loading') return JSON.stringify({ready:false});
-    if(location.hostname==='cinegram.tv' && location.pathname.startsWith('/tv/')) {
-      const episode=document.querySelector('.episode[data-season="__MAYA_SEASON__"][data-episode="__MAYA_EPISODE__"]');
-      if(!episode && new URL(location.href).searchParams.has('episode')) return JSON.stringify({ready:false});
-      if(episode && window.__mayaEpisode!=='__MAYA_SEASON__:__MAYA_EPISODE__') {
-        window.__mayaEpisode='__MAYA_SEASON__:__MAYA_EPISODE__';window.__mayaSourcePlayRequested=true;episode.click();
+    if (location.hostname === 'cinegram.tv') {
+      const wait = JSON.stringify({ready:false});
+      if (document.readyState === 'loading') return wait;
+      const now = Date.now();
+      const state = window.__mayaCinegram || (window.__mayaCinegram = {
+        selections:0, plays:0, last:0
+      });
+      const active = () => !!document.querySelector(
+        'video[src]:not([src=""]):not([id*="trailer" i]),video:not([id*="trailer" i]) source[src], :is(#playerFrame,iframe[id*="player" i],.video-container iframe,.player iframe,iframe[allowfullscreen])[src]:not([src=""]):not([src="about:blank"]):not([id*="trailer" i]):not([src*="trailer" i]):not([src*="youtube" i])');
+      const usable = el => el && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+      let episode;
+      if (location.pathname.startsWith('/tv/')) {
+        episode = Array.from(document.querySelectorAll('.episode[data-season][data-episode]'))
+          .find(el => Number(el.dataset.season) === __MAYA_SEASON__ &&
+                      Number(el.dataset.episode) === __MAYA_EPISODE__ && usable(el));
+        if (!episode && !state.selections && new URL(location.href).searchParams.has('episode')) return wait;
+        if (episode && !state.selections) {
+          state.selections++;
+          state.last = now;
+          episode.click();
+          return wait;
+        }
       }
+      if (active() || document.querySelector('video:not([id*="trailer" i])')?.paused === false) return JSON.stringify({ready:true});
+      // Selection can populate the player without pressing its Play button.
+      if (now - state.last < (state.plays ? 4000 : 1200)) return wait;
+      const button = Array.from(document.querySelectorAll(
+        '.video-play-button,button[aria-label="Play"],button[title="Play Movie"],button[data-action="play"]'))
+        .find(el => usable(el) && !el.closest('[id*="trailer" i],.trailer'));
+      if (button && state.plays < 2) {
+        state.plays++;
+        state.last = now;
+        button.click();
+      } else if (!button && episode && state.selections < 2 && now - state.last >= 4000) {
+        state.selections++;
+        state.last = now;
+        episode.click();
+      }
+      return JSON.stringify({ready:active()});
     }
     const wanted = __MAYA_SERVER__;
     if (location.hostname === 'nightflix.st' && Number.isInteger(wanted)) {
