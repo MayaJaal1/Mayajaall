@@ -1674,7 +1674,7 @@ class LegalPolicyDialog {
     'partner': [
       (
         'Who earns from bot links?',
-        'Connect your own MayaJaal account once. New links you create belong to that account. Eligible views on your links count toward your earnings. A post or click alone earns nothing. As channel owner, add Expiry Bot as an admin with Post Messages. In its private chat, send /connect followed by your @channel, channel ID or a post link. Check /autopost. Each new automatic post uses your own link. Two channel owners can post the same title. Each gets a separate link, and each earns only from eligible views on their own link. Group search results and their Personal chat copies credit the connected group owner. Check approved earnings in your wallet.',
+        'Connect your own MayaJaal account once. New links you create belong to that account. Eligible views on your links count toward your earnings. A post or click alone earns nothing. As channel owner, add Expiry Bot as an admin with Post Messages. In its private chat, send /connect followed by your @channel, channel ID or a post link. Check /autopost. Each new automatic post uses your own link. Two channel owners can post the same title. Each gets a separate link, and each earns only from eligible views on their own link. Group search results and their Personal chat copies credit the connected group owner. Private searches within five minutes of that group activity can also use the group owner’s links. Other private searches use your own connected account. Check approved earnings in your wallet.',
       ),
       (
         'Who these terms apply to',
@@ -6902,13 +6902,13 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
         )),
         _MayaToolCard(child: _MayaToolRow(
           icon: Icons.search, title: 'Movie Finder Bot',
-          subtitle: 'Type a title in English, Hindi or Urdu and choose a match. Group owners can add the bot as admin and send /setup. Search replies expire after five minutes.',
+          subtitle: 'Type a title in English, Hindi or Urdu and choose a match. Group owners can grant Delete Messages and Restrict Members, then send /setup. Search replies expire after five minutes.',
           onTap: () => _launchURL('https://t.me/MayaJaalMovieFinderBot'),
         )),
         _MayaToolCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Connect your account', style: TextStyle(fontSize: 17, color: Colors.white, fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
-          const Text('Copy the /api command from My API Key. Send it once in a private chat with an official bot. Check /account. All five bots share this sign-in. Never share your key in a group or with support.\n\nAs channel owner, add Expiry Bot as an admin with Post Messages. In its private chat, send /connect followed by your @channel, channel ID or a post link. Check /autopost. Each new automatic post uses your own link.\n\nTwo channel owners can post the same title. Each gets a separate link, and each earns only from eligible views on their own link. Group search results and their Personal chat copies credit the connected group owner.', style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
+          const Text('Copy the /api command from My API Key. Send it once in a private chat with an official bot. Check /account. All five bots share this sign-in. Never share your key in a group or with support.\n\nAs channel owner, add Expiry Bot as an admin with Post Messages. In its private chat, send /connect followed by your @channel, channel ID or a post link. Check /autopost. Each new automatic post uses your own link.\n\nTwo channel owners can post the same title. Each gets a separate link, and each earns only from eligible views on their own link. Group search results and their Personal chat copies credit the connected group owner. Private searches within five minutes of that group activity can also use the group owner’s links. Other private searches use your own connected account.', style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
           const SizedBox(height: 12),
           FilledButton.icon(icon: const Icon(Icons.key_outlined), label: const Text('My API key'), onPressed: () {
             final root = navigatorKey.currentState?.overlay?.context;
