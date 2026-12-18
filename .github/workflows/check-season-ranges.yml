@@ -1,0 +1,19 @@
+name: Check season pagination
+on:
+  push:
+    branches: [checks/season-ranges-1218]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.29.0'
+      - run: flutter pub get
+      - run: flutter test test/catalog_episode_ranges_test.dart
