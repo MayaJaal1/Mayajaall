@@ -238,6 +238,11 @@ public final class MayaCinemaResolver {
                     if(raw==null || raw.length()>16384)return;
                     try{
                         JSONObject data=new JSONObject(raw);
+                        if ("cinegram.tv".equalsIgnoreCase(source.getHost()) &&
+                                "cinegramVerification".equals(data.optString("type"))) {
+                            channel.invokeMethod("cinegramVerification", null);
+                            return;
+                        }
                         if("diagnostic".equals(data.optString("type"))){
                             if((activity.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE)!=0)
                                 channel.invokeMethod("diagnostic",data.toString());

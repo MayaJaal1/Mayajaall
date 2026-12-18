@@ -198,6 +198,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       audioLanguage == audio &&
       DateTime.now().difference(created) < const Duration(minutes: 2);
   BetterPlayerController? get previewController=>_disposed||_claimed?null:_controller;
+  final cinegramVerification = ValueNotifier(false);
   final status = ValueNotifier('Preparing your video…');
   final _media = Completer<MayaCinemaMedia>();
   Future<MayaCinemaMedia> get media => _media.future;
@@ -675,9 +676,19 @@ class MayaCinemaSession with WidgetsBindingObserver {
     // Keep other providers' timing even when reached as a fallback.
     final cinegramPage = source.host == 'cinegram.tv' && page.host == 'cinegram.tv';
     final minimum = kDebugMode && _debugMinimum != null ? _debugMinimum! : 120.0;
+    final observer = cinegramPage
+        ? mayaCinemaObserverScript.replaceFirst('const playerHost=', r"""
+      if (!window.__mayaCinegramNotice && document.body &&
+          (/rotate the circle to match the background|slide to rotate|verify you are human/i.test(document.body.innerText.slice(0,4096)) ||
+           document.querySelector('.g-recaptcha,.h-captcha,.cf-turnstile'))) {
+        window.__mayaCinegramNotice = true;
+        emit({type:'cinegramVerification'});
+      }
+      const playerHost=""")
+        : mayaCinemaObserverScript;
     final id = await bridge.invokeMethod<int>('open', {
       'source': page.toString(), 'prepareScript': mayaCinemaPlayerScript(page, server?.index),
-      'observerScript': mayaCinemaObserverScript.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
+      'observerScript': observer.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
         .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
         .replaceFirst("const requestedLabel = '';",'const requestedLabel = ${jsonEncode(_requestedLabel)};')
         .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage.isEmpty && (_multi(data.title.uri) || const {'7reels.cc','cinegram.tv'}.contains(page.host)) ? 'hi' : audioLanguage)};') +
@@ -695,6 +706,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
     attempt.channel = channel;
     channel.setMethodCallHandler((call) async {
       if (attempt.closed || found.isCompleted) return;
+      if (cinegramPage && call.method == 'cinegramVerification') {
+        if (!_disposed) cinegramVerification.value = true;
+        return;
+      }
       if (call.method == 'status') { if (!quick) status.value = '${call.arguments}'; return; }
       if(call.method=='diagnostic'){if(kDebugMode)debugPrint('Cinema: ${call.arguments}');return;}
       if(call.method=='sourceFailed'){
@@ -867,6 +882,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
         if (_disposed) return;
       }
     }
+    if (!_disposed && source.host == 'cinegram.tv') cinegramVerification.value = false;
     if (!_disposed) status.value = 'Ready to play';
   }
   Future<BetterPlayerController?> takeController() async {

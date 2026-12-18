@@ -8058,6 +8058,44 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _videoSize = '';
   String _previewQuality='',_previewDuration='',_previewLanguage='';
   bool get _ghostPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'ghostflix.st';
+  final _noCinegramChallenge = ValueNotifier(false);
+  bool _checkingCinegram = false;
+
+  Future<void> _verifyCinegramPreview() async {
+    if (!_cinegramPreview || _checkingCinegram || _loadingPlayback || _previewHandedOff) return;
+    final target = Uri.tryParse(widget.targetUrl);
+    final page = MayaCatalogProviders.cinegramWatchPage(target);
+    if (target == null || page == null || ModalRoute.of(context)?.isCurrent != true) return;
+    final old = _previewCinema;
+    setState(() {
+      _checkingCinegram = true;
+      _previewCinema = null;
+    });
+    _visibleTime.stop();
+    old?.dispose();
+    bool retry = false;
+    try {
+      retry = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => Dialog.fullscreen(
+          child: _MayaOriginalMovie(title: page, cinegram: true),
+        ),
+      ) ?? false;
+    } finally {
+      if (mounted) {
+        setState(() => _checkingCinegram = false);
+        _syncPreviewTime();
+        if (retry && !_previewHandedOff && Uri.tryParse(widget.targetUrl) == target) {
+          final fresh = MayaCinemaSession.prepare(target, force: true, exclusive: true,
+              allowSlowerServers: true, audioLanguage: widget.preferredAudio ?? '');
+          setState(() => _previewCinema = fresh);
+          unawaited(_loadPreparedCinemaFacts(fresh));
+        }
+      }
+    }
+  }
+
   bool get _cinegramPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'cinegram.tv';
   bool get _sevenPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == '7reels.cc';
   MayaCatalogDetail? _catalogInfo;
@@ -8476,7 +8514,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   }
 
   void _syncPreviewTime() {
-    if (_startedPreview && !_isReadyToPlay && _currentPreview && _previewForeground) {
+    if (!_checkingCinegram && _startedPreview && !_isReadyToPlay && _currentPreview && _previewForeground) {
       _visibleTime.start();
     } else {
       _visibleTime.stop();
@@ -8518,6 +8556,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
+    _noCinegramChallenge.dispose();
     if (!_previewHandedOff) _previewCinema?.dispose();
     _previewDirect?.dispose();
     super.dispose();
@@ -8914,6 +8953,17 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               if(_resolveError.isNotEmpty&&widget.requestLocalTelegramJoin==null)Center(child:Container(color:Colors.black87,padding:const EdgeInsets.all(12),
                 child:Text(_resolveError,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white)))),
             ])))),
+          if (_cinegramPreview && !_checkingCinegram && !_previewHandedOff && _previewCinema?.previewController == null &&
+              MayaCatalogProviders.cinegramWatchPage(Uri.tryParse(widget.targetUrl)) != null)
+            ValueListenableBuilder<bool>(
+              valueListenable: _previewCinema?.cinegramVerification ?? _noCinegramChallenge,
+              builder: (_, requiredBySite, child) => OutlinedButton.icon(
+                icon: const Icon(Icons.verified_user_outlined),
+                label: Text(requiredBySite ? 'Cinegram verification required • Tap to verify'
+                    : 'Cinegram • Verify if prompted'),
+                onPressed: _loadingPlayback ? null : _verifyCinegramPreview,
+              ),
+            ),
           const SizedBox(height:10),
           Container(
             padding:const EdgeInsets.all(16),
