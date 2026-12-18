@@ -1,7 +1,7 @@
-name: Check creator guide and app
+name: Check parallel catalog lookup
 on:
   push:
-    branches: [feature/maya-bot-guide-1218]
+    branches: [check/catalog-lookup-1219]
 permissions:
   contents: read
 jobs:
