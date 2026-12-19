@@ -101,6 +101,14 @@
                 <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/cinema-share/"/>
             </intent-filter>
 
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+
+                <data android:scheme="https" android:host="mayajaal.online" android:pathPrefix="/live/"/>
+            </intent-filter>
+
             <!-- CUSTOM SCHEME -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
