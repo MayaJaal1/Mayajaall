@@ -5720,7 +5720,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
   void initState() {
     super.initState();
     mayaResumeObserver.enabled=false;
-    unawaited(mayaWarmLiveListing());
+    // Live fetches its schedule only when the Live screen is opened.
     unawaited(MayaAds.load());
     _shareChannel.setMethodCallHandler((call) async {
       if (call.method == 'shareAvailable') await _openSharedLink();
@@ -13083,6 +13083,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   BetterPlayerController? _betterPlayerController;
   VideoPlayerController? _directPlayer;
   int _playbackAttempt = 0;
+  final _openingClock=Stopwatch();
+  Timer? _openingNotice;
   late final String _watchOwner=MayaJaalAccount.cachedUid??'guest';
   String? _chosenAudio;
   DateTime _watchSavedAt=DateTime.fromMillisecondsSinceEpoch(0);
@@ -13502,7 +13504,17 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (!widget.liveMode && ((!widget.privateTelegram && !_channelVideo)||widget.telegramHistorySource.isNotEmpty)) _loadUserPrefs();
     if (!widget.liveMode && (!widget.privateTelegram||_premiereCommunity||widget.telegramReaction!=null)) unawaited(_loadCommunity());
     WidgetsBinding.instance.addPostFrameCallback(
-      (_) => unawaited(_startInitialPlayback()),
+      (_) {
+        if (!mounted) return;
+        unawaited(_startInitialPlayback().catchError((Object error) {
+          if (!mounted || _isInitialized || _hasError || _playbackAttempt > 1) return;
+          setState(() {
+            _cinemaPreparation = null;
+            _hasError = true;
+            _streamError = 'Could not start video (${error.runtimeType}). Tap Retry.';
+          });
+        }));
+      },
     );
     if (widget.liveMode) {
       // Live has no VOD metadata or related-video lookup.
@@ -13605,22 +13617,38 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   Future<void> _startInitialPlayback() async {
     if(widget.liveMode||widget.privateTelegram){if(mounted&&_playbackAttempt==0)await _initVideo();return;}
+    var resume=Duration.zero;
+    try {
+      final prefs=await _initialVideoPreferences().timeout(const Duration(seconds:2));
+      if(!mounted||_playbackAttempt!=0)return;
+      resume=prefs.position;
+      _chosenAudio??=prefs.audio;
+    } catch (_) {
+      // A missing or delayed history entry must not block opening the decoder.
+      if(!mounted||_playbackAttempt!=0)return;
+      if(_cinema)_chosenAudio??='hi';
+    }
+    if(mounted && _playbackAttempt==0)await _initVideo(startPosition:resume,playWhenReady:!widget.restorePaused);
+  }
+  Future<({Duration position,String? audio})> _initialVideoPreferences() async {
     final source=Uri.tryParse(widget.sourcePageUrl);
     final point=source==null?null:await MayaWatchProgress.episode(_watchOwner,source);
-    if(_chosenAudio==null && source!=null)_chosenAudio=await MayaWatchProgress.audio(_watchOwner,source);
+    String? audio=_chosenAudio;
+    if(audio==null && source!=null)audio=await MayaWatchProgress.audio(_watchOwner,source);
     // Prefer Hindi when no language was requested or saved; keep manual choices.
     // The source resolver/player may fall back if Hindi is not available.
-    if (_cinema && (_chosenAudio == null || _chosenAudio!.trim().isEmpty)) {
+    if (_cinema && (audio == null || audio.trim().isEmpty)) {
       final saved = (await SharedPreferences.getInstance()).getString('maya_preferred_audio');
-      _chosenAudio = saved == null || saved.isEmpty ? 'hi' : saved;
+      audio = saved == null || saved.isEmpty ? 'hi' : saved;
     }
     var resume=point?.resume??Duration.zero;
     if(point==null && _cinema){
       final prefs=await SharedPreferences.getInstance();
       resume=Duration(milliseconds:prefs.getInt(_cinemaProgressKey)??0);
     }
-    if(mounted && _playbackAttempt==0)await _initVideo(startPosition:resume,playWhenReady:!widget.restorePaused);
+    return (position:resume,audio:audio);
   }
+
 
   static const _pipChannel = MethodChannel('mayajaal/pip');
   bool _pipRequested = false;
@@ -14393,6 +14421,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _pendingPlay = playWhenReady;
     unawaited(_mayaKeepAwake(false));
     final attempt = ++_playbackAttempt;
+    _openingClock..reset()..start();
+    _openingNotice?.cancel();
+    if(!widget.liveMode){
+      _openingNotice=Timer(const Duration(seconds:12),(){
+        if(mounted && attempt==_playbackAttempt && !_isInitialized && !_hasError)setState((){});
+      });
+    }
     final previousPreparation = _cinemaPreparation;
     if (previousPreparation != null && !previousPreparation.isCompleted) previousPreparation.complete(null);
     _cinemaPreparation = null;
@@ -14706,8 +14741,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               return;
             await controller.setVolume(_volume);
             await controller.setSpeed(_playbackSpeed);
-            await mayaRestorePlaybackLanguages(controller, preferred:_chosenAudio,
-                fastStart: _cinemaSession?.detail?.title.uri.host == '7reels.cc');
+            try {
+              await mayaRestorePlaybackLanguages(controller, preferred:_chosenAudio,
+                  fastStart: _cinemaSession?.detail?.title.uri.host == '7reels.cc')
+                  .timeout(const Duration(seconds:3));
+            } catch (_) {
+              // Use the current audio track when optional language discovery fails.
+            }
             if (!mounted || attempt != _playbackAttempt || !identical(_betterPlayerController, controller)) return;
             if (playWhenReady && _canStart && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await controller.play();
             if (!mounted ||
@@ -14743,18 +14783,37 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         startInitialized();
       }
     });
+    // A prewarmed controller may become ready between listener registration
+    // and surface attachment. Do not depend on a single initialization event.
+    void checkDecoder() {
+      if (!mounted || attempt != _playbackAttempt ||
+          !identical(controller,_betterPlayerController)) {
+        if (!initialized.isCompleted) initialized.complete();
+        return;
+      }
+      if (starting || initialized.isCompleted) return;
+      final value=controller.videoPlayerController?.value;
+      if (value?.hasError==true) {
+        showFailure();
+      } else if (value?.initialized==true) {
+        startInitialized();
+      }
+    }
+    final readyTimer=Timer.periodic(const Duration(milliseconds:250),(_)=>checkDecoder());
     try {
       if (bufferedCinema == null) {
-        await Future.wait<void>([
-          controller.setupDataSource(dataSource),
-          initialized.future,
-        ],eagerError:true).timeout(Duration(seconds: widget.liveMode ? 12 : (isHls ? 30 : 20)));
+        unawaited(controller.setupDataSource(dataSource).then<void>(
+          (_) => checkDecoder(), onError:(Object error) {
+            if (!initialized.isCompleted) showFailure();
+          }));
       } else {
-        if (controller.videoPlayerController?.value.initialized == true) startInitialized();
-        await initialized.future.timeout(Duration(seconds: isHls ? 30 : 20));
+        checkDecoder();
       }
+      await initialized.future.timeout(Duration(seconds:widget.liveMode?12:(isHls?30:20)));
     } catch (_) {
       showFailure();
+    } finally {
+      readyTimer.cancel();
     }
   }
 
@@ -14808,12 +14867,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final resume = _cinema && direct.value.duration > Duration.zero
           ? MayaCinemaEpisodes.resumePosition(startPosition, direct.value.duration)
           : direct.value.duration > Duration.zero && startPosition >= direct.value.duration ? Duration.zero : startPosition;
-      if (resume != Duration.zero || direct.value.position != Duration.zero) await direct.seekTo(resume);
+      if (resume != Duration.zero || direct.value.position != Duration.zero) {
+        await direct.seekTo(resume).timeout(const Duration(seconds:5));
+      }
       if (!isActive()) return;
-      await direct.setVolume(_volume);
-      await direct.setPlaybackSpeed(_playbackSpeed);
+      await direct.setVolume(_volume).timeout(const Duration(seconds:4));
       if (!isActive()) return;
-      if (playWhenReady && _canStart && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await direct.play();
+      await direct.setPlaybackSpeed(_playbackSpeed).timeout(const Duration(seconds:4));
+      if (!isActive()) return;
+      if (playWhenReady && _canStart && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) await direct.play().timeout(const Duration(seconds:6));
       if (!isActive() || _hasError) return;
       setState(() {
         _directPlayerReady = true;
@@ -14867,8 +14929,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         ),
       );
     }
-    if (!_isInitialized)
+    if (!_isInitialized) {
+      if (!widget.liveMode && _openingClock.elapsed.inSeconds >= 12 && !_refreshingSocialLink) {
+        return Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+          Text(_directPlayer!=null?'Trying backup player…':'Waiting for video…'),
+          TextButton.icon(onPressed:()=>_retryVideo(),icon:const Icon(Icons.refresh),label:const Text('Retry')),
+        ]));
+      }
       return const ProfessionalLoader(message: 'Preparing playback…');
+    }
     return LayoutBuilder(
       builder:
           (context, box) {
@@ -15092,6 +15161,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   @override
   void dispose() {
+    _openingNotice?.cancel();
     if (identical(_activePlaybackScreen, this)) _activePlaybackScreen = null;
     WidgetsBinding.instance.removeObserver(this);
     WatchHistory.changes.removeListener(_recentHistoryChanged);
@@ -16146,11 +16216,14 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final size =
         _directPlayer?.value.size ??
         _betterPlayerController?.videoPlayerController?.value.size;
-    if (size == null || size.width <= 0 || size.height <= 0)
-      return const SizedBox.shrink();
+    // Some decoders report dimensions only after attaching the video surface.
+    if (_directPlayer == null && _betterPlayerController == null) {
+      return const ProfessionalLoader(message: 'Preparing playback…');
+    }
+    final frame = mayaPlaybackFrame(size);
     // BetterPlayer defaults to 16:9 even inside a portrait texture-sized box.
     // Match that inner frame to the actual video before fitting it once.
-    _betterPlayerController?.setOverriddenAspectRatio(size.width / size.height);
+    _betterPlayerController?.setOverriddenAspectRatio(frame.width / frame.height);
     return RepaintBoundary(
       key: _videoKey,
       child: RotatedBox(
@@ -16159,8 +16232,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           child: FittedBox(
             fit: _isZoomed ? BoxFit.cover : BoxFit.contain,
             child: SizedBox(
-              width: size.width,
-              height: size.height,
+              width: frame.width,
+              height: frame.height,
               child:
                   _directPlayer != null
                       ? VideoPlayer(_directPlayer!)
@@ -16251,7 +16324,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       ]) : Column(
         children: [
           SizedBox(
-            height: (MediaQuery.of(context).size.width*9/16).clamp(180.0,MediaQuery.of(context).size.height*.40).toDouble(),
+            height: mayaInlinePlaybackHeight(MediaQuery.of(context).size),
             width: double.infinity,
             child: _buildUnifiedPlayback(),
           ),
