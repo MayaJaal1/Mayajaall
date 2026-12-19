@@ -199,6 +199,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       DateTime.now().difference(created) < const Duration(minutes: 2);
   BetterPlayerController? get previewController=>_disposed||_claimed?null:_controller;
   final cinegramVerification = ValueNotifier(false);
+  bool _cinegramBackupReady = false;
   final status = ValueNotifier('Preparing your video…');
   final _media = Completer<MayaCinemaMedia>();
   Future<MayaCinemaMedia> get media => _media.future;
@@ -274,9 +275,13 @@ class MayaCinemaSession with WidgetsBindingObserver {
       Future<MayaCatalogDetail?> lookup(String host, MayaCatalogDetail card) async {
         if (_disposed) return null;
         try {
-          return await repository.matchingDetails(card, source: source,
+          final match = await repository.matchingDetails(card, source: source,
               audioLanguage: cinegram && audioLanguage == 'hi' ? '' : audioLanguage,
               onlyHost: host).first.timeout(const Duration(seconds: 16));
+          if (cinegram && !_disposed && match.title.uri.host != 'cinegram.tv') {
+            _cinegramBackupReady = true;
+          }
+          return match;
         } catch (_) {
           return null;
         }
@@ -296,7 +301,11 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final primary = hasOriginal ? trySource(original) : Future.value(false);
       final card = completeCard(original);
       final prepared = <String, Future<MayaCatalogDetail?>>{};
-      for (final host in backupHosts().take(2)) {
+      final preload = backupHosts();
+      if (cinegram && preload.remove('m1.multimovies.bar')) {
+        preload.insert(0, 'm1.multimovies.bar');
+      }
+      for (final host in preload.take(2)) {
         prepared[host] = card.then((value) => lookup(host, value));
       }
       if (await primary || _disposed) return;
@@ -775,7 +784,12 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final lifecycle=WidgetsBinding.instance.lifecycleState;
       final rank = _rank(server?.name ?? '');
       // 250 ms ticks. Allow a late probe to finish before moving on.
-      final cinegramTicks = (allowSlowerServers ? 30 : 20) * 4;
+      // Let the native player start a matched alternative during preview.
+      // Keep the original timeout when no matching title is available.
+      final earlyBackup = cinegramPage && !checking && !allowSlowerServers &&
+          _cinegramBackupReady && _requestedLabel.isEmpty;
+      final cinegramTicks = (allowSlowerServers ? 30 : earlyBackup
+          ? (cinegramVerification.value ? 4 : 9) : 20) * 4;
       final limit = cinegramPage
           ? cinegramTicks + (checking ? 76 : 0)
           : source.host=='cinegram.tv' && page.host!='cinegram.tv' && !checking && !allowSlowerServers

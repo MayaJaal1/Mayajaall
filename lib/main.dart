@@ -5304,7 +5304,7 @@ class _MayaOriginalMovieState extends State<_MayaOriginalMovie>
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.black,
-    appBar: AppBar(title: Text(widget.cinegram ? 'Cinegram player' : 'MultiMovies'), actions: [
+    appBar: AppBar(title: Text(widget.cinegram ? 'Cinegram verification' : 'MultiMovies'), actions: [
       IconButton(icon: const Icon(Icons.refresh), tooltip: 'Reload', onPressed: () {
         setState(() { failed = false; loading = true; stopped = false; });
         web.loadRequest(widget.title);
@@ -5321,7 +5321,7 @@ class _MayaOriginalMovieState extends State<_MayaOriginalMovie>
       if (widget.cinegram && !failed)
         TextButton.icon(
           icon: const Icon(Icons.play_arrow_rounded),
-          label: const Text('Retry in MayaJaal Player'),
+          label: const Text('Return to MayaJaal'),
           onPressed: () {
             if (stopped || ModalRoute.of(context)?.isCurrent != true) return;
             pauseMedia();
@@ -8067,12 +8067,13 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
     final page = MayaCatalogProviders.cinegramWatchPage(target);
     if (target == null || page == null || ModalRoute.of(context)?.isCurrent != true) return;
     final old = _previewCinema;
+    if (old == null || !old.cinegramVerification.value || old.previewController != null) return;
     setState(() {
       _checkingCinegram = true;
       _previewCinema = null;
     });
     _visibleTime.stop();
-    old?.dispose();
+    old.dispose();
     bool retry = false;
     try {
       retry = await showDialog<bool>(
@@ -8957,10 +8958,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               MayaCatalogProviders.cinegramWatchPage(Uri.tryParse(widget.targetUrl)) != null)
             ValueListenableBuilder<bool>(
               valueListenable: _previewCinema?.cinegramVerification ?? _noCinegramChallenge,
-              builder: (_, requiredBySite, child) => OutlinedButton.icon(
+              builder: (_, requiredBySite, child) => !requiredBySite ? const SizedBox.shrink() : OutlinedButton.icon(
                 icon: const Icon(Icons.verified_user_outlined),
-                label: Text(requiredBySite ? 'Cinegram verification required • Tap to verify'
-                    : 'Cinegram • Verify if prompted'),
+                label: const Text('Cinegram verification required • Tap to verify'),
                 onPressed: _loadingPlayback ? null : _verifyCinegramPreview,
               ),
             ),
@@ -14806,7 +14806,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       );
     }
     if (_hasError) {
-      final cinegramPage = _cinegramBrowserPage;
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -14816,16 +14815,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               padding: const EdgeInsets.all(12),
               child: Text(_streamError, textAlign: TextAlign.center),
             ),
-            if (cinegramPage == null)
-              TextButton(onPressed: _retryVideo, child: const Text('Retry'))
-            else
-              Wrap(alignment: WrapAlignment.center, children: [
-                TextButton(onPressed: _retryVideo, child: const Text('Retry')),
-                TextButton(
-                  onPressed: () => unawaited(_openOriginalPlayer(cinegramPage, cinegram: true)),
-                  child: const Text('Open Cinegram player'),
-                ),
-              ]),
+            TextButton(onPressed: _retryVideo, child: const Text('Retry')),
           ],
         ),
       );
@@ -15845,43 +15835,16 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   bool _openingOriginalPlayer = false;
 
-  Uri? get _cinegramBrowserPage => _cinema
-      ? MayaCatalogProviders.cinegramWatchPage(Uri.tryParse(widget.sourcePageUrl))
-      : null;
-
-  Future<void> _openOriginalPlayer(Uri title, {bool cinegram = false}) async {
+  Future<void> _openOriginalPlayer(Uri title) async {
     if (!mounted || _openingOriginalPlayer || _pendingSiteAudio != null) return;
     _openingOriginalPlayer = true;
     try {
       await _pauseForAnotherVideo();
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
       if (_isFullscreen) _toggleSmartFullscreen();
-      final preparing = _cinemaPreparation;
-      if (cinegram && preparing != null) {
-        _playbackAttempt++;
-        _cinemaSession?.dispose();
-        _cinemaSession = null;
-        if (!preparing.isCompleted) preparing.complete(null);
-        setState(() {
-          _cinemaPreparation = null;
-          _hasError = true;
-          _streamError = 'Cinegram playback can continue in its player.';
-        });
-      }
-      if (cinegram) {
-        final originalSource = widget.sourcePageUrl;
-        final retry = await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(
-          builder: (_) => _MayaOriginalMovie(title: title, cinegram: true),
-        ));
-        if (retry == true && mounted && ModalRoute.of(context)?.isCurrent == true &&
-            widget.sourcePageUrl == originalSource && _cinegramBrowserPage == title) {
-          await _retryVideo();
-        }
-      } else {
-        await Navigator.of(context).push<void>(MaterialPageRoute<void>(
-          builder: (_) => _MayaOriginalMovie(title: title, cinegram: cinegram),
-        ));
-      }
+      await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+        builder: (_) => _MayaOriginalMovie(title: title),
+      ));
     } finally {
       _openingOriginalPlayer = false;
     }
@@ -16210,18 +16173,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           body: SafeArea(child: SizedBox.expand(child: _buildUnifiedPlayback())),
         ),
       );
-    final cinegramPage = _cinegramBrowserPage;
     return Scaffold(
       backgroundColor: AppThemes.kBg,
       appBar: AppBar(
         title: const MayaBrandTitle(section: 'Player'),
         actions: [
-          if (cinegramPage != null)
-            IconButton(
-              tooltip: 'Open Cinegram player',
-              icon: const Icon(Icons.ondemand_video_outlined),
-              onPressed: () => unawaited(_openOriginalPlayer(cinegramPage, cinegram: true)),
-            ),
           if (!widget.privateTelegram && Platform.isAndroid)
             IconButton(tooltip: 'Picture in picture', icon: const Icon(Icons.picture_in_picture_alt),
               onPressed: _isInitialized && !_hasError && _playing ? _enterVideoPip : null),
