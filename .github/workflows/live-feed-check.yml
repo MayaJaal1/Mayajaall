@@ -1,34 +1,25 @@
-name: Live feed contract check
+name: Live channel checks
 on:
   push:
     branches: [check/live-feed-1219]
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  schedule:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
-      - name: Check anonymous schedule format without publishing media or keys
-        run: |
-          python3 - <<'PY'
-          import json,urllib.request,urllib.parse,re,collections
-          with urllib.request.urlopen('https://allrounderlive.live/api/cricket.json',timeout=12) as res:
-              body=res.read(2000000)
-              print('HTTP',res.status,'bytes',len(body))
-          for i,r in enumerate(json.loads(body)):
-              if str(r.get('status')).lower()!='live':continue
-              print('FIXTURE',i,re.sub('[^a-zA-Z0-9-]','',r.get('slug',''))[:80])
-              for src in [r,r.get('event')]:
-                  if not isinstance(src,dict):continue
-                  for field in ['dashStreams','hlsStreams','channels','streams']:
-                      counts=collections.Counter()
-                      for item in src.get(field) or []:
-                          x=item if isinstance(item,dict) else dict(url=item)
-                          url=next((x.get(k) for k in ['url','streamUrl','src','stream_url','manifestUrl','file','link'] if x.get(k)),None)
-                          path=urllib.parse.urlsplit(str(url)).path.lower()
-                          fmt='HLS' if path.endswith('.m3u8') else 'DASH' if path.endswith('.mpd') else 'other'
-                          access=any(x.get(k) for k in ['key','keys','clearKey','clearkey','license','licenseUrl','drm','authorization'])
-                          fields=sorted(k for k in x if re.fullmatch('[a-zA-Z_]{1,20}',k))
-                          counts[(fmt,str(url).startswith('https://'),access,','.join(fields))]+=1
-                      if counts:print('GROUP',field,dict(counts))
-          PY
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.7.0
+      - run: |
+          mkdir -p /tmp/fixture/lib /tmp/fixture/test
+          cp lib/maya_cinema_media.dart lib/maya_matchdekho_live.dart /tmp/fixture/lib/
+          sed 's#flutter_test/flutter_test.dart#test/test.dart#' test/maya_matchdekho_live_test.dart >/tmp/fixture/test/feed_test.dart
+          cd /tmp/fixture
+          printf 'name: mayajaal\nenvironment:\n  sdk: ^3.7.0\ndependencies:\n  http: ^1.3.0\ndev_dependencies:\n  test: ^1.25.0\n' >pubspec.yaml
+          dart pub get
+          dart test -r expanded
