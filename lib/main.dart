@@ -5720,6 +5720,7 @@ class _MainNavigationHolderState extends State<MainNavigationHolder> {
   void initState() {
     super.initState();
     mayaResumeObserver.enabled=false;
+    unawaited(mayaWarmLiveListing());
     unawaited(MayaAds.load());
     _shareChannel.setMethodCallHandler((call) async {
       if (call.method == 'shareAvailable') await _openSharedLink();
