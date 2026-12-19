@@ -162,7 +162,7 @@ class MayaMatchDekhoFeed {
   List<MayaMatchDekhoMatch> _matches = const [];
   Future<List<MayaMatchDekhoMatch>>? _pending;
 
-  Future<List<MayaMatchDekhoMatch>> load({bool refresh = false}) {
+  Future<List<MayaMatchDekhoMatch>> load({bool refresh = false, void Function(MayaMatchDekhoMatch)? onChecked}) {
     final pending = _pending;
     if (pending != null) return pending;
     final updated = _updated;
@@ -172,7 +172,7 @@ class MayaMatchDekhoFeed {
       return Future.value(_matches);
     }
     if (refresh) _listedAt = null;
-    return _pending = _fetch()
+    return _pending = _fetch(onChecked)
         .then((matches) {
           _matches = matches;
           _updated = _clock();
@@ -222,7 +222,7 @@ class MayaMatchDekhoFeed {
     }
   }
 
-  Future<List<MayaMatchDekhoMatch>> _fetch() async {
+  Future<List<MayaMatchDekhoMatch>> _fetch(void Function(MayaMatchDekhoMatch)? onChecked) async {
     final client = _client ?? http.Client();
     try {
       final fixtures = await listing();
@@ -235,13 +235,15 @@ class MayaMatchDekhoFeed {
             final results = await Future.wait(batch.map((channel) => _probe(client, channel, issues)));
             checked.addAll(results.whereType<MayaMatchDekhoChannel>());
           }
-          return MayaMatchDekhoMatch(
+          final result = MayaMatchDekhoMatch(
             match.page,
             match.title,
             match.poster,
             List.unmodifiable(checked),
             issue: checked.isNotEmpty ? '' : issues.isEmpty ? match.issue : issues.join(' · '),
           );
+          onChecked?.call(result);
+          return result;
         }),
       );
     } finally {
