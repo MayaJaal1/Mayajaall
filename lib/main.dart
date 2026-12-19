@@ -4472,6 +4472,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   }
 
   String _buildUrlFromLink(Uri uri) {
+    final live = mayaLiveTarget(uri);
+    if (live != null) return live.toString();
     final referralId = _mayaCatalogShareId(uri);
     if (referralId != null) return '$kBackendBaseUrl/cinema-share/$referralId';
     if (MayaCatalogSource.isWatchUri(uri) || MayaCatalogSource.isCatalogUri(uri) || MayaOpenFileResolver.isShareUri(uri)) return uri.toString();
@@ -9319,6 +9321,9 @@ Widget _mayaLinkScreen(String target, {Stopwatch? shareClock}) {
     return const _MayaProtectedRouteRedirect();
   }
   final uri = Uri.tryParse(target);
+  if (uri != null && mayaLiveTarget(uri) != null) {
+    return LiveAdventuresScreen(initialLink: target);
+  }
   final referralId = _mayaCatalogShareId(uri);
   if (referralId != null) return _MayaCatalogReferralEntry(id: referralId);
   if (uri != null && _isMayaCatalogAlias(uri)) {
