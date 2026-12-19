@@ -168,6 +168,14 @@ Future<void> _openMayaBroadcast(Map<String,dynamic> data,String uid) async {
   final nav=navigatorKey.currentState;
   if(nav==null||!_mayaAuthorized(uid))return;
   final type=data['maya_broadcast'];
+  if(type=='live'){
+    final path=data['live_path'];
+    if(path is! String || path.length>122)return;
+    final link=mayaLiveTarget(Uri.https('www.mayajaal.online','/live/$path'));
+    if(link==null)return;
+    mayaOpenLinkOnce(nav,link.toString(),(_)=>LiveAdventuresScreen(initialLink:link.toString()));
+    return;
+  }
   if(type=='update'){
     final build=int.tryParse(data['release_build']?.toString()??'');
     if(build==null||build<=0)return;
