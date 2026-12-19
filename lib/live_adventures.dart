@@ -168,12 +168,36 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     }
     return MayaMatchDekhoMatch.withDirectory(_fixtures,directory).map(_LiveStream.matchDekho).toList();
   }
-  bool _checkingMatches=false;
+  String? _requestedMatch;
+  void _resolveTap({bool finished=false}){
+    final id=_requestedMatch;
+    if(id==null||!mounted)return;
+    for(final row in _matches){
+      if(row.id!=id)continue;
+      if(row.channels.isEmpty&&!finished)return;
+      _requestedMatch=null;
+      if(ModalRoute.of(context)?.isCurrent==true)unawaited(_watch(row));
+      return;
+    }
+    if(finished){
+      _requestedMatch=null;
+      if(ModalRoute.of(context)?.isCurrent==true){
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Match no longer listed.')));
+      }
+    }
+  }
+  String _status(_LiveStream item){
+    if(item.channels.isNotEmpty)return item.channels.length==1?'Watch live':'${item.channels.length} channels';
+    if(_requestedMatch==item.id)return 'Retrying…';
+    if(item.issue.contains('HTTP 403'))return 'Provider denied access';
+    if(item.issue.isNotEmpty)return item.issue;
+    return _matchError==null?'Checking channels…':'Check failed';
+  }
   void _showListing(List<MayaMatchDekhoMatch> rows){
     final previous={for(final item in _fixtures)item.page:item};
     _fixtures=[for(final row in rows) previous[row.page] ??
       MayaMatchDekhoMatch(row.page,row.title,row.poster,const [])];
-    _checkingMatches=true;
+    _matchError=null;
   }
   bool _loading=true,_busy=false,_serverAdmin=false;
   String? _error,_matchError;
@@ -205,6 +229,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   }
   Future<void> _watch(_LiveStream item) async {
     _initialOpened=true;
+    _requestedMatch=null;
     final variants=_streams.where((s)=>s.groupKey==item.groupKey).toList();
     _LiveStream? selected=item;
     if(variants.length>1){
@@ -220,7 +245,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       for(final c in chosen.channels) if(c.language!=_language)c,
     ] : [for(final variant in [chosen,...variants.where((v)=>v.id!=chosen.id)]) ...variant.nativeChannels];
     if(channels.isEmpty){
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(chosen.issue.isEmpty?'No channel available.':chosen.issue)));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(chosen.issue.contains('HTTP 403')?'Provider denied access (403). No alternate channel available.':chosen.issue.isEmpty?'No channel available.':chosen.issue)));
       return;
     }
     final first=channels.first;
@@ -273,7 +298,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     if(_busy)return;_busy=true;
     try{
       await Future.wait([_refreshDirectory(),_refreshMatches(forceMatches)]);
-    }finally{_busy=false;if(mounted)setState(()=>_loading=false);}
+    }finally{_busy=false;if(mounted){_resolveTap(finished:true);setState(()=>_loading=false);}}
   }
   void _openInitialMatch(){
     final match=_initialMatch;
@@ -287,6 +312,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       final data=await _request('GET');
       if(mounted&&FirebaseAuth.instance.currentUser?.uid==_uid){
         setState((){_streams=_LiveStream.read(data).where((stream)=>!stream.isEmbed).toList();if(!_availableLanguages.contains(_language))_language='All';_serverAdmin=data['admin']==true;_error=null;});
+        _resolveTap();
         _openInitialMatch();
       }
     }catch(_){if(mounted)setState(()=>_error='Live service unavailable. Pull down to retry.');}
@@ -297,14 +323,19 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       final listing=await feed.listing(refresh:force);
       if(!mounted)return;
       setState(()=>_showListing(listing));
-      final matches=await feed.load();
+      final matches=await feed.load(onChecked:(row){
+        if(!mounted)return;
+        setState(()=>_fixtures=[for(final old in _fixtures) old.page==row.page?row:old]);
+        _resolveTap();
+        if(_initialMatch?.id==row.page.toString())_openInitialMatch();
+      });
       if(!mounted)return;
-      setState((){_checkingMatches=false;_fixtures=matches;
+      setState((){_fixtures=matches;
         if(!_availableLanguages.contains(_language))_language='All';
         _matchError=null;});
       _openInitialMatch();
     }catch(_){
-      if(mounted)setState((){_checkingMatches=false;_matchError='Live matches could not refresh. Pull down to retry.';});
+      if(mounted)setState((){_matchError='Live matches could not refresh. Pull down to retry.';});
     }
   }
   Future<void> _manage()async{
@@ -321,7 +352,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     ]),
     body:RefreshIndicator(onRefresh:()=>_refresh(forceMatches:true),color:_mint,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[
       Text(_loading&&visible.isEmpty?'Finding live matches…':'${visible.length} live ${visible.length==1?'event':'events'}',style:const TextStyle(color:_mint,fontWeight:FontWeight.w700,fontSize:17)),
-      if(_streams.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(vertical:10),child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
+      if(_availableLanguages.length>1)Padding(padding:const EdgeInsets.symmetric(vertical:10),child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
         for(final lang in _availableLanguages)Padding(padding:const EdgeInsets.only(right:7),child:ChoiceChip(label:Text(lang),selected:_language==lang,onSelected:(_)=>setState(()=>_language=lang))),
       ]))),
       if(_canAdmin)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:OutlinedButton.icon(onPressed:_manage,icon:const Icon(Icons.add),label:const Text('Admin Panel • Add live link'))),
@@ -335,17 +366,9 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
         itemCount:visible.length,itemBuilder:(context,i){final item=visible[i];return InkWell(
           key:ValueKey(item.id),onTap:() async {
             if(item.isMatchDekho && item.channels.isEmpty){
-              if(_checkingMatches){
-                try{await MayaMatchDekhoFeed.shared.load();}catch(_){return;}
-                if(!mounted||_initialOpened && ModalRoute.of(context)?.isCurrent!=true)return;
-              }else{
-                await _refresh(forceMatches:true);
-              }
-              if(!mounted)return;
-              for(final updated in _matches){
-                if(updated.id==item.id){await _watch(updated);return;}
-              }
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Match no longer listed.')));
+              _initialOpened=true;
+              setState(()=>_requestedMatch=item.id);
+              if(!_busy)await _refresh(forceMatches:true);
               return;
             }
             await _watch(item);
@@ -356,7 +379,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
             Padding(padding:const EdgeInsets.all(9),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
               Text(item.event.isEmpty?item.title:item.event,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
               Text(item.isMatchDekho
-                  ? (item.channels.isEmpty?(_checkingMatches?'Checking channels…':item.issue.isEmpty?'No channel':item.issue):item.channels.length==1?'Watch live':'${item.channels.length} channels')
+                  ? _status(item)
                   :_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),
                 maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
             ])),
