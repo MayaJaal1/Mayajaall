@@ -70,6 +70,7 @@ working.m3u8
     final channels = (await feed.load()).single.channels;
     expect(channels,hasLength(2));
     expect(channels.first.language,'Hindi');
+    expect(channels.first.url.path,'/working.m3u8');
     expect(channels.last.url.toString(),directUrl);
   });
 
@@ -205,7 +206,9 @@ working.m3u8
           return http.Response('Forbidden', 403);
         }),
       );
-      expect((await feed.load()).single.channels, isEmpty);
+      final denied=(await feed.load()).single;
+      expect(denied.channels, isEmpty);
+      expect(denied.issue,'HTTP 403');
       expect(MayaMatchDekhoChannel.clearLiveManifest(playlist, 'hls'), isTrue);
       expect(
         MayaMatchDekhoChannel.clearLiveManifest(
