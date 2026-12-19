@@ -70,3 +70,13 @@ MayaTabBack mayaTabBack(int tab, {required bool drawer, required bool nested}) {
   if ((tab == 1 || tab == 2) && nested) return MayaTabBack.nested;
   return tab == 0 ? MayaTabBack.leave : MayaTabBack.home;
 }
+
+// Attach a real surface while the decoder is still reporting a zero size.
+Size mayaPlaybackFrame(Size? size) =>
+    size != null && size.width.isFinite && size.height.isFinite &&
+    size.width > 0 && size.height > 0 ? size : const Size(1280,720);
+
+double mayaInlinePlaybackHeight(Size window) {
+  final limit = window.height * .40;
+  return (window.width * 9 / 16).clamp(limit < 180 ? limit : 180.0, limit).toDouble();
+}
