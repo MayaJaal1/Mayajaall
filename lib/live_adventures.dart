@@ -47,7 +47,7 @@ Future<Map<String,dynamic>> _request(String method,{String id='',Map<String,dyna
 }
 String _liveLabel(String raw, [String fallback='MayaJaal Live']) {
   final clean = raw.replaceAll(RegExp(
-    r'https?://\S+|(?:[\w-]+\.)*matchdekho(?:\.[a-z]+)*(?:[/?#]\S*)?',
+    r'https?://\S+|(?:[\w-]+\.)*match[\s-]*dekho(?:\.[a-z]+)*(?:[/?#]\S*)?',
     caseSensitive:false), '').replaceAll(RegExp(r'\s+'), ' ').trim();
   return clean.isEmpty ? fallback : clean;
 }
@@ -366,6 +366,35 @@ Uri? _providerPage(Uri input){
   return page.queryParameters.containsKey('slug')?page:null;
 }
 
+const _fixtureTheme=r'''(()=>{
+ if(location.protocol!=='https:'||location.hostname!=='matchdekho.in'||!document.head||!document.querySelector('#videoContainer')||!document.querySelector('#channelsGrid'))return false;
+ let style=document.getElementById('maya-live-theme');
+ if(!style){
+ style=document.createElement('style');
+ style.id='maya-live-theme';
+ style.textContent=`
+ html,body,body main {background:#070a08!important;color:#fff!important;margin:0!important;padding:0!important;font-family:Roboto,system-ui,sans-serif!important;overflow:auto!important;height:auto!important;min-height:0!important}
+ body>header,.site-header,body>footer,#drawer,#scrim,#waStrip,#waOverlay,.wa-strip,.streams-shell>.tabs,#chat,body main>:not(.player-wrapper):not(.streams-shell),.streams-shell>:not(#channels),#channels>:not(.section-heading):not(#channelsGrid){display:none!important}
+ body main {width:100%!important;max-width:none!important;display:block!important}
+ .player-wrapper{margin:0 auto!important;border:none!important;border-radius:0!important;background:black!important;max-width:100%!important;box-shadow:none!important}
+ .streams-shell,#channels{display:block!important;background:#070a08!important;padding:0!important;margin:0!important;box-shadow:none!important;border:none!important}
+ #channels{padding:16px 14px 28px!important;box-sizing:border-box!important}
+ #channels .section-heading{margin:0 0 14px!important}
+ #channels .section-heading *{color:#00e676!important}
+ #channelsGrid{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr))!important;gap:10px!important}
+ #channelsGrid .channel-card{display:flex!important;align-items:center!important;justify-content:center!important;flex-direction:column!important;gap:9px!important;border:1px solid #23352b!important;border-radius:14px!important;background:#0e1511!important;padding:14px 6px!important;min-height:104px!important;height:auto!important;box-shadow:none!important;color:white!important}
+ #channelsGrid .channel-card:before,#channelsGrid .channel-card:after{display:none!important}
+ #channelsGrid .channel-logo{background:#193427!important;color:#68efac!important;border:0!important;border-radius:50%!important;box-shadow:none!important;width:44px!important;height:44px!important;display:grid!important;place-items:center!important;font-size:14px!important;font-weight:800!important}
+ #channelsGrid .channel-name{color:white!important;font-size:14px!important;font-weight:700!important;white-space:normal!important;overflow-wrap:anywhere!important}
+ #channelsGrid .channel-card:is(.active,[aria-pressed=true],:focus-visible){border-color:#00e676!important;background:#0e271b!important}
+ #channelsGrid .channel-card:is(.active,[aria-pressed=true]) .channel-logo{background:#00e676!important;color:#052716!important}
+ #channelsGrid .channel-card:is(.active,[aria-pressed=true]) .channel-name{color:#00e676!important}
+ `;
+ document.head.appendChild(style);
+ }
+ return getComputedStyle(document.querySelector('#channelsGrid')).display==='grid'&&(!document.querySelector('.site-header')||getComputedStyle(document.querySelector('.site-header')).display==='none');
+})()''';
+
 class _FixturePlayer extends StatefulWidget{
   const _FixturePlayer(this.title,this.page);
   final String title;
@@ -377,6 +406,8 @@ class _FixturePlayerState extends State<_FixturePlayer> with WidgetsBindingObser
   WebViewController? _web;
   Route<void>? _fullscreen;
   bool _failed=false;
+  bool _styled=false;
+  int _document=0;
   int _progress=0;
   int _generation=0;
   @override void initState(){
@@ -401,7 +432,7 @@ class _FixturePlayerState extends State<_FixturePlayer> with WidgetsBindingObser
     bool active()=>mounted&&generation==_generation;
     if(_web!=null||_failed){
       unawaited(_pause());
-      setState((){_web=null;_failed=false;_progress=0;});
+      setState((){_web=null;_failed=false;_styled=false;_progress=0;});
     }
     try{
       final web=WebViewController();
@@ -424,7 +455,30 @@ class _FixturePlayerState extends State<_FixturePlayer> with WidgetsBindingObser
           },
         );
       }
+      await web.setBackgroundColor(_bg);
+      Future<void> theme({bool finalAttempt=false})async{
+        if(!active()||_styled||_failed)return;
+        final document=_document;
+        try{
+          final ok=await web.runJavaScriptReturningResult(_fixtureTheme);
+          if(!active()||document!=_document||_styled)return;
+          if(ok==true||ok.toString()=='true'){
+            setState(()=>_styled=true);
+          }else if(finalAttempt){setState(()=>_failed=true);}
+        }catch(_){
+          if(active()&&document==_document&&finalAttempt&&!_styled)setState(()=>_failed=true);
+        }
+      }
       await web.setNavigationDelegate(NavigationDelegate(
+        onPageStarted:(_){if(active())setState((){_document++;_styled=false;_progress=0;});},
+        onPageFinished:(_)async{
+          final document=_document;
+          await theme();
+          if(active()&&!_styled&&document==_document){
+            await Future<void>.delayed(const Duration(milliseconds:800));
+            if(active()&&document==_document)await theme(finalAttempt:true);
+          }
+        },
         onNavigationRequest:(request){
           final next=Uri.tryParse(request.url);
           if(!request.isMainFrame){
@@ -439,7 +493,11 @@ class _FixturePlayerState extends State<_FixturePlayer> with WidgetsBindingObser
           }
           return NavigationDecision.prevent;
         },
-        onProgress:(value){if(active())setState(()=>_progress=value);},
+        onProgress:(value){
+          if(!active())return;
+          if(_progress<75&&value>=75)unawaited(theme());
+          setState(()=>_progress=value);
+        },
         onWebResourceError:(error){
           if(active()&&error.isForMainFrame==true)setState(()=>_failed=true);
         },
@@ -451,14 +509,20 @@ class _FixturePlayerState extends State<_FixturePlayer> with WidgetsBindingObser
   }
   @override Widget build(BuildContext context)=>Scaffold(
     backgroundColor:_bg,
-    appBar:AppBar(backgroundColor:_bg,title:Text(widget.title,maxLines:1,overflow:TextOverflow.ellipsis),
+    appBar:AppBar(backgroundColor:_bg,foregroundColor:Colors.white,centerTitle:true,
+      title:const FittedBox(fit:BoxFit.scaleDown,child:_LiveBrand()),
+      bottom:PreferredSize(preferredSize:const Size.fromHeight(36),child:Padding(
+        padding:const EdgeInsets.fromLTRB(14,0,14,10),
+        child:Text(_liveLabel(widget.title),maxLines:1,overflow:TextOverflow.ellipsis,
+          style:const TextStyle(color:Colors.white,fontWeight:FontWeight.w700,fontSize:16)))) ,
       actions:[IconButton(tooltip:'Reload match',icon:const Icon(Icons.refresh),onPressed:_load)]),
     body:SafeArea(child:_failed?Center(child:TextButton.icon(onPressed:_load,
       icon:const Icon(Icons.refresh),label:const Text('Unable to load match. Retry')))
       :_web==null?const Center(child:CircularProgressIndicator(color:_mint))
       :Stack(children:[
         Positioned.fill(child:WebViewWidget(controller:_web!)),
-        if(_progress<100)LinearProgressIndicator(value:_progress==0?null:_progress/100,color:_mint),
+        if(!_styled)const Positioned.fill(child:ColoredBox(color:_bg,child:Center(child:CircularProgressIndicator(color:_mint)))),
+        if(!_styled&&_progress<100)LinearProgressIndicator(value:_progress==0?null:_progress/100,color:_mint),
       ])),
   );
 }
