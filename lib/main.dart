@@ -14052,8 +14052,38 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     } catch (_) {}
   }
 
+  final _failedLiveUrls = <String>{};
+  int? _queuedLiveAttempt;
+
+  bool _recoverLive(int attempt) {
+    if (!widget.liveMode || !mounted || attempt != _playbackAttempt) return false;
+    if (_queuedLiveAttempt == attempt) return true;
+    _failedLiveUrls.add(_qualityUrl ?? widget.videoUrl);
+    final remaining = _activeVariants.where((v) => !_failedLiveUrls.contains(v.url.toString()));
+    if (remaining.isEmpty) return false;
+    String language(String label) => label.contains(' · ')
+        ? label.split(' · ').first.trim().toLowerCase() : '';
+    final current = language(_selectedQuality);
+    final next = remaining.firstWhere(
+      (v) => current.isNotEmpty && language(v.label) == current,
+      orElse: () => remaining.first,
+    );
+    _queuedLiveAttempt = attempt;
+    scheduleMicrotask(() {
+      if (mounted && attempt == _playbackAttempt) unawaited(_startLiveChannel(next));
+    });
+    return true;
+  }
+
+  Future<void> _startLiveChannel(MayaPlaybackVariant channel) async {
+    _qualityUrl = channel.url.toString();
+    _playbackFormat = channel.codec;
+    _selectedQuality = channel.label;
+    await _initVideo();
+  }
+
   Future<void> _retryVideo({bool automatic = false}) async {
-    if (widget.liveMode) { await _initVideo(); return; }
+    if (widget.liveMode) { _failedLiveUrls.clear(); await _initVideo(); return; }
     if (_refreshingSocialLink) return;
     _refreshingSocialLink = true;
     if (!automatic) {
@@ -14612,6 +14642,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
           _hasError)
         return;
       if (!initialized.isCompleted) initialized.complete();
+      if (_recoverLive(attempt)) return;
       if (!_isInitialized) {
         _betterPlayerController = null;
         scheduleMicrotask(() {
@@ -14689,6 +14720,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     controller.addEventsListener((event) {
       if (!mounted || !identical(_betterPlayerController, controller)) return;
       if (event.betterPlayerEventType == BetterPlayerEventType.finished) {
+        if (widget.liveMode) { showFailure(); return; }
         unawaited(_playNextEpisode(automatic:true));
       } else if (event.betterPlayerEventType == BetterPlayerEventType.exception) {
         _decoderHint = '${event.parameters?['exception'] ?? 'Decoder initialization failed'}';
@@ -14702,7 +14734,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         await Future.wait<void>([
           controller.setupDataSource(dataSource),
           initialized.future,
-        ],eagerError:true).timeout(Duration(seconds: isHls ? 30 : 20));
+        ],eagerError:true).timeout(Duration(seconds: widget.liveMode ? 12 : (isHls ? 30 : 20)));
       } else {
         if (controller.videoPlayerController?.value.initialized == true) startInitialized();
         await initialized.future.timeout(Duration(seconds: isHls ? 30 : 20));
@@ -14739,6 +14771,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         identical(_directPlayer, direct);
     void showError() {
       if (!isActive() || _hasError) return;
+      if (_recoverLive(attempt)) return;
       unawaited(_mayaKeepAwake(false));
       if (_recoverCatalogPlayback(attempt, startPosition, playWhenReady)) return;
       setState(() {
@@ -15991,6 +16024,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _switchQuality(MayaPlaybackVariant variant) async {
+    if (widget.liveMode) {
+      _failedLiveUrls.clear();
+      await _startLiveChannel(variant);
+      return;
+    }
     if (_qualityChanging ||
         variant.url.toString() == (_qualityUrl ?? widget.videoUrl))
       return;
