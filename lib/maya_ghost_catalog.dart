@@ -70,7 +70,12 @@ bool _ghostDenied(dom.Document doc) {
 
 bool _ghostNeedsRender(String source) {
   final doc=html.parse(source);
-  if (_ghostDenied(doc) || doc.querySelector('video[src],video source[src],iframe[src],meta[property="og:video"],a[download]')!=null) return false;
+  if (_ghostDenied(doc)) return false;
+  for (final el in doc.querySelectorAll('video[src],video source[src],iframe[src],meta[property="og:video"],a[download]')) {
+    final raw = (el.attributes['src'] ?? el.attributes['content'] ?? el.attributes['href'] ?? '').trim();
+    if (raw.isNotEmpty && !raw.startsWith('#') && !raw.startsWith('about:') &&
+        !raw.startsWith('blob:') && !raw.startsWith('data:')) return false;
+  }
   return doc.querySelector('#root,#__next,#app,[data-reactroot],script[type="module"][src]')!=null;
 }
 
@@ -175,10 +180,18 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
   }
   for(final el in doc.querySelectorAll('video[src],video[data-src],video source[src],video source[data-src],a[download][href],a.download-button[href]')) {
     if (_ghostRestricted(el) || el.classes.contains('trailer')) continue;
-    add(el.attributes['src'] ?? el.attributes['data-src'] ?? el.attributes['href'],el);
+    for (final key in const ['src','data-src','href']) {
+      add(el.attributes[key],el);
+    }
   }
-  for(final el in doc.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"]')) {
+  for(final el in doc.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"]')) {
     add(el.attributes['content'],el);
+  }
+  for (final el in doc.querySelectorAll('main a[href][data-quality],.download-links a[href],a[data-download][href]')) {
+    if (_ghostRestricted(el) || el.classes.contains('trailer') ||
+        el.attributes.containsKey('data-episode')) continue;
+    final target = _ghostUrl(page,el.attributes['href']);
+    if (target != null && MayaCatalogProviders.direct(target)) add(target.toString(),el);
   }
   for(final el in doc.querySelectorAll('a[href][data-episode],.episodes a[href],a.episode[href],a[href*="/episode/"]')) {
     final target = _ghostUrl(page,el.attributes['href']);
