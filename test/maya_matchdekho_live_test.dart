@@ -24,6 +24,33 @@ Map<String, Object> fixture(String slug, String status, String title) => {
 };
 
 void main() {
+  test('alternate live listing shapes and second working rendition', () async {
+    final row = fixture('test', 'live', 'A vs B');
+    row['hlsStreams'] = [
+      {'stream_url':'https://cdn.example.org/master','label':'Hindi'},
+      directUrl,
+    ];
+    final feed = MayaMatchDekhoFeed(client:MockClient((request) async {
+      if (request.url == MayaMatchDekhoMatch.schedule) {
+        return http.Response(jsonEncode([row]),200);
+      }
+      if (request.url.path == '/master') {
+        return http.Response('''#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=500000
+offline.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=200000
+working.m3u8
+''',200);
+      }
+      if (request.url.path == '/offline.m3u8') return http.Response('',404);
+      return http.Response(playlist,200);
+    }));
+    final channels = (await feed.load()).single.channels;
+    expect(channels,hasLength(2));
+    expect(channels.first.language,'Hindi');
+    expect(channels.last.url.toString(),directUrl);
+  });
+
   test(
     'only live fixtures are listed and carry the published native media choices',
     () {
