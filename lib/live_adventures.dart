@@ -43,11 +43,19 @@ Future<Map<String,dynamic>> _request(String method,{String id='',Map<String,dyna
     return Map<String,dynamic>.from(data);
   }finally{client.close();}
 }
+String _liveLabel(String raw, [String fallback='MayaJaal Live']) {
+  final clean = raw.replaceAll(RegExp(
+    r'https?://\S+|(?:[\w-]+\.)*matchdekho(?:\.[a-z]+)*(?:[/?#]\S*)?',
+    caseSensitive:false), '').replaceAll(RegExp(r'\s+'), ' ').trim();
+  return clean.isEmpty ? fallback : clean;
+}
+
 class _LiveStream{
   const _LiveStream(this.id,this.title,this.url,this.poster,this.kind,this.language,this.event,{this.channels=const []});
   factory _LiveStream.matchDekho(MayaMatchDekhoMatch match) => _LiveStream(
-    match.page.toString(),match.title,match.page.toString(),match.poster,'matchdekho','',match.title,
-    channels:match.channels,
+    match.page.toString(),_liveLabel(match.title),match.page.toString(),match.poster,'matchdekho','',_liveLabel(match.title),
+    channels:[for(final c in match.channels) MayaMatchDekhoChannel(
+      c.url,_liveLabel(c.name,'Channel'),_liveLabel(c.language,''),c.format)],
   );
   final String id,title,url,poster,kind,language,event;
   final List<MayaMatchDekhoChannel> channels;
@@ -65,7 +73,7 @@ class _LiveStream{
     final rows=data['streams'];
     if(rows is! List)return [];
     return rows.whereType<Map>().map((r)=>_LiveStream(
-      r['id']?.toString()??'',r['title']?.toString()??'Live',r['url']?.toString()??'',r['poster']?.toString()??'',r['kind']?.toString()??'stream',r['language']?.toString()??'Unspecified',r['event']?.toString()??''))
+      r['id']?.toString()??'',_liveLabel(r['title']?.toString()??'Live'),r['url']?.toString()??'',r['poster']?.toString()??'',r['kind']?.toString()??'stream',_liveLabel(r['language']?.toString()??'','Unspecified'),_liveLabel(r['event']?.toString()??'','')))
       .where((r)=>!r.isMatchDekho&&r.id.isNotEmpty&&_publicUrl(r.url,stream:!r.isEmbed)).toList();
   }
 }
@@ -83,12 +91,31 @@ class _LiveBrand extends StatelessWidget{
 class _LivePoster extends StatelessWidget{
   const _LivePoster(this.stream);
   final _LiveStream stream;
-  Widget fallback()=>Container(color:_card,child:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
-    const Icon(Icons.play_arrow_rounded,color:_mint,size:44),
-    Padding(padding:const EdgeInsets.symmetric(horizontal:8),child:Text(stream.title,maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center)),
-  ])));
+  Widget fallback(){
+    final title=stream.event.isEmpty?stream.title:stream.event;
+    final teams=title.split(RegExp(r'\s+v(?:s)?\.?\s+',caseSensitive:false));
+    Widget team(String name,Color color)=>Expanded(child:Container(
+      alignment:Alignment.center,
+      decoration:BoxDecoration(gradient:LinearGradient(begin:Alignment.topLeft,
+        end:Alignment.bottomRight,colors:[color,const Color(0xff10192e)])),
+      padding:const EdgeInsets.fromLTRB(8,25,8,6),
+      child:FittedBox(fit:BoxFit.scaleDown,child:Text(name.trim().toUpperCase(),
+        style:const TextStyle(fontSize:22,fontWeight:FontWeight.w900,color:Colors.white))),
+    ));
+    if(teams.length!=2)return Container(
+      decoration:const BoxDecoration(gradient:LinearGradient(colors:[Color(0xff144578),Color(0xff006458)])),
+      padding:const EdgeInsets.fromLTRB(10,29,10,6),alignment:Alignment.center,
+      child:Text(title,maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center,
+        style:const TextStyle(fontWeight:FontWeight.w900,color:Colors.white)));
+    return Stack(fit:StackFit.expand,children:[
+      Row(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        team(teams.first,const Color(0xff1464ca)),team(teams.last,const Color(0xff96245c))]),
+      const Align(alignment:Alignment(0,-0.65),child:CircleAvatar(radius:13,
+        backgroundColor:Color(0xff10192e),child:Text('VS',style:TextStyle(color:_mint,fontSize:11,fontWeight:FontWeight.w900)))),
+    ]);
+  }
   @override Widget build(BuildContext context)=>Stack(fit:StackFit.expand,children:[
-    if(_publicUrl(stream.poster))Image.network(stream.poster,fit:stream.isMatchDekho?BoxFit.contain:BoxFit.cover,
+    if(_publicUrl(stream.poster))Image.network(stream.poster,excludeFromSemantics:true,fit:stream.isMatchDekho?BoxFit.contain:BoxFit.cover,
       frameBuilder:(_,child,frame,sync)=>frame==null&&!sync?fallback():child,errorBuilder:(_,__,___)=>fallback())
     else fallback(),
     const Positioned(top:8,left:8,child:DecoratedBox(decoration:BoxDecoration(color:Colors.red,borderRadius:BorderRadius.all(Radius.circular(5))),
@@ -152,7 +179,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     final first=channels.first;
     final route=NativeVideoPlayerScreen(
       liveMode:true, videoUrl:first.url.toString(), title:chosen.title,
-      uploader:Uri.parse(chosen.url).host, sourcePageUrl:'', videoId:chosen.id,
+      uploader:'MayaJaal Live', sourcePageUrl:'', videoId:chosen.isMatchDekho?'live-${MayaMatchDekhoMatch.fixtureKey(Uri.parse(chosen.url)) ?? chosen.id.hashCode}':chosen.id,
       thumbnailUrl:chosen.poster, playbackFormat:first.format,
       variants:[for(final c in channels) MayaPlaybackVariant(
         c.language.isEmpty||c.language=='Unspecified'?c.name:'${c.language} · ${c.name}',c.url,codec:c.format)],
@@ -211,7 +238,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
         _matchError=null;});
       _openInitialMatch();
     }catch(_){
-      if(mounted)setState((){_matchError='MatchDekho could not refresh. Pull down to retry.';});
+      if(mounted)setState((){_matchError='Live matches could not refresh. Pull down to retry.';});
     }
   }
   Future<void> _manage()async{
@@ -238,7 +265,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       if(_matchError!=null)Padding(padding:const EdgeInsets.all(16),child:Text(_matchError!)),
       if(!_loading&&visible.isEmpty&&_error==null&&_matchError==null)const Padding(padding:EdgeInsets.all(32),child:Center(child:Text('No live streams right now.'))),
       LayoutBuilder(builder:(context,box)=>GridView.builder(shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),
-        gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:box.maxWidth>=650?3:2,crossAxisSpacing:10,mainAxisSpacing:12,childAspectRatio:1.05),
+        gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:box.maxWidth>=650?3:2,crossAxisSpacing:10,mainAxisSpacing:12,childAspectRatio:0.93),
         itemCount:visible.length,itemBuilder:(context,i){final item=visible[i];return InkWell(
           key:ValueKey(item.id),onTap:() async {
             if(item.isMatchDekho && item.channels.isEmpty){
@@ -261,7 +288,6 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
                   ? (item.channels.isEmpty?'Stream unavailable':item.channels.length==1?'Watch live':'${item.channels.length} channels')
                   :_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),
                 maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
-              Text(Uri.parse(item.url).host,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white54,fontSize:11)),
             ])),
           ])));})),
     ])));
@@ -585,7 +611,7 @@ class _MayaLivePlayerState extends State<MayaLivePlayer> with WidgetsBindingObse
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(widget.title, maxLines: 2, overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
-              Text(widget.sourceName, style: const TextStyle(color: Colors.white54, fontSize: 12)),
+              Text('MayaJaal Live', style: const TextStyle(color: Colors.white54, fontSize: 12)),
             ])),
           ])),
         ]),
