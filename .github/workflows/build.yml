@@ -46,8 +46,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      # Patch all compatible installed releases before replacing the website APK.
-      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && 'dual') || 'apk' }}
+      # Automatic updates publish only incremental patches.
+      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && 'shorebird_patch') || 'apk' }}
       MAYA_PATCH_RELEASE: ${{ inputs.patch_release || '' }}
       MAYA_PATCH_TRACK: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && 'stable') || inputs.patch_track) || 'staging' }}
     steps:
@@ -207,7 +207,7 @@ jobs:
         set -euo pipefail
         downloads="MayaJaal1/MayaJaal-Downloads"
         base="$MAYA_PATCH_RELEASE"
-        if [[ "$MAYA_UPDATE_MODE" == dual ]]; then
+        if [[ "$MAYA_UPDATE_MODE" == dual || ( "$GITHUB_EVENT_NAME" == push && -z "$base" ) ]]; then
           [[ "$GITHUB_REF" == refs/heads/main && "$MAYA_PATCH_TRACK" == stable && -z "$base" ]] || { echo "::error::Dual mode requires main, stable track, automatic base selection."; exit 1; }
           gh release view --repo "$downloads" --json tagName,body > "$RUNNER_TEMP/maya-current-release.json"
           python3 - "$RUNNER_TEMP/maya-current-release.json" >> "$GITHUB_ENV" <<'PYBASES'
@@ -935,19 +935,166 @@ jobs:
             echo MAYA_OTA_END
           } >> "$GITHUB_ENV"
         elif [[ "$UPDATE_MODE" == shorebird_patch ]]; then
-          # Never silently convert a rejected patch into an unpublished full APK.
-          patch_flags=()
-          if [[ "${MAYA_OTA_LOCKED:-false}" == true ]]; then
-            patch_flags+=(--no-tree-shake-icons)
+          bases="${MAYA_OTA_BASES:-$PATCH_RELEASE}"
+          original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
+          resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
+          manifest=android/app/src/main/AndroidManifest.xml
+          if [[ "${MAYA_OTA_LATEST:-}" == 1.8.2+1465 && " $bases " != *" 1.8.2+1461 "* ]]; then
+            bases="$bases 1.8.2+1461"
           fi
-          patch_log=$(mktemp "$RUNNER_TEMP/maya-ota-patch.XXXXXX")
-          trap 'rm -f "$patch_log"' EXIT
-          shorebird patch android --release-version="$PATCH_RELEASE" --track="$MAYA_PATCH_TRACK" "${patch_flags[@]}" -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER" 2>&1 | tee "$patch_log"
-          # Report actual per-architecture patch sizes from Shorebird, not the full APK size.
-          {
-            echo '### Incremental update (not a full APK)'
-            grep -E 'Platform: Android \[|Published patch [0-9]+ \(Android\)' "$patch_log" || true
-          } >> "$GITHUB_STEP_SUMMARY"
+          cp "$manifest" "$RUNNER_TEMP/maya-current-manifest.xml"
+          for base in $bases; do
+            cp "$RUNNER_TEMP/maya-current-manifest.xml" "$manifest"
+            case "$base" in
+              1.8.2+1461|1.8.2+1462|1.8.2+1465)
+                # Match the generated manifest of these installed APKs.
+                cat > "$manifest" <<'BASE_MANIFEST'
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+            xmlns:tools="http://schemas.android.com/tools">
+
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+            <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
+            <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+            <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+            <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+            <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+            <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.WAKE_LOCK"/>
+            <uses-permission android:name="android.permission.CAMERA"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+            <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
+            <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+            <uses-feature android:name="android.hardware.camera" android:required="false"/>
+            <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+            <uses-feature android:name="android.hardware.microphone" android:required="false"/>
+
+            <application
+                android:label="MayaJaal"
+                android:name="${applicationName}"
+                android:icon="@mipmap/ic_launcher"
+                android:hardwareAccelerated="true"
+                android:networkSecurityConfig="@xml/network_security_config"
+                android:usesCleartextTraffic="true"
+                tools:targetApi="35">
+
+                <provider android:name=".MayaUpdateFileProvider"
+                    android:authorities="${applicationId}.maya_updates"
+                    android:exported="false"
+                    android:grantUriPermissions="true">
+                    <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/maya_update_paths"/>
+                </provider>
+                <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-2838903415772756~9180315931"/>
+
+                <meta-data android:name="com.startapp.sdk.APPLICATION_ID" android:value="210201394" />
+                <meta-data android:name="com.startapp.sdk.RETURN_ADS_ENABLED" android:value="false" />
+                <meta-data android:name="com.startapp.sdk.SPLASH_ENABLED" android:value="false" />
+                <meta-data android:name="com.startapp.sdk.MIXED_AUDIENCE" android:value="true" />
+                <provider android:name="com.startapp.sdk.adsbase.StartAppInitProvider" android:authorities="${applicationId}.startappinitprovider" tools:node="remove" />
+                <activity
+                    android:name=".MainActivity"
+                    android:exported="true"
+                    android:launchMode="singleTop"
+                    android:supportsPictureInPicture="true"
+                    android:resizeableActivity="true"
+                    android:theme="@style/LaunchTheme"
+                    android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+                    android:hardwareAccelerated="true"
+                    android:windowSoftInputMode="adjustResize">
+
+                    <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+
+                    <meta-data
+                        android:name="io.flutter.embedding.android.NormalTheme"
+                        android:resource="@style/NormalTheme"/>
+
+                    <intent-filter>
+                        <action android:name="android.intent.action.MAIN"/>
+                        <category android:name="android.intent.category.LAUNCHER"/>
+                    </intent-filter>
+
+                    <intent-filter>
+                        <action android:name="android.intent.action.SEND"/>
+                        <category android:name="android.intent.category.DEFAULT"/>
+                        <data android:mimeType="text/plain"/>
+                    </intent-filter>
+
+                    <intent-filter android:autoVerify="true">
+                        <action android:name="android.intent.action.VIEW"/>
+                        <category android:name="android.intent.category.DEFAULT"/>
+                        <category android:name="android.intent.category.BROWSABLE"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/v/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/stream/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/api/v/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/s/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/channel/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/cinema-share/"/>
+                        <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/tb/"/>
+                    </intent-filter>
+
+                    <intent-filter>
+                        <action android:name="android.intent.action.VIEW"/>
+                        <category android:name="android.intent.category.DEFAULT"/>
+                        <category android:name="android.intent.category.BROWSABLE"/>
+                        <data android:scheme="mayajaall"/>
+                    </intent-filter>
+                </activity>
+
+                <meta-data
+                    android:name="flutterEmbedding"
+                    android:value="2"/>
+            </application>
+
+            <queries>
+                <intent>
+                    <action android:name="android.intent.action.PROCESS_TEXT"/>
+                    <data android:mimeType="text/plain"/>
+                </intent>
+                <intent>
+                    <action android:name="android.intent.action.VIEW"/>
+                    <data android:scheme="https"/>
+                </intent>
+                <intent>
+                    <action android:name="android.intent.action.VIEW"/>
+                    <data android:scheme="http"/>
+                </intent>
+                <intent>
+                    <action android:name="android.intent.action.SENDTO"/>
+                    <data android:scheme="mailto"/>
+                </intent>
+                <intent>
+                    <action android:name="android.intent.action.SEND"/>
+                    <data android:mimeType="text/plain"/>
+                </intent>
+                <intent>
+                    <action android:name="android.intent.action.SEND"/>
+                    <data android:mimeType="image/*"/>
+                </intent>
+            </queries>
+        </manifest>
+        BASE_MANIFEST
+                ;;
+            esac
+            if [[ "$base" == 1.8.2+1461 ]]; then
+              git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" ":(exclude)$manifest"
+              git restore --source="$original" -- "$resolver"
+            fi
+            patch_flags=()
+            if [[ "${MAYA_OTA_LOCKED:-false}" == true ]]; then patch_flags+=(--no-tree-shake-icons); fi
+            patch_log=$(mktemp "$RUNNER_TEMP/maya-ota-patch.XXXXXX")
+            shorebird patch android --release-version="$base" --track="$MAYA_PATCH_TRACK" "${patch_flags[@]}" -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="${base##*+}" 2>&1 | tee "$patch_log"
+            if [[ "$base" == 1.8.2+1461 ]]; then git restore --source=HEAD -- "$resolver"; fi
+            echo "### Incremental update for $base" >> "$GITHUB_STEP_SUMMARY"
+            grep -E 'Platform: Android |Published patch' "$patch_log" >> "$GITHUB_STEP_SUMMARY" || true
+            rm -f "$patch_log"
+          done
         elif [[ "$UPDATE_MODE" == shorebird_release ]]; then
           # Keep all icon glyphs in new bases so UI-only icon changes can be patched.
           shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER" --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
