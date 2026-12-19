@@ -17,6 +17,17 @@ class _ProbeState extends State<_Probe> with MayaPauseWhenCovered<_Probe> {
 }
 
 void main() {
+  test('attach a surface before decoder dimensions arrive and adopt the real size', () {
+    for (final value in <Size?>[null, Size.zero, const Size(0,720), const Size(double.nan, 240)]) {
+      expect(mayaPlaybackFrame(value), const Size(1280,720));
+    }
+    expect(mayaPlaybackFrame(const Size(720,1280)), const Size(720,1280));
+  });
+  test('inline player fits short windows and rotation without inverted bounds', () {
+    expect(mayaInlinePlaybackHeight(const Size(800,360)), closeTo(144, .001));
+    expect(mayaInlinePlaybackHeight(const Size(360,800)), 202.5);
+    expect(mayaInlinePlaybackHeight(Size.zero), 0);
+  });
   testWidgets('one page per link, pause on cover and no resume on Back', (tester) async {
     final key = GlobalKey<NavigatorState>();
     await tester.pumpWidget(MaterialApp(navigatorKey: key,
