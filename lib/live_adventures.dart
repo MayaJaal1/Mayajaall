@@ -78,7 +78,7 @@ class _LiveStream{
     if(rows is! List)return [];
     return rows.whereType<Map>().map((r)=>_LiveStream(
       r['id']?.toString()??'',_liveLabel(r['title']?.toString()??'Live'),r['url']?.toString()??'',r['poster']?.toString()??'',r['kind']?.toString()??'stream',_liveLabel(r['language']?.toString()??'','Unspecified'),_liveLabel(r['event']?.toString()??'','')))
-      .where((r)=>!r.isMatchDekho&&r.id.isNotEmpty&&_publicUrl(r.url,stream:!r.isEmbed)).toList();
+      .where((r)=>!r.isMatchDekho&&!r.isMatchDekhoEmbed&&!(Uri.tryParse(r.url)?.host.toLowerCase().contains('matchdekho')??false)&&r.id.isNotEmpty&&_publicUrl(r.url,stream:!r.isEmbed)).toList();
   }
 }
 class _LiveBrand extends StatelessWidget{
@@ -148,9 +148,7 @@ bool isMayaLivePageLink(Uri uri) =>
     (_publicUrl(uri.toString()) && uri.pathSegments.isNotEmpty &&
       uri.pathSegments.first.toLowerCase() == 'live');
 Future<void> mayaWarmLiveListing() async {
-  try { await MayaMatchDekhoFeed.shared.listing(); } catch (_) {
-    // Retry when Live opens.
-  }
+  // Match Dekho prefetch disabled.
 }
 
 class LiveAdventuresScreen extends StatefulWidget{
@@ -271,8 +269,6 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   bool get _canAdmin=>_serverAdmin&&_admin(FirebaseAuth.instance.currentUser);
   @override void initState(){
     super.initState();WidgetsBinding.instance.addObserver(this);
-    final cached=MayaMatchDekhoFeed.shared.cachedListing;
-    if(cached!=null)_showListing(cached);
     _uid=FirebaseAuth.instance.currentUser?.uid;
     unawaited(_refresh());
     _timer=Timer.periodic(const Duration(seconds:15),(_){
@@ -284,7 +280,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   Future<void> _refresh({bool forceMatches=false})async{
     if(_busy)return;_busy=true;
     try{
-      await Future.wait([_refreshDirectory(),_refreshMatches(forceMatches)]);
+      await _refreshDirectory();
     }finally{_busy=false;if(mounted){setState(()=>_loading=false);}}
   }
   void _openInitialMatch(){
