@@ -145,6 +145,7 @@ class MayaMatchDekhoFeed {
         _clock().difference(updated) < const Duration(seconds: 45)) {
       return Future.value(_matches);
     }
+    if (refresh) _listedAt = null;
     return _pending = _fetch()
         .then((matches) {
           _matches = matches;
@@ -158,7 +159,25 @@ class MayaMatchDekhoFeed {
         .whenComplete(() => _pending = null);
   }
 
-  Future<List<MayaMatchDekhoMatch>> _fetch() async {
+  List<MayaMatchDekhoMatch>? _listing;
+  DateTime? _listedAt;
+  Future<List<MayaMatchDekhoMatch>>? _listingPending;
+
+  List<MayaMatchDekhoMatch>? get cachedListing {
+    final at = _listedAt;
+    if (at == null || _clock().difference(at) >= const Duration(seconds: 45)) return null;
+    return _listing;
+  }
+
+  Future<List<MayaMatchDekhoMatch>> listing({bool refresh = false}) {
+    final pending = _listingPending;
+    if (pending != null) return pending;
+    final cached = cachedListing;
+    if (!refresh && cached != null) return Future.value(cached);
+    return _listingPending = _readListing().whenComplete(() => _listingPending = null);
+  }
+
+  Future<List<MayaMatchDekhoMatch>> _readListing() async {
     final client = _client ?? http.Client();
     try {
       final (body, _) = await _read(
@@ -167,8 +186,22 @@ class MayaMatchDekhoFeed {
         accept: 'application/json',
         limit: 768 * 1024,
       ).timeout(const Duration(seconds: 9));
+      final rows = MayaMatchDekhoMatch.parse(body);
+      _listing = rows;
+      _listedAt = _clock();
+      _updated = null;
+      return rows;
+    } finally {
+      if (_client == null) client.close();
+    }
+  }
+
+  Future<List<MayaMatchDekhoMatch>> _fetch() async {
+    final client = _client ?? http.Client();
+    try {
+      final fixtures = await listing();
       return await Future.wait(
-        MayaMatchDekhoMatch.parse(body).map((match) async {
+        fixtures.map((match) async {
           final checked = <MayaMatchDekhoChannel>[];
           for (var offset = 0; offset < match.channels.length; offset += 12) {
             final batch = match.channels.skip(offset).take(12);
