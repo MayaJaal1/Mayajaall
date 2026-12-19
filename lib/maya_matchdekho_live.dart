@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -6,7 +7,8 @@ import 'package:http/http.dart' as http;
 import 'maya_cinema_media.dart';
 
 class MayaMatchDekhoMatch {
-  const MayaMatchDekhoMatch(this.page, this.title, this.poster, this.channels);
+  const MayaMatchDekhoMatch(this.page, this.title, this.poster, this.channels, {this.issue = ''});
+  final String issue;
 
   final Uri page;
   final String title;
@@ -84,6 +86,7 @@ class MayaMatchDekhoMatch {
         if (existing != null)
           for (final channel in existing.channels) channel.url: channel,
       };
+      var protected = existing?.issue == 'Provider license required';
       for (final group in groups.whereType<List>()) {
         for (final item in group) {
           final Map option;
@@ -94,6 +97,7 @@ class MayaMatchDekhoMatch {
           } else {
             continue;
           }
+          if (MayaMatchDekhoChannel.restricted(option)) protected = true;
           final hint = identical(group,row['hlsStreams']) || (fixture is Map && identical(group,fixture['hlsStreams']))
               ? 'hls' : identical(group,row['dashStreams']) || (fixture is Map && identical(group,fixture['dashStreams']))
               ? 'dash' : '';
@@ -116,6 +120,7 @@ class MayaMatchDekhoMatch {
           existing?.title ?? title,
           existing != null && existing.poster.isNotEmpty ? existing.poster : poster,
           List.unmodifiable(channels.values),
+          issue: channels.isNotEmpty ? '' : protected ? 'Provider license required' : 'No direct video link',
       );
     }
     return List.unmodifiable(matches.values);
@@ -202,11 +207,11 @@ class MayaMatchDekhoFeed {
       final fixtures = await listing();
       return await Future.wait(
         fixtures.map((match) async {
+          final issues = <String>{};
           final checked = <MayaMatchDekhoChannel>[];
           for (var offset = 0; offset < match.channels.length; offset += 12) {
             final batch = match.channels.skip(offset).take(12);
-            final results = await Future.wait(batch.map((channel) async =>
-                await _isPlayable(client, channel) ? channel : null));
+            final results = await Future.wait(batch.map((channel) => _probe(client, channel, issues)));
             checked.addAll(results.whereType<MayaMatchDekhoChannel>());
           }
           return MayaMatchDekhoMatch(
@@ -214,6 +219,7 @@ class MayaMatchDekhoFeed {
             match.title,
             match.poster,
             List.unmodifiable(checked),
+            issue: checked.isNotEmpty ? '' : issues.isEmpty ? match.issue : issues.join(' · '),
           );
         }),
       );
@@ -252,7 +258,7 @@ class MayaMatchDekhoFeed {
     }
     if (response.statusCode != 200 || (response.contentLength ?? 0) > limit) {
       await response.stream.listen((_) {}).cancel();
-      throw const FormatException('Live source unavailable');
+      throw FormatException(response.statusCode==200 ? 'Playlist too large' : 'HTTP ${response.statusCode}');
     }
     final bytes = BytesBuilder(copy: false);
     await for (final chunk in response.stream) {
@@ -263,43 +269,51 @@ class MayaMatchDekhoFeed {
     return (utf8.decode(bytes.takeBytes(), allowMalformed: true).trim(), uri);
   }
 
-  static Future<bool> _isPlayable(
-    http.Client client,
-    MayaMatchDekhoChannel channel,
+  static Future<MayaMatchDekhoChannel?> _probe(
+    http.Client client, MayaMatchDekhoChannel channel, Set<String> issues,
   ) async {
-    Future<bool> verify() async {
-      final (manifest, address) = await _read(
-        client,
-        channel.url,
-        redirects: 2,
-      );
-      if (!MayaMatchDekhoChannel.clearLiveManifest(manifest, channel.format))
-        return false;
-      if (channel.format != 'hls') return true;
-      final variants = RegExp(
-        r'^#EXT-X-STREAM-INF:[^\r\n]+\r?\n([^#\r\n]+)',
-        multiLine: true,
-      ).allMatches(manifest).take(4);
-      if (variants.isEmpty) return !manifest.contains('#EXT-X-STREAM-INF:');
-      for (final variant in variants) {
-        try {
-          final media = address.resolve(variant.group(1)!.trim());
-          if (!MayaCinemaMedia.publicHttps(media)) continue;
-          final (playlist, _) = await _read(client, media, redirects: 2)
-              .timeout(const Duration(seconds: 3));
-          if (MayaMatchDekhoChannel.clearLiveManifest(playlist, 'hls')) return true;
-        } catch (_) {
-          continue;
-        }
+    void record(Object error) {
+      issues.add(error is TimeoutException ? 'Timed out' :
+        error is FormatException && error.message.startsWith('HTTP ') ?
+        error.message : 'Connection failed');
+    }
+    void invalid(String body) {
+      issues.add(RegExp(r'ContentProtection|#EXT-X-(?:SESSION-)?KEY:',caseSensitive:false).hasMatch(body)
+          ? 'Provider license required' : body.contains('#EXT-X-ENDLIST') ?
+          'Stream ended' : 'Invalid live playlist');
+    }
+    Future<MayaMatchDekhoChannel?> verify() async {
+      final (manifest,address) = await _read(client,channel.url,redirects:2);
+      if (!MayaMatchDekhoChannel.clearLiveManifest(manifest,channel.format)) {
+        invalid(manifest);
+        return null;
       }
-      return false;
+      if (channel.format!='hls'||!manifest.contains('#EXT-X-STREAM-INF:')) return channel;
+      final variants = RegExp(
+        r'^#EXT-X-STREAM-INF:[^\r\n]+\r?\n(?:#[^\r\n]*\r?\n|\s*\r?\n)*([^#\r\n]+)',
+        multiLine:true,
+      ).allMatches(manifest).take(4);
+      var failed=false;
+      for(final variant in variants){
+        try{
+          final media=address.resolve(variant.group(1)!.trim());
+          if(!MayaCinemaMedia.publicHttps(media)){failed=true;continue;}
+          final (playlist,finalUri)=await _read(client,media,redirects:2)
+              .timeout(const Duration(seconds:3));
+          if(MayaMatchDekhoChannel.clearLiveManifest(playlist,'hls') &&
+              playlist.contains('#EXTINF:')){
+            if(!failed || manifest.contains('TYPE=AUDIO'))return channel;
+            return MayaMatchDekhoChannel(finalUri,channel.name,channel.language,'hls');
+          }
+          invalid(playlist);
+        }catch(e){record(e);}
+        failed=true;
+      }
+      if(issues.isEmpty)issues.add('No playable quality');
+      return null;
     }
-
-    try {
-      return await verify().timeout(const Duration(seconds: 7));
-    } catch (_) {
-      return false;
-    }
+    try{return await verify().timeout(const Duration(seconds:10));}
+    catch(e){record(e);return null;}
   }
 }
 
@@ -311,7 +325,7 @@ class MayaMatchDekhoChannel {
   final String language;
   final String format;
 
-  static MayaMatchDekhoChannel? fromListing(Map option, {String hint=''}) {
+  static bool restricted(Map option) {
     const accessFields = [
       'key',
       'clearKey',
@@ -322,7 +336,11 @@ class MayaMatchDekhoChannel {
       'licenseUrl',
       'authorization',
     ];
-    if (accessFields.any((field) => _specified(option[field]))) return null;
+    return accessFields.any((field) => _specified(option[field]));
+  }
+
+  static MayaMatchDekhoChannel? fromListing(Map option, {String hint=''}) {
+    if (restricted(option)) return null;
     final url = Uri.tryParse(
       (option['url'] ?? option['streamUrl'] ?? option['src'] ?? option['stream_url'] ?? option['manifestUrl'] ?? option['file'] ?? option['link'] ?? '')
           .toString()
