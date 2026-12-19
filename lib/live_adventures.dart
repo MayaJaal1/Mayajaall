@@ -139,6 +139,12 @@ Uri? mayaLiveTarget(Uri uri) {
   return Uri.https('www.mayajaal.online',uri.path);
 }
 bool isMayaLivePageLink(Uri uri)=>_publicUrl(uri.toString())&&uri.pathSegments.isNotEmpty&&uri.pathSegments.first.toLowerCase()=='live';
+Future<void> mayaWarmLiveListing() async {
+  try { await MayaMatchDekhoFeed.shared.listing(); } catch (_) {
+    // Retry when Live opens.
+  }
+}
+
 class LiveAdventuresScreen extends StatefulWidget{
   const LiveAdventuresScreen({super.key,this.initialLink=''});
   final String initialLink;
@@ -147,6 +153,13 @@ class LiveAdventuresScreen extends StatefulWidget{
 class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindingObserver{
   List<_LiveStream> _streams=[];
   List<_LiveStream> _matches=[];
+  bool _checkingMatches=false;
+  void _showListing(List<MayaMatchDekhoMatch> rows){
+    final previous={for(final item in _matches)item.id:item};
+    _matches=[for(final row in rows) previous[row.page.toString()] ??
+      _LiveStream.matchDekho(MayaMatchDekhoMatch(row.page,row.title,row.poster,const []))];
+    _checkingMatches=true;
+  }
   bool _loading=true,_busy=false,_serverAdmin=false;
   String? _error,_matchError;
   Timer? _timer;
@@ -229,6 +242,8 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   bool get _canAdmin=>_serverAdmin&&_admin(FirebaseAuth.instance.currentUser);
   @override void initState(){
     super.initState();WidgetsBinding.instance.addObserver(this);
+    final cached=MayaMatchDekhoFeed.shared.cachedListing;
+    if(cached!=null)_showListing(cached);
     _uid=FirebaseAuth.instance.currentUser?.uid;
     unawaited(_refresh());
     _timer=Timer.periodic(const Duration(seconds:15),(_){
@@ -261,14 +276,18 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   }
   Future<void> _refreshMatches(bool force)async{
     try{
-      final matches=await MayaMatchDekhoFeed.shared.load(refresh:force);
+      final feed=MayaMatchDekhoFeed.shared;
+      final listing=await feed.listing(refresh:force);
       if(!mounted)return;
-      setState((){_matches=matches.map(_LiveStream.matchDekho).toList();
+      setState(()=>_showListing(listing));
+      final matches=await feed.load();
+      if(!mounted)return;
+      setState((){_checkingMatches=false;_matches=matches.map(_LiveStream.matchDekho).toList();
         if(!_availableLanguages.contains(_language))_language='All';
         _matchError=null;});
       _openInitialMatch();
     }catch(_){
-      if(mounted)setState((){_matchError='Live matches could not refresh. Pull down to retry.';});
+      if(mounted)setState((){_checkingMatches=false;_matchError='Live matches could not refresh. Pull down to retry.';});
     }
   }
   Future<void> _manage()async{
@@ -284,7 +303,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       IconButton(tooltip:'Refresh',onPressed:()=>_refresh(forceMatches:true),icon:const Icon(Icons.refresh)),
     ]),
     body:RefreshIndicator(onRefresh:()=>_refresh(forceMatches:true),color:_mint,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[
-      Text('${visible.length} live ${visible.length==1?'event':'events'}',style:const TextStyle(color:_mint,fontWeight:FontWeight.w700,fontSize:17)),
+      Text(_loading&&visible.isEmpty?'Finding live matches…':'${visible.length} live ${visible.length==1?'event':'events'}',style:const TextStyle(color:_mint,fontWeight:FontWeight.w700,fontSize:17)),
       if(_streams.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(vertical:10),child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
         for(final lang in _availableLanguages)Padding(padding:const EdgeInsets.only(right:7),child:ChoiceChip(label:Text(lang),selected:_language==lang,onSelected:(_)=>setState(()=>_language=lang))),
       ]))),
@@ -299,7 +318,12 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
         itemCount:visible.length,itemBuilder:(context,i){final item=visible[i];return InkWell(
           key:ValueKey(item.id),onTap:() async {
             if(item.isMatchDekho && item.channels.isEmpty){
-              await _refresh(forceMatches:true);
+              if(_checkingMatches){
+                try{await MayaMatchDekhoFeed.shared.load();}catch(_){return;}
+                if(!mounted||_initialOpened && ModalRoute.of(context)?.isCurrent!=true)return;
+              }else{
+                await _refresh(forceMatches:true);
+              }
               if(!mounted)return;
               for(final updated in _matches){
                 if(updated.id==item.id){await _watch(updated);return;}
@@ -315,7 +339,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
             Padding(padding:const EdgeInsets.all(9),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
               Text(item.event.isEmpty?item.title:item.event,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
               Text(item.isMatchDekho
-                  ? (item.channels.isEmpty?'Stream unavailable':item.channels.length==1?'Watch live':'${item.channels.length} channels')
+                  ? (item.channels.isEmpty?(_checkingMatches?'Checking channels…':'Stream unavailable'):item.channels.length==1?'Watch live':'${item.channels.length} channels')
                   :_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),
                 maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
             ])),
