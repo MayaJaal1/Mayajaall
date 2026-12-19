@@ -277,7 +277,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
         try {
           final match = await repository.matchingDetails(card, source: source,
               audioLanguage: cinegram && audioLanguage == 'hi' ? '' : audioLanguage,
-              onlyHost: host).first.timeout(const Duration(seconds: 16));
+              onlyHost: host).first.timeout(Duration(seconds:
+                  cinegram && host == 'm1.multimovies.bar' ? 28 : 16));
           if (cinegram && !_disposed && match.title.uri.host != 'cinegram.tv') {
             _cinegramBackupReady = true;
           }
@@ -315,8 +316,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       // An instant metadata response from a slower mirror must not monopolize
       // the only decoder while a matching native source is almost ready.
       if (cinegram && prepared.containsKey('m1.multimovies.bar')) {
-        final preferred = await prepared['m1.multimovies.bar']!
-            .timeout(const Duration(seconds: 8), onTimeout: () => null);
+        final preferred = await prepared['m1.multimovies.bar']!;
         if (_disposed) return;
         if (preferred != null && await trySource(preferred)) return;
         if (_disposed) return;

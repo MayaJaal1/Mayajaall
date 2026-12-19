@@ -118,6 +118,8 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         host != MayaCatalogSource.siteHost(title.uri.host) && !excludeHosts.contains(host) &&
         (onlyHost == null || host == onlyHost));
     for (final host in hosts) {
+      final cinegramNative = title.uri.host == 'cinegram.tv' &&
+          host == 'm1.multimovies.bar';
       final candidates = <Uri, MayaCatalogTitle>{};
       if (const {'cinegram.tv',_ghostHost}.contains(title.uri.host) && const {'7reels.cc','nightflix.st'}.contains(host) &&
           RegExp(r'^[1-9]\d{0,10}$').hasMatch(original.externalId)) {
@@ -137,7 +139,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
           final lookup = host == MayaCatalogSource.siteHost(origin.host)
               ? _get(address).then((html) => MayaCatalogParser.page(html, _redirectedUri(address)))
               : _providerPage(provider!, title.kind, query, 1);
-          final listing = await lookup.timeout(const Duration(seconds: 6));
+          final listing = await lookup.timeout(Duration(seconds: cinegramNative ? 12 : 6));
           for (final candidate in listing.items.where(sameTitle).take(3)) {
             candidates[candidate.uri] = candidate;
           }
@@ -145,7 +147,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
       }
       for (final candidate in candidates.values.take(3)) {
         try {
-          var alternative = await detail(candidate.uri).timeout(const Duration(seconds: 8));
+          var alternative = await detail(candidate.uri).timeout(Duration(seconds: cinegramNative ? 13 : 8));
           if (alternative.title.kind != title.kind) continue;
           if (const {'cinegram.tv',_ghostHost}.contains(title.uri.host) && name(alternative.title.title)!=titleKey) continue;
           final year = alternative.title.year;
