@@ -28,7 +28,7 @@ void _mayaUpdatePhonePushState(String uid) {
 }
 
 bool _mayaIsAnnouncementId(String value) => RegExp(
-  r'^maya_(?:(?:premiere|website)_[a-f0-9]{64}|updates_build_[1-9][0-9]{0,9})$',
+  r'^maya_(?:(?:premiere|website|live)_[a-f0-9]{64}|updates_build_[1-9][0-9]{0,9})$',
 ).hasMatch(value);
 
 _MayaLocalAnnouncements? _mayaLocalNoticeCache;
@@ -498,6 +498,7 @@ class _MayaNotificationTileState extends State<_MayaNotificationTile> {
     final category = switch (type) {
       'update' => hindi ? 'ऐप अपडेट' : 'App update',
       'premiere' => 'MayaJaal Premiere',
+      'live' => '🔴 MayaJaal Live',
       'website' => hindi ? 'नई रिलीज़' : 'New release',
       'link_expiry' => hindi ? 'लिंक रिमाइंडर' : 'Link reminder',
       _ => '',
@@ -539,7 +540,7 @@ class _MayaNotificationTileState extends State<_MayaNotificationTile> {
         color: _mayaMint,
       );
       final poster = Uri.tryParse(notice['poster']?.toString() ?? '');
-      image = (type == 'website' || type == 'premiere') &&
+      image = (type == 'live' || type == 'website' || type == 'premiere') &&
               poster != null && poster.scheme == 'https' && poster.host.isNotEmpty &&
               poster.userInfo.isEmpty && poster.port == 443
           ? Image.network(poster.toString(), fit: BoxFit.cover,
