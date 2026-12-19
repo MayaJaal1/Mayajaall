@@ -51,9 +51,11 @@ String _liveLabel(String raw, [String fallback='MayaJaal Live']) {
 }
 
 class _LiveStream{
-  const _LiveStream(this.id,this.title,this.url,this.poster,this.kind,this.language,this.event,{this.channels=const []});
+  const _LiveStream(this.id,this.title,this.url,this.poster,this.kind,this.language,this.event,{this.channels=const [],this.issue=''});
+  final String issue;
   factory _LiveStream.matchDekho(MayaMatchDekhoMatch match) => _LiveStream(
     match.page.toString(),_liveLabel(match.title),match.page.toString(),match.poster,'matchdekho','',_liveLabel(match.title),
+    issue:match.issue,
     channels:[for(final c in match.channels) MayaMatchDekhoChannel(
       c.url,_liveLabel(c.name,'Channel'),_liveLabel(c.language,''),c.format)],
   );
@@ -152,12 +154,21 @@ class LiveAdventuresScreen extends StatefulWidget{
 }
 class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindingObserver{
   List<_LiveStream> _streams=[];
-  List<_LiveStream> _matches=[];
+  List<MayaMatchDekhoMatch> _fixtures=[];
+  List<_LiveStream> get _matches{
+    final directory=<String,List<MayaMatchDekhoChannel>>{};
+    for(final stream in _streams){
+      if(stream.event.isEmpty || stream.isEmbed)continue;
+      final key=MayaMatchDekhoMatch.eventKey(stream.event);
+      directory.putIfAbsent(key,()=> <MayaMatchDekhoChannel>[]).addAll(stream.nativeChannels);
+    }
+    return MayaMatchDekhoMatch.withDirectory(_fixtures,directory).map(_LiveStream.matchDekho).toList();
+  }
   bool _checkingMatches=false;
   void _showListing(List<MayaMatchDekhoMatch> rows){
-    final previous={for(final item in _matches)item.id:item};
-    _matches=[for(final row in rows) previous[row.page.toString()] ??
-      _LiveStream.matchDekho(MayaMatchDekhoMatch(row.page,row.title,row.poster,const []))];
+    final previous={for(final item in _fixtures)item.page:item};
+    _fixtures=[for(final row in rows) previous[row.page] ??
+      MayaMatchDekhoMatch(row.page,row.title,row.poster,const [])];
     _checkingMatches=true;
   }
   bool _loading=true,_busy=false,_serverAdmin=false;
@@ -177,9 +188,11 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     final groups= <String,_LiveStream>{for(final match in _matches)
       if(_language=='All'||match.channels.any((c)=>c.language==_language))
         match.groupKey:match};
+    final mergedUrls={for(final match in groups.values)for(final c in match.channels)c.url.toString()};
     final fixtureKeys={for(final match in groups.values)MayaMatchDekhoMatch.fixtureKey(Uri.parse(match.url))};
     for(final s in _streams){
       if(_language!='All'&&s.language!=_language)continue;
+      if(s.event.isNotEmpty&&mergedUrls.contains(s.url))continue;
       final key=MayaMatchDekhoMatch.fixtureKey(Uri.tryParse(s.url));
       if(key!=null&&fixtureKeys.contains(key))continue;
       groups.putIfAbsent(s.groupKey,()=>s);
@@ -203,7 +216,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       for(final c in chosen.channels) if(c.language!=_language)c,
     ] : [for(final variant in [chosen,...variants.where((v)=>v.id!=chosen.id)]) ...variant.nativeChannels];
     if(channels.isEmpty){
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Authorized live stream unavailable.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(chosen.issue.isEmpty?'No channel available.':chosen.issue)));
       return;
     }
     final first=channels.first;
@@ -282,7 +295,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       setState(()=>_showListing(listing));
       final matches=await feed.load();
       if(!mounted)return;
-      setState((){_checkingMatches=false;_matches=matches.map(_LiveStream.matchDekho).toList();
+      setState((){_checkingMatches=false;_fixtures=matches;
         if(!_availableLanguages.contains(_language))_language='All';
         _matchError=null;});
       _openInitialMatch();
@@ -339,7 +352,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
             Padding(padding:const EdgeInsets.all(9),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
               Text(item.event.isEmpty?item.title:item.event,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
               Text(item.isMatchDekho
-                  ? (item.channels.isEmpty?(_checkingMatches?'Checking channels…':'Stream unavailable'):item.channels.length==1?'Watch live':'${item.channels.length} channels')
+                  ? (item.channels.isEmpty?(_checkingMatches?'Checking channels…':item.issue.isEmpty?'No channel':item.issue):item.channels.length==1?'Watch live':'${item.channels.length} channels')
                   :_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),
                 maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
             ])),

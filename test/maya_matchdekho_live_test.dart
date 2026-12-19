@@ -24,6 +24,16 @@ Map<String, Object> fixture(String slug, String status, String title) => {
 };
 
 void main() {
+  test('only an exact unique match can take directory streams after denial',(){
+    final m=MayaMatchDekhoMatch(Uri.https('matchdekho.in','/live/test'),'India vs Sri Lanka','',const [],issue:'HTTP 403');
+    final c=MayaMatchDekhoChannel(Uri.parse(directUrl),'Sports','Hindi','hls');
+    final map={MayaMatchDekhoMatch.eventKey(' INDIA  vs Sri Lanka '):[c,c]};
+    final rescued=MayaMatchDekhoMatch.withDirectory([m],map).single;
+    expect(rescued.channels.single.url,c.url);
+    expect(rescued.issue,isEmpty);
+    expect(MayaMatchDekhoMatch.withDirectory([m,m],map).first.channels,isEmpty);
+    expect(MayaMatchDekhoMatch.withDirectory([m],{'india vs sri lanka women':[c]}).single.channels,isEmpty);
+  });
   test('warming Live fetches the schedule without probing video', () async {
     var scheduleReads = 0;
     var probes = 0;
@@ -70,6 +80,7 @@ working.m3u8
     final channels = (await feed.load()).single.channels;
     expect(channels,hasLength(2));
     expect(channels.first.language,'Hindi');
+    expect(channels.first.url.path,'/working.m3u8');
     expect(channels.last.url.toString(),directUrl);
   });
 
@@ -205,7 +216,9 @@ working.m3u8
           return http.Response('Forbidden', 403);
         }),
       );
-      expect((await feed.load()).single.channels, isEmpty);
+      final denied=(await feed.load()).single;
+      expect(denied.channels, isEmpty);
+      expect(denied.issue,'HTTP 403');
       expect(MayaMatchDekhoChannel.clearLiveManifest(playlist, 'hls'), isTrue);
       expect(
         MayaMatchDekhoChannel.clearLiveManifest(
