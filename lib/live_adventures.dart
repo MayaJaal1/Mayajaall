@@ -140,7 +140,11 @@ Uri? mayaLiveTarget(Uri uri) {
       r'^/live/(?:m/[a-z0-9-]{1,120}|d/[a-f0-9-]{36})$').hasMatch(uri.path)) return null;
   return Uri.https('www.mayajaal.online',uri.path);
 }
-bool isMayaLivePageLink(Uri uri)=>_publicUrl(uri.toString())&&uri.pathSegments.isNotEmpty&&uri.pathSegments.first.toLowerCase()=='live';
+bool isMayaLivePageLink(Uri uri) =>
+    MayaMatchDekhoMatch.watchPage(uri) != null ||
+    mayaLiveTarget(uri) != null ||
+    (_publicUrl(uri.toString()) && uri.pathSegments.isNotEmpty &&
+      uri.pathSegments.first.toLowerCase() == 'live');
 Future<void> mayaWarmLiveListing() async {
   try { await MayaMatchDekhoFeed.shared.listing(); } catch (_) {
     // Retry when Live opens.
