@@ -24,6 +24,28 @@ Map<String, Object> fixture(String slug, String status, String title) => {
 };
 
 void main() {
+  test('warming Live fetches the schedule without probing video', () async {
+    var scheduleReads = 0;
+    var probes = 0;
+    final feed = MayaMatchDekhoFeed(client: MockClient((request) async {
+      if(request.url == MayaMatchDekhoMatch.schedule){
+        scheduleReads++;
+        return http.Response(jsonEncode([
+          fixture('a-vs-b','live','A vs B'),
+          fixture('c-vs-d','ended','C vs D'),
+        ]),200);
+      }
+      probes++;
+      return http.Response(playlist,200);
+    }));
+    await feed.listing();
+    expect(feed.cachedListing!.single.title,'A vs B');
+    expect(probes,0);
+    expect((await feed.load()).single.channels,hasLength(1));
+    expect(scheduleReads,1);
+    expect(probes,1);
+  });
+
   test('alternate live listing shapes and second working rendition', () async {
     final row = fixture('test', 'live', 'A vs B');
     row['hlsStreams'] = [
