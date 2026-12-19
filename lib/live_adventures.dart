@@ -126,7 +126,15 @@ Uri? mayaLiveTarget(Uri uri) {
   final trusted = (uri.scheme=='https' && uri.port==443 &&
       const {'www.mayajaal.online','mayajaal.online'}.contains(uri.host)) ||
       (uri.scheme=='mayajaall' && uri.host=='open' && !uri.hasPort);
-  if(!trusted || uri.userInfo.isNotEmpty || !RegExp(
+  if(!trusted || uri.userInfo.isNotEmpty)return null;
+  // Already registered by installed Android builds, including 1461.
+  if(uri.path=='/v/live'){
+    final keys=uri.queryParametersAll['live'];
+    if(keys==null||keys.length!=1||!RegExp(
+        r'^(?:m/[a-z0-9-]{1,120}|d/[a-f0-9-]{36})$').hasMatch(keys.single))return null;
+    return Uri.https('www.mayajaal.online','/live/${keys.single}');
+  }
+  if(!RegExp(
       r'^/live/(?:m/[a-z0-9-]{1,120}|d/[a-f0-9-]{36})$').hasMatch(uri.path)) return null;
   return Uri.https('www.mayajaal.online',uri.path);
 }
