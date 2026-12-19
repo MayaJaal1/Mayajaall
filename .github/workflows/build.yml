@@ -68,6 +68,17 @@ jobs:
         git diff --exit-code "$candidate" "$GITHUB_SHA" -- "${paths[@]}"
         git switch --detach "$candidate"
         echo "Testing and packaging the two-file link update $candidate on the published 1403 base." >> "$GITHUB_STEP_SUMMARY"
+    - name: Build the requested 1461 backport against its own native sources
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[patch-1461]')
+      shell: bash
+      run: |
+        set -euo pipefail
+        original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
+        resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
+        git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver"
+        git restore --source="$original" -- "$resolver"
+        echo "MAYA_UPDATE_MODE=shorebird_patch" >> "$GITHUB_ENV"
+        echo "MAYA_PATCH_RELEASE=1.8.2+1461" >> "$GITHUB_ENV"
     - name: Check whether Android needs a new OTA base
       if: github.event_name == 'push' && env.MAYA_UPDATE_MODE == 'dual'
       shell: bash
@@ -880,7 +891,20 @@ jobs:
           notes="$RUNNER_TEMP/maya-ota-equivalence.txt"
           : > "$notes"
           if [[ "${MAYA_NATIVE_RELEASE:-false}" != true ]]; then
+            # Continue servicing 1461 while only the verification notification
+            # differs. Build with the original Java file and normal native checks.
+            original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
+            resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
+            if [[ "$MAYA_OTA_LATEST" == 1.8.2+1465 ]] &&
+                git diff --quiet "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" &&
+                [[ " $MAYA_OTA_BASES " != *" 1.8.2+1461 "* ]]; then
+              MAYA_OTA_BASES="$MAYA_OTA_BASES 1.8.2+1461"
+            fi
             for base in $MAYA_OTA_BASES; do
+              if [[ "$base" == 1.8.2+1461 ]]; then
+                git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver"
+                git restore --source="$original" -- "$resolver"
+              fi
               number="${base##*+}"
               patch_log=$(mktemp "$RUNNER_TEMP/maya-dual-patch.XXXXXX")
               shorebird patch android --release-version="$base" --track=stable --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$number" 2>&1 | tee "$patch_log"
@@ -892,6 +916,7 @@ jobs:
                 echo "### Stable patch for $base"
                 grep -E 'Platform: Android \[|Published patch [0-9]+ \(Android\)' "$patch_log" || true
               } >> "$GITHUB_STEP_SUMMARY"
+              if [[ "$base" == 1.8.2+1461 ]]; then git restore --source=HEAD -- "$resolver"; fi
               rm -f "$patch_log"
             done
           fi
