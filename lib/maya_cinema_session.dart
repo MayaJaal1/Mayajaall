@@ -312,6 +312,15 @@ class MayaCinemaSession with WidgetsBindingObserver {
       status.value = 'Checking another source for this title…';
       original = await card;
       if (_disposed) return;
+      // An instant metadata response from a slower mirror must not monopolize
+      // the only decoder while a matching native source is almost ready.
+      if (cinegram && prepared.containsKey('m1.multimovies.bar')) {
+        final preferred = await prepared['m1.multimovies.bar']!
+            .timeout(const Duration(seconds: 8), onTimeout: () => null);
+        if (_disposed) return;
+        if (preferred != null && await trySource(preferred)) return;
+        if (_disposed) return;
+      }
       // Reuse the pending requests. Only expand the search on failure.
       final alternatives = Stream.fromFutures(backupHosts().map(
           (host) => prepared[host] ?? lookup(host, original)));
