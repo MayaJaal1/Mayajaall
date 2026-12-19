@@ -154,12 +154,21 @@ class LiveAdventuresScreen extends StatefulWidget{
 }
 class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindingObserver{
   List<_LiveStream> _streams=[];
-  List<_LiveStream> _matches=[];
+  List<MayaMatchDekhoMatch> _fixtures=[];
+  List<_LiveStream> get _matches{
+    final directory=<String,List<MayaMatchDekhoChannel>>{};
+    for(final stream in _streams){
+      if(stream.event.isEmpty || stream.isEmbed)continue;
+      final key=MayaMatchDekhoMatch.eventKey(stream.event);
+      directory.putIfAbsent(key,()=> <MayaMatchDekhoChannel>[]).addAll(stream.nativeChannels);
+    }
+    return MayaMatchDekhoMatch.withDirectory(_fixtures,directory).map(_LiveStream.matchDekho).toList();
+  }
   bool _checkingMatches=false;
   void _showListing(List<MayaMatchDekhoMatch> rows){
-    final previous={for(final item in _matches)item.id:item};
-    _matches=[for(final row in rows) previous[row.page.toString()] ??
-      _LiveStream.matchDekho(MayaMatchDekhoMatch(row.page,row.title,row.poster,const []))];
+    final previous={for(final item in _fixtures)item.page:item};
+    _fixtures=[for(final row in rows) previous[row.page] ??
+      MayaMatchDekhoMatch(row.page,row.title,row.poster,const [])];
     _checkingMatches=true;
   }
   bool _loading=true,_busy=false,_serverAdmin=false;
@@ -179,9 +188,11 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     final groups= <String,_LiveStream>{for(final match in _matches)
       if(_language=='All'||match.channels.any((c)=>c.language==_language))
         match.groupKey:match};
+    final mergedUrls={for(final match in groups.values)for(final c in match.channels)c.url.toString()};
     final fixtureKeys={for(final match in groups.values)MayaMatchDekhoMatch.fixtureKey(Uri.parse(match.url))};
     for(final s in _streams){
       if(_language!='All'&&s.language!=_language)continue;
+      if(s.event.isNotEmpty&&mergedUrls.contains(s.url))continue;
       final key=MayaMatchDekhoMatch.fixtureKey(Uri.tryParse(s.url));
       if(key!=null&&fixtureKeys.contains(key))continue;
       groups.putIfAbsent(s.groupKey,()=>s);
@@ -284,7 +295,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       setState(()=>_showListing(listing));
       final matches=await feed.load();
       if(!mounted)return;
-      setState((){_checkingMatches=false;_matches=matches.map(_LiveStream.matchDekho).toList();
+      setState((){_checkingMatches=false;_fixtures=matches;
         if(!_availableLanguages.contains(_language))_language='All';
         _matchError=null;});
       _openInitialMatch();
