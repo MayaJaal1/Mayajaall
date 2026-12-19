@@ -216,7 +216,9 @@ working.m3u8
           return http.Response('Forbidden', 403);
         }),
       );
-      final denied=(await feed.load()).single;
+      final updates=<MayaMatchDekhoMatch>[];
+      final denied=(await feed.load(onChecked:updates.add)).single;
+      expect(updates.single,same(denied));
       expect(denied.channels, isEmpty);
       expect(denied.issue,'HTTP 403');
       expect(MayaMatchDekhoChannel.clearLiveManifest(playlist, 'hls'), isTrue);
