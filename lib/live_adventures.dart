@@ -51,9 +51,11 @@ String _liveLabel(String raw, [String fallback='MayaJaal Live']) {
 }
 
 class _LiveStream{
-  const _LiveStream(this.id,this.title,this.url,this.poster,this.kind,this.language,this.event,{this.channels=const []});
+  const _LiveStream(this.id,this.title,this.url,this.poster,this.kind,this.language,this.event,{this.channels=const [],this.issue=''});
+  final String issue;
   factory _LiveStream.matchDekho(MayaMatchDekhoMatch match) => _LiveStream(
     match.page.toString(),_liveLabel(match.title),match.page.toString(),match.poster,'matchdekho','',_liveLabel(match.title),
+    issue:match.issue,
     channels:[for(final c in match.channels) MayaMatchDekhoChannel(
       c.url,_liveLabel(c.name,'Channel'),_liveLabel(c.language,''),c.format)],
   );
@@ -203,7 +205,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       for(final c in chosen.channels) if(c.language!=_language)c,
     ] : [for(final variant in [chosen,...variants.where((v)=>v.id!=chosen.id)]) ...variant.nativeChannels];
     if(channels.isEmpty){
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Authorized live stream unavailable.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(chosen.issue.isEmpty?'No channel available.':chosen.issue)));
       return;
     }
     final first=channels.first;
@@ -339,7 +341,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
             Padding(padding:const EdgeInsets.all(9),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
               Text(item.event.isEmpty?item.title:item.event,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
               Text(item.isMatchDekho
-                  ? (item.channels.isEmpty?(_checkingMatches?'Checking channels…':'Stream unavailable'):item.channels.length==1?'Watch live':'${item.channels.length} channels')
+                  ? (item.channels.isEmpty?(_checkingMatches?'Checking channels…':item.issue.isEmpty?'No channel':item.issue):item.channels.length==1?'Watch live':'${item.channels.length} channels')
                   :_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),
                 maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
             ])),
