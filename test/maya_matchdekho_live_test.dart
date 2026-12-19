@@ -24,6 +24,16 @@ Map<String, Object> fixture(String slug, String status, String title) => {
 };
 
 void main() {
+  test('only an exact unique match can take directory streams after denial',(){
+    final m=MayaMatchDekhoMatch(Uri.https('matchdekho.in','/live/test'),'India vs Sri Lanka','',const [],issue:'HTTP 403');
+    final c=MayaMatchDekhoChannel(Uri.parse(directUrl),'Sports','Hindi','hls');
+    final map={MayaMatchDekhoMatch.eventKey(' INDIA  vs Sri Lanka '):[c,c]};
+    final rescued=MayaMatchDekhoMatch.withDirectory([m],map).single;
+    expect(rescued.channels.single.url,c.url);
+    expect(rescued.issue,isEmpty);
+    expect(MayaMatchDekhoMatch.withDirectory([m,m],map).first.channels,isEmpty);
+    expect(MayaMatchDekhoMatch.withDirectory([m],{'india vs sri lanka women':[c]}).single.channels,isEmpty);
+  });
   test('warming Live fetches the schedule without probing video', () async {
     var scheduleReads = 0;
     var probes = 0;
