@@ -418,8 +418,19 @@ class _FixturePlayerState extends State<_FixturePlayer> with WidgetsBindingObser
   @override void dispose(){
     WidgetsBinding.instance.removeObserver(this);
     _generation++;
-    unawaited(_pause());
+    unawaited(_releaseMedia(_web));
     super.dispose();
+  }
+  Future<void> _releaseMedia(WebViewController? web)async{
+    if(web==null)return;
+    try{
+      await web.runJavaScript("""
+        document.querySelectorAll('video,audio').forEach(v=>{
+          v.pause(); v.srcObject=null; v.removeAttribute('src');
+          v.querySelectorAll('source').forEach(s=>s.remove()); v.load();
+        });
+      """);
+    }catch(_){}
   }
   Future<void> _pause()async{
     try{await _web?.runJavaScript("document.querySelectorAll('video,audio').forEach(v=>v.pause())");}catch(_){}
