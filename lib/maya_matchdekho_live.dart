@@ -74,7 +74,8 @@ class MayaMatchDekhoMatch {
         row['dashStreams'],
         row['hlsStreams'],
         row['streams'],
-        if (fixture is Map) ...[fixture['dashStreams'], fixture['hlsStreams'], fixture['streams']],
+        row['channels'],
+        if (fixture is Map) ...[fixture['dashStreams'], fixture['hlsStreams'], fixture['streams'], fixture['channels']],
       ];
       if (!groups.whereType<List>().any((list) => list.isNotEmpty)) continue;
       final key = _fixtureAliases[slug.toLowerCase()] ?? slug.toLowerCase();
@@ -84,8 +85,19 @@ class MayaMatchDekhoMatch {
           for (final channel in existing.channels) channel.url: channel,
       };
       for (final group in groups.whereType<List>()) {
-        for (final option in group.whereType<Map>()) {
-          final channel = MayaMatchDekhoChannel.fromListing(option);
+        for (final item in group) {
+          final Map option;
+          if (item is String) {
+            option = {'url':item};
+          } else if (item is Map) {
+            option = item;
+          } else {
+            continue;
+          }
+          final hint = identical(group,row['hlsStreams']) || (fixture is Map && identical(group,fixture['hlsStreams']))
+              ? 'hls' : identical(group,row['dashStreams']) || (fixture is Map && identical(group,fixture['dashStreams']))
+              ? 'dash' : '';
+          final channel = MayaMatchDekhoChannel.fromListing(option, hint:hint);
           if (channel != null) channels.putIfAbsent(channel.url, () => channel);
         }
       }
@@ -231,17 +243,23 @@ class MayaMatchDekhoFeed {
       if (!MayaMatchDekhoChannel.clearLiveManifest(manifest, channel.format))
         return false;
       if (channel.format != 'hls') return true;
-      final variant = RegExp(
+      final variants = RegExp(
         r'^#EXT-X-STREAM-INF:[^\r\n]+\r?\n([^#\r\n]+)',
         multiLine: true,
-      ).firstMatch(manifest);
-      if (variant == null) return true;
-      final uri = Uri.tryParse(variant.group(1)!.trim());
-      if (uri == null) return false;
-      final media = address.resolveUri(uri);
-      if (!MayaCinemaMedia.publicHttps(media)) return false;
-      final (playlist, _) = await _read(client, media, redirects: 2);
-      return MayaMatchDekhoChannel.clearLiveManifest(playlist, 'hls');
+      ).allMatches(manifest).take(4);
+      if (variants.isEmpty) return !manifest.contains('#EXT-X-STREAM-INF:');
+      for (final variant in variants) {
+        try {
+          final media = address.resolve(variant.group(1)!.trim());
+          if (!MayaCinemaMedia.publicHttps(media)) continue;
+          final (playlist, _) = await _read(client, media, redirects: 2)
+              .timeout(const Duration(seconds: 3));
+          if (MayaMatchDekhoChannel.clearLiveManifest(playlist, 'hls')) return true;
+        } catch (_) {
+          continue;
+        }
+      }
+      return false;
     }
 
     try {
@@ -260,7 +278,7 @@ class MayaMatchDekhoChannel {
   final String language;
   final String format;
 
-  static MayaMatchDekhoChannel? fromListing(Map option) {
+  static MayaMatchDekhoChannel? fromListing(Map option, {String hint=''}) {
     const accessFields = [
       'key',
       'clearKey',
@@ -273,27 +291,28 @@ class MayaMatchDekhoChannel {
     ];
     if (accessFields.any((field) => _specified(option[field]))) return null;
     final url = Uri.tryParse(
-      (option['url'] ?? option['streamUrl'] ?? option['src'] ?? '')
+      (option['url'] ?? option['streamUrl'] ?? option['src'] ?? option['stream_url'] ?? option['manifestUrl'] ?? option['file'] ?? option['link'] ?? '')
           .toString()
           .trim(),
     );
     if (url == null || !MayaCinemaMedia.publicHttps(url) || url.hasFragment)
       return null;
     final path = url.path.toLowerCase();
-    final type = (option['type'] ?? '').toString().trim().toLowerCase();
+    final type = (option['type'] ?? option['format'] ?? '').toString().trim().toLowerCase();
     final format =
         path.endsWith('.m3u8')
             ? 'hls'
             : path.endsWith('.mpd')
             ? 'dash'
             : switch (type) {
-              'hls' || 'm3u8' => 'hls',
-              'dash' || 'mpd' => 'dash',
+              'hls' || 'm3u8' || 'application/vnd.apple.mpegurl' || 'application/x-mpegurl' => 'hls',
+              'dash' || 'mpd' || 'application/dash+xml' => 'dash',
+              '' => hint,
               _ => '',
             };
     if (format.isEmpty) return null;
-    final name = (option['title'] ?? option['name'] ?? option['language'] ?? option['lang'] ?? '').toString().trim();
-    if (name.isEmpty || name.length > 80) return null;
+    final label = (option['title'] ?? option['name'] ?? option['label'] ?? option['language'] ?? option['lang'] ?? '').toString().trim();
+    final name = label.isEmpty || label.length > 80 ? 'Live channel' : label;
     final rawLanguage =
         (option['language'] ?? option['lang'] ?? '').toString().trim();
     final language = rawLanguage.isEmpty
