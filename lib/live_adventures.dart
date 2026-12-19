@@ -110,9 +110,17 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   String? _uid;
   bool _initialOpened=false;
   String _language='All';
-  List<String> get _availableLanguages=>['All',..._streams.map((s)=>s.language).toSet()];
+  List<String> get _availableLanguages => <String>{
+    'All',
+    for (final stream in _streams) stream.language,
+    for (final match in _matches)
+      for (final channel in match.channels)
+        if (channel.language.isNotEmpty) channel.language,
+  }.toList();
   List<_LiveStream> get _visibleStreams {
-    final groups= <String,_LiveStream>{if(_language=='All')for(final match in _matches)match.groupKey:match};
+    final groups= <String,_LiveStream>{for(final match in _matches)
+      if(_language=='All'||match.channels.any((c)=>c.language==_language))
+        match.groupKey:match};
     final fixtureKeys={for(final match in groups.values)MayaMatchDekhoMatch.fixtureKey(Uri.parse(match.url))};
     for(final s in _streams){
       if(_language!='All'&&s.language!=_language)continue;
@@ -133,7 +141,10 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     }
     if(!mounted||selected==null)return;
     final chosen=selected;
-    final channels=chosen.isMatchDekho ? chosen.nativeChannels : [for(final variant in [chosen,...variants.where((v)=>v.id!=chosen.id)]) ...variant.nativeChannels];
+    final channels=chosen.isMatchDekho ? [
+      for(final c in chosen.channels) if(c.language==_language)c,
+      for(final c in chosen.channels) if(c.language!=_language)c,
+    ] : [for(final variant in [chosen,...variants.where((v)=>v.id!=chosen.id)]) ...variant.nativeChannels];
     if(channels.isEmpty){
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Authorized live stream unavailable.')));
       return;
@@ -195,10 +206,12 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     try{
       final matches=await MayaMatchDekhoFeed.shared.load(refresh:force);
       if(!mounted)return;
-      setState((){_matches=matches.where((match)=>match.channels.isNotEmpty).map(_LiveStream.matchDekho).toList();_matchError=null;});
+      setState((){_matches=matches.map(_LiveStream.matchDekho).toList();
+        if(!_availableLanguages.contains(_language))_language='All';
+        _matchError=null;});
       _openInitialMatch();
     }catch(_){
-      if(mounted)setState((){_matches=[];_matchError='MatchDekho could not refresh. Pull down to retry.';});
+      if(mounted)setState((){_matchError='MatchDekho could not refresh. Pull down to retry.';});
     }
   }
   Future<void> _manage()async{
@@ -227,14 +240,25 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
       LayoutBuilder(builder:(context,box)=>GridView.builder(shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),
         gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:box.maxWidth>=650?3:2,crossAxisSpacing:10,mainAxisSpacing:12,childAspectRatio:1.05),
         itemCount:visible.length,itemBuilder:(context,i){final item=visible[i];return InkWell(
-          key:ValueKey(item.id),onTap:()=>_watch(item),
+          key:ValueKey(item.id),onTap:() async {
+            if(item.isMatchDekho && item.channels.isEmpty){
+              await _refresh(forceMatches:true);
+              if(!mounted)return;
+              for(final updated in _matches){
+                if(updated.id==item.id){await _watch(updated);return;}
+              }
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Match no longer listed.')));
+              return;
+            }
+            await _watch(item);
+          },
           borderRadius:BorderRadius.circular(12),child:Container(decoration:BoxDecoration(color:_card,borderRadius:BorderRadius.circular(12)),
           clipBehavior:Clip.antiAlias,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             Expanded(child:_LivePoster(item)),
             Padding(padding:const EdgeInsets.all(9),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
               Text(item.event.isEmpty?item.title:item.event,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
               Text(item.isMatchDekho
-                  ? (item.channels.length==1?'Watch live':'${item.channels.length} channels')
+                  ? (item.channels.isEmpty?'Stream unavailable':item.channels.length==1?'Watch live':'${item.channels.length} channels')
                   :_streams.where((s)=>s.groupKey==item.groupKey).map((s)=>s.language).toSet().join(' • '),
                 maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:_mint,fontSize:11)),
               Text(Uri.parse(item.url).host,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white54,fontSize:11)),
