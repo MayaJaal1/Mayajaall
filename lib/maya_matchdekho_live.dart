@@ -74,7 +74,7 @@ class MayaMatchDekhoMatch {
         row['dashStreams'],
         row['hlsStreams'],
         row['streams'],
-        if (fixture is Map) ...[fixture['dashStreams'], fixture['hlsStreams']],
+        if (fixture is Map) ...[fixture['dashStreams'], fixture['hlsStreams'], fixture['streams']],
       ];
       if (!groups.whereType<List>().any((list) => list.isNotEmpty)) continue;
       final channels = <Uri, MayaMatchDekhoChannel>{};
@@ -85,7 +85,10 @@ class MayaMatchDekhoMatch {
         }
       }
 
-      final key = slug.toLowerCase();
+      final key = _fixtureAliases[slug.toLowerCase()] ?? slug.toLowerCase();
+      for (final previous in matches[key]?.channels ?? const <MayaMatchDekhoChannel>[]) {
+        channels.putIfAbsent(previous.url, () => previous);
+      }
       final page =
           key == _fixtureAliases['ind-vs-srl']
               ? home.resolve('/live/ind-vs-srl')
@@ -95,14 +98,11 @@ class MayaMatchDekhoMatch {
               ? Uri.tryParse(fixture['logo']?.toString() ?? '')
               : null;
       final poster = MayaCinemaMedia.publicHttps(logo) ? logo.toString() : '';
-      matches.putIfAbsent(
-        key,
-        () => MayaMatchDekhoMatch(
+      matches[key] = MayaMatchDekhoMatch(
           page,
           title,
           poster,
           List.unmodifiable(channels.values),
-        ),
       );
     }
     return List.unmodifiable(matches.values);
@@ -156,19 +156,18 @@ class MayaMatchDekhoFeed {
       ).timeout(const Duration(seconds: 9));
       return await Future.wait(
         MayaMatchDekhoMatch.parse(body).map((match) async {
-          final checked = await Future.wait(
-            match.channels
-                .take(12)
-                .map(
-                  (channel) async =>
-                      await _isPlayable(client, channel) ? channel : null,
-                ),
-          );
+          final checked = <MayaMatchDekhoChannel>[];
+          for (var offset = 0; offset < match.channels.length; offset += 12) {
+            final batch = match.channels.skip(offset).take(12);
+            final results = await Future.wait(batch.map((channel) async =>
+                await _isPlayable(client, channel) ? channel : null));
+            checked.addAll(results.whereType<MayaMatchDekhoChannel>());
+          }
           return MayaMatchDekhoMatch(
             match.page,
             match.title,
             match.poster,
-            List.unmodifiable(checked.whereType<MayaMatchDekhoChannel>()),
+            List.unmodifiable(checked),
           );
         }),
       );
@@ -292,11 +291,13 @@ class MayaMatchDekhoChannel {
               _ => '',
             };
     if (format.isEmpty) return null;
-    final name = (option['title'] ?? option['name'] ?? '').toString().trim();
+    final name = (option['title'] ?? option['name'] ?? option['language'] ?? option['lang'] ?? '').toString().trim();
     if (name.isEmpty || name.length > 80) return null;
     final rawLanguage =
         (option['language'] ?? option['lang'] ?? '').toString().trim();
-    final language = rawLanguage.length <= 40 ? rawLanguage : '';
+    final language = rawLanguage.isEmpty
+        ? (RegExp(r'\b(Hindi|English|Tamil|Telugu|Bengali|Kannada|Malayalam|Marathi|Gujarati|Punjabi|Urdu|Sinhala)\b', caseSensitive: false).firstMatch(name)?.group(0) ?? '')
+        : rawLanguage.length <= 40 ? rawLanguage : '';
     return MayaMatchDekhoChannel(url, name, language, format);
   }
 
