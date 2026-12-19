@@ -15,6 +15,27 @@ class MayaMatchDekhoMatch {
   final String poster;
   final List<MayaMatchDekhoChannel> channels;
 
+  static String eventKey(String name) =>
+      name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+  static List<MayaMatchDekhoMatch> withDirectory(
+    List<MayaMatchDekhoMatch> fixtures,
+    Map<String,List<MayaMatchDekhoChannel>> directory,
+  ) {
+    final counts = <String,int>{};
+    for(final fixture in fixtures){
+      counts.update(eventKey(fixture.title),(n)=>n+1,ifAbsent:()=>1);
+    }
+    return fixtures.map((fixture){
+      final key=eventKey(fixture.title);
+      final extra=directory[key];
+      if(key.isEmpty||counts[key]!=1||extra==null||extra.isEmpty)return fixture;
+      final seen=<Uri>{};
+      final combined=[...fixture.channels,...extra].where((c)=>seen.add(c.url)).toList();
+      return MayaMatchDekhoMatch(fixture.page,fixture.title,fixture.poster,List.unmodifiable(combined));
+    }).toList();
+  }
+
   static final home = Uri.https('matchdekho.in', '/');
   static final schedule = Uri.https('allrounderlive.live', '/api/cricket.json');
   static final _watchPath = RegExp(r'^/live/([a-z0-9]+(?:-[a-z0-9]+)*)/?$');
