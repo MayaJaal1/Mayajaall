@@ -76,7 +76,13 @@ class MayaMatchDekhoMatch {
         row['streams'],
         if (fixture is Map) ...[fixture['dashStreams'], fixture['hlsStreams'], fixture['streams']],
       ];
-      final channels = <Uri, MayaMatchDekhoChannel>{};
+      if (!groups.whereType<List>().any((list) => list.isNotEmpty)) continue;
+      final key = _fixtureAliases[slug.toLowerCase()] ?? slug.toLowerCase();
+      final existing = matches[key];
+      final channels = <Uri, MayaMatchDekhoChannel>{
+        if (existing != null)
+          for (final channel in existing.channels) channel.url: channel,
+      };
       for (final group in groups.whereType<List>()) {
         for (final option in group.whereType<Map>()) {
           final channel = MayaMatchDekhoChannel.fromListing(option);
@@ -84,10 +90,6 @@ class MayaMatchDekhoMatch {
         }
       }
 
-      final key = _fixtureAliases[slug.toLowerCase()] ?? slug.toLowerCase();
-      for (final previous in matches[key]?.channels ?? const <MayaMatchDekhoChannel>[]) {
-        channels.putIfAbsent(previous.url, () => previous);
-      }
       final page =
           key == _fixtureAliases['ind-vs-srl']
               ? home.resolve('/live/ind-vs-srl')
@@ -98,9 +100,9 @@ class MayaMatchDekhoMatch {
               : null;
       final poster = MayaCinemaMedia.publicHttps(logo) ? logo.toString() : '';
       matches[key] = MayaMatchDekhoMatch(
-          page,
-          title,
-          poster,
+          existing?.page ?? page,
+          existing?.title ?? title,
+          existing != null && existing.poster.isNotEmpty ? existing.poster : poster,
           List.unmodifiable(channels.values),
       );
     }
