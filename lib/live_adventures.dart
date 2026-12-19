@@ -122,6 +122,14 @@ class _LivePoster extends StatelessWidget{
       child:Padding(padding:EdgeInsets.symmetric(horizontal:7,vertical:4),child:Text('LIVE',style:TextStyle(fontSize:11,fontWeight:FontWeight.bold,color:Colors.white))))),
   ]);
 }
+Uri? mayaLiveTarget(Uri uri) {
+  final trusted = (uri.scheme=='https' && uri.port==443 &&
+      const {'www.mayajaal.online','mayajaal.online'}.contains(uri.host)) ||
+      (uri.scheme=='mayajaall' && uri.host=='open' && !uri.hasPort);
+  if(!trusted || uri.userInfo.isNotEmpty || !RegExp(
+      r'^/live/(?:m/[a-z0-9-]{1,120}|d/[a-f0-9-]{36})$').hasMatch(uri.path)) return null;
+  return Uri.https('www.mayajaal.online',uri.path);
+}
 bool isMayaLivePageLink(Uri uri)=>_publicUrl(uri.toString())&&uri.pathSegments.isNotEmpty&&uri.pathSegments.first.toLowerCase()=='live';
 class LiveAdventuresScreen extends StatefulWidget{
   const LiveAdventuresScreen({super.key,this.initialLink=''});
@@ -158,6 +166,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
     return groups.values.toList();
   }
   Future<void> _watch(_LiveStream item) async {
+    _initialOpened=true;
     final variants=_streams.where((s)=>s.groupKey==item.groupKey).toList();
     _LiveStream? selected=item;
     if(variants.length>1){
@@ -189,6 +198,19 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   _LiveStream? get _initialMatch{
     final target=Uri.tryParse(widget.initialLink);
     if(target==null||widget.initialLink.isEmpty)return null;
+    final link=mayaLiveTarget(target);
+    if(link!=null){
+      final id=link.pathSegments.last;
+      if(link.pathSegments[1]=='d'){
+        for(final item in _streams){if(item.id==id)return item;}
+        return null;
+      }
+      final key=MayaMatchDekhoMatch.fixtureKey(Uri.https('matchdekho.in','/live/$id')) ?? id;
+      for(final item in _matches){
+        if(MayaMatchDekhoMatch.fixtureKey(Uri.parse(item.url))==key)return item;
+      }
+      return null;
+    }
     final fixture=MayaMatchDekhoMatch.fixtureKey(target);
     if(fixture!=null){
       for(final item in _matches){if(MayaMatchDekhoMatch.fixtureKey(Uri.parse(item.url))==fixture)return item;}
@@ -215,7 +237,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
   }
   void _openInitialMatch(){
     final match=_initialMatch;
-    if(!_initialOpened&&match!=null&&ModalRoute.of(context)?.isCurrent==true){
+    if(!_initialOpened&&match!=null&&match.nativeChannels.isNotEmpty&&ModalRoute.of(context)?.isCurrent==true){
       _initialOpened=true;
       unawaited(_watch(match));
     }
@@ -259,7 +281,7 @@ class _LiveAdventuresState extends State<LiveAdventuresScreen> with WidgetsBindi
         for(final lang in _availableLanguages)Padding(padding:const EdgeInsets.only(right:7),child:ChoiceChip(label:Text(lang),selected:_language==lang,onSelected:(_)=>setState(()=>_language=lang))),
       ]))),
       if(_canAdmin)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:OutlinedButton.icon(onPressed:_manage,icon:const Icon(Icons.add),label:const Text('Admin Panel • Add live link'))),
-      if(widget.initialLink.isNotEmpty&&!_loading&&_error==null&&_initialMatch==null)Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Text(_canAdmin?'This live link is not published. Open Admin Panel to review and publish an authorized player link.':'This live link has not been published by MayaJaal admin.',style:const TextStyle(color:Colors.white70))),
+      if(widget.initialLink.isNotEmpty&&!_loading&&_error==null&&_initialMatch==null)Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Text('This match is no longer listed or is temporarily unavailable.',style:const TextStyle(color:Colors.white70))),
       if(_loading&&visible.isEmpty)const Padding(padding:EdgeInsets.all(32),child:Center(child:CircularProgressIndicator(color:_mint))),
       if(_error!=null&&_matches.isEmpty)Padding(padding:const EdgeInsets.all(16),child:Text(_error!)),
       if(_matchError!=null)Padding(padding:const EdgeInsets.all(16),child:Text(_matchError!)),
@@ -619,4 +641,3 @@ class _MayaLivePlayerState extends State<MayaLivePlayer> with WidgetsBindingObse
     );
   }
 }
-
