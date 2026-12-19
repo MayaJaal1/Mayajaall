@@ -76,7 +76,6 @@ class MayaMatchDekhoMatch {
         row['streams'],
         if (fixture is Map) ...[fixture['dashStreams'], fixture['hlsStreams'], fixture['streams']],
       ];
-      if (!groups.whereType<List>().any((list) => list.isNotEmpty)) continue;
       final channels = <Uri, MayaMatchDekhoChannel>{};
       for (final group in groups.whereType<List>()) {
         for (final option in group.whereType<Map>()) {
