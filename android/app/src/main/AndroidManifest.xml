@@ -91,6 +91,7 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
 
+                <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/live/"/>
                 <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/v/"/>
                 <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/stream/"/>
                 <data android:scheme="https" android:host="www.mayajaal.online" android:pathPrefix="/api/v/"/>
