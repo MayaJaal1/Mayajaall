@@ -579,6 +579,10 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
         source=await renderer(page);
       }
     }
+    if (provider.host == 'ghostflix.uk' && page.path.startsWith('/watch/')) {
+      final initial = MayaCatalogProviders.parseDetail(source,page);
+      if (initial.browserPlayback) return initial;
+    }
     if ((_ghostHost == provider.host || provider.host == 'ghostflix.uk') && renderer != null && _ghostNeedsRender(source)) {
       // Only a successful, public JS document is eligible for rendering.
       try {
