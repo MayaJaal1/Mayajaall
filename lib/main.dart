@@ -12987,6 +12987,27 @@ Future<void> _mayaKeepAwake(bool enabled) async {
   } catch (_) {}
 }
 
+Map<String,dynamic>? mayaPremiereBackup(List<Map<String,dynamic>> rows, String id) {
+  final current = rows.where((r)=>r['id']==id).firstOrNull;
+  if (current == null || id.isEmpty) return null;
+  Set<String> languages(Map r) => (r['languages'] as List? ?? const [])
+      .whereType<String>().map((s)=>s.trim().toLowerCase()).where((s)=>s.isNotEmpty).toSet();
+  final names = languages(current);
+  if (names.isEmpty) return null;
+  int height(Map r) {
+    final label = r['quality']?.toString().toLowerCase() ?? '';
+    return label=='4k' ? 2160 : label=='8k' ? 4320 :
+      int.tryParse(RegExp(r'\d+').firstMatch(label)?.group(0) ?? '') ?? 0;
+  }
+  final candidates = rows.where((r)=>r['id'] is String && r['id']!='' && r['id']!=id &&
+      r['draft']!=true && r['playbackAvailable']!=false &&
+      languages(r).containsAll(names) && height(r)>0 && height(r)<=height(current)).toList();
+  int risk(Map r)=>RegExp(r'10[ ._-]*bit|hevc|x265|h[.]?265',caseSensitive:false)
+      .hasMatch('${r["title"]} ${r["filename"]} ${r["codec"]}') ? 1 : 0;
+  candidates.sort((a,b)=>risk(a)!=risk(b)?risk(a)-risk(b):height(b)-height(a));
+  return candidates.firstOrNull;
+}
+
 class NativeVideoPlayerScreen extends StatefulWidget {
   final bool liveMode;
   final String videoUrl;
@@ -13177,6 +13198,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   List<MayaPlaybackVariant> _activeVariants = [];
   bool _qualityChanging = false;
   bool _premiereChanging=false;
+  bool _premiereFallbackUsed=false;
   late String _premiereEditionId=widget.premiereInitialId;
   Timer? _positionTicker;
   bool _screenLocked = false;
@@ -14809,7 +14831,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       } else {
         checkDecoder();
       }
-      await initialized.future.timeout(Duration(seconds:widget.liveMode?12:(isHls?30:20)));
+      await initialized.future.timeout(Duration(seconds:widget.liveMode?12:(_premiereCommunity?12:(isHls?30:20))));
     } catch (_) {
       showFailure();
     } finally {
@@ -14824,6 +14846,38 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     Duration startPosition,
     bool playWhenReady,
   ) async {
+    if (_premiereCommunity && !_premiereFallbackUsed && !_premiereChanging &&
+        !_qualityChanging && !_downloadOpening && _qualityUrl == null &&
+        stream.host == '127.0.0.1' && widget.resolvePremiereEdition != null) {
+      final backup = mayaPremiereBackup(widget.premiereEditions, _premiereEditionId);
+      if (backup != null) {
+        _premiereFallbackUsed = true;
+        final id = backup['id'] as String;
+        Uri? replacement;
+        try {
+          replacement = await widget.resolvePremiereEdition!(id)
+              .timeout(const Duration(seconds:8));
+        } catch (_) {
+          // Keep the original file available to the secondary player.
+        }
+        if (!mounted || attempt != _playbackAttempt) return;
+        if (replacement != null && replacement.scheme == 'http' &&
+            replacement.host == '127.0.0.1' && replacement != stream &&
+            !_qualityChanging && !_premiereChanging && !_downloadOpening) {
+          _premiereEditionId = id;
+          _qualityUrl = replacement.toString();
+          _selectedQuality = _premiereQualityLabel(backup);
+          final seconds = backup['duration'];
+          if (seconds is num && seconds>0) _sourceDuration=Duration(seconds:seconds.toInt());
+          await _initVideo(startPosition:startPosition,playWhenReady:playWhenReady);
+          if (mounted && _isInitialized && !_hasError && _premiereEditionId==id &&
+              !_premiereChanging && !_qualityChanging) {
+            await widget.retainPremiereEdition?.call(id);
+          }
+          return;
+        }
+      }
+    }
     if (headers.containsKey(MayaCinemaSession.mediaHeader)) {
       if (_recoverCatalogPlayback(attempt, startPosition, playWhenReady)) return;
       if(mounted && attempt==_playbackAttempt)setState(() {
