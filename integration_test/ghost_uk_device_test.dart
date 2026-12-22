@@ -26,7 +26,11 @@ void main() {
     addTearDown(() => MayaCatalogRepository.renderDocument = previous);
   });
   const multimovies = false;
-  final cases = {'GhostFlix Ray Gunn':'https://ghostflix.uk/watch/movie/940009'};
+  final cases = {
+    'GhostFlix 3 Idiots':'https://ghostflix.uk/watch/movie/20453',
+    'GhostFlix Dangal':'https://ghostflix.uk/watch/movie/360814',
+    'GhostFlix Drishyam':'https://ghostflix.uk/watch/movie/352173',
+  };
   for (final entry in cases.entries) {
     testWidgets(
       'report playback and audio for ${entry.key}',
@@ -112,6 +116,7 @@ void main() {
             'height': video?.size?.height ?? 0,
             'volume': video?.volume ?? 0,
             'audioTracks': tracks.length,
+            'selectedLanguages': tracks.where((t)=>t.selected).map((t)=>t.language).toList(),
             'siteAudio': session.audioLabels,
             'siteActive': session.activeAudio,
             'nativeLanguages': tracks.map((t) => t.language).toList(),
