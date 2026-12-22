@@ -302,9 +302,18 @@ class _TelegramRangeStream {
         try {
           await previous;
           if(_closed)return;
-          await td.request('downloadFile',{
+          final initial = premiere && offset == first;
+          final fields = <String,dynamic>{
             'file_id':fileId,'priority':32,'offset':offset,'limit':count,'synchronous':true,
-          },const Duration(seconds:90));
+          };
+          try {
+            await td.request('downloadFile', fields,
+                Duration(seconds:initial ? 7 : 90));
+          } on TimeoutException {
+            // Only retry a stalled first read, never an access denial.
+            if (!initial || _closed || td.auth != 'authorizationStateReady') rethrow;
+            await td.request('downloadFile', fields, const Duration(seconds:7));
+          }
           if(_closed)return;
           final data=await td.request('readFilePart',{'file_id':fileId,'offset':offset,'count':count});
           final encoded=data['data'];
