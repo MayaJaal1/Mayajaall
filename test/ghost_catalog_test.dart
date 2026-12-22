@@ -4,6 +4,60 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('UK pagination includes the overlapping first list and reaches the last page', () async {
+    final requests=<String>[];
+    final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,
+      requirePlaybackEvidence:true,includeGhostCatalog:true,client:MockClient((request) async {
+        if(request.url.host!='ghostflix.uk') return http.Response('<form action="/catalog"></form>',200);
+        final type=request.url.pathSegments[2];
+        final n=request.url.queryParameters['page'];
+        requests.add('$type/$n');
+        return http.Response('{"total_pages":500,"results":[{"id":$n,"title":"Test $n","media_type":"$type","playable":true}]}',200);
+      }));
+    final second=await repo.page(page:2,force:true);
+    expect(second.items.where((x)=>x.uri.host=='ghostflix.uk').length,4);
+    expect(second.nextPage,3);
+    final last=await repo.page(page:500,force:true);
+    expect(last.nextPage,isNull);
+    expect(requests,unorderedEquals(['movie/1','tv/1','movie/2','tv/2','movie/500','tv/500']));
+  });
+  test('UK feed reads JSON and deduplicates identical watch URLs', () async {
+    final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,
+      requirePlaybackEvidence:true,includeGhostCatalog:true,client:MockClient((request) async {
+        if(request.url.host!='ghostflix.uk') return http.Response('No results',200);
+        expect(request.url.path,'/api/home');
+        expect(request.headers['Accept'],'application/json');
+        return http.Response('''{"rows":[{"items":[
+          {"id":940009,"media_type":"movie","title":"Ray Gunn","playable":true},
+          {"id":940009,"media_type":"movie","title":"Ray Gunn","playable":true},
+          {"id":1,"media_type":"tv","title":"Unavailable","playable":false}
+        ]}]}''',200);
+      }));
+    final pages=await repo.watchPage(force:true).toList();
+    final cards=pages.last.items.where((item)=>item.uri.host=='ghostflix.uk');
+    expect(cards.single.uri.path,'/watch/movie/940009');
+  });
+
+  test('GhostFlix branding cannot establish playback', () {
+    final uri=Uri.parse('https://ghostflix.uk/watch/movie/940009');
+    const shell='<main><h1>Ray Gunn</h1><video class="wm-vid" src="/brand/logo.mp4"></video></main>';
+    final detail=MayaCatalogProviders.parseDetail(shell,uri);
+    expect(detail.servers,isEmpty);
+    expect(detail.browserPlayback,isFalse);
+    const app = '<meta property="og:url" content="https://ghostflix.uk/watch/movie/940009">'
+        '<meta property="og:title" content="Ray Gunn (2026) · GhostFlix">'
+        '<main id="main"></main><script src="/app.js?v=1"></script>';
+    expect(MayaCatalogProviders.parseDetail(app,uri).browserPlayback,isTrue);
+    expect(MayaCatalogProviders.parseDetail(app,uri.replace(path:'/watch/movie/2')).browserPlayback,isFalse);
+    expect(MayaCatalogProviders.parseDetail('$shell<a href="/watch/movie/940009">Play</a>',uri).browserPlayback,isTrue);
+  });
+  test('GhostFlix UK keeps watch links on the listing origin', () {
+    final page = MayaCatalogProviders.parsePage("""
+      <a href="/watch/movie/940009"><img alt="Ray Gunn" src="/poster.jpg"></a>
+      <a href="https://ghostflix.st/movie/1">Other domain</a>
+    """, Uri.parse('https://ghostflix.uk/'), kind: MayaCatalogKind.movies, page: 1);
+    expect(page.items.single.uri.toString(), 'https://ghostflix.uk/watch/movie/940009');
+  });
   final home = Uri.parse('https://ghostflix.st/');
   test('GhostFlix preserves poster order, public links and real pagination', () {
     final page = MayaCatalogProviders.parsePage('''

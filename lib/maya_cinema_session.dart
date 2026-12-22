@@ -232,7 +232,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           original = card;
         } else {
           original = await repository.libraryDetail(source,
-              force: refreshCinegram || (source.host == 'ghostflix.st' && allowSlowerServers) ||
+              force: refreshCinegram || ((source.host == 'ghostflix.st' || source.host == 'ghostflix.uk') && allowSlowerServers) ||
                   (source.host == '9xflix.review' && allowSlowerServers));
         }
       } catch (_) {
@@ -300,6 +300,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
       }
 
       final primary = hasOriginal ? trySource(original) : Future.value(false);
+      if (source.host == 'ghostflix.uk') {
+        if (await primary || _disposed) return;
+        throw failure ?? const MayaCinemaSourceException('GhostFlix playback unavailable.');
+      }
       final card = completeCard(original);
       final prepared = <String, Future<MayaCatalogDetail?>>{};
       final preload = backupHosts();
@@ -440,7 +444,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     } finally { _stopGhostChecks(); }
   }
   Future<void> _attempt(MayaCatalogDetail data) async {
-      if (data.title.uri.host == 'ghostflix.st') {
+      if ((data.title.uri.host == 'ghostflix.st' || data.title.uri.host == 'ghostflix.uk')) {
         if (await _ghostFiles(data) || _disposed) return;
         if (!data.browserPlayback) {
           throw const MayaCinemaSourceException('No playable file is available for this title.');
@@ -886,7 +890,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     if (_disposed || !identical(controller, _controller)) return;
     // The player restores the user's volume after it claims this decoder.
     await controller.setVolume(0);
-    if (!_disposed && data != null && (source.host=='ghostflix.st' || source.host=='cinegram.tv' || data.title.uri.host == 'cinegram.tv' || data.title.uri.host == '7reels.cc' || data.title.uri.host == '9xflix.review' || data.title.uri.host == 'ghostflix.st' ||
+    if (!_disposed && data != null && ((source.host=='ghostflix.st' || source.host == 'ghostflix.uk') || source.host=='cinegram.tv' || data.title.uri.host == 'cinegram.tv' || data.title.uri.host == '7reels.cc' || data.title.uri.host == '9xflix.review' || (data.title.uri.host == 'ghostflix.st' || data.title.uri.host == 'ghostflix.uk') ||
         (_multi(data.title.uri) && data.servers.any((s) => _rank(s.name) < _priority.length)))) {
       status.value = 'Checking audio…';
       final id = controller.videoPlayerController?.textureId;
@@ -897,7 +901,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final wanted = MayaContentLanguage.code(audioLanguage.isEmpty ? 'hi' : audioLanguage);
       final tracks = await MayaNativeMediaTracks.audio(id,quick:true);
       if (_disposed) return;
-      if (source.host=='ghostflix.st' || source.host=='cinegram.tv' || const {'ghostflix.st','7reels.cc','cinegram.tv'}.contains(data.title.uri.host)) preparedTracks = List.unmodifiable(tracks);
+      if ((source.host=='ghostflix.st' || source.host == 'ghostflix.uk') || source.host=='cinegram.tv' || const {'ghostflix.st','ghostflix.uk','7reels.cc','cinegram.tv'}.contains(data.title.uri.host)) preparedTracks = List.unmodifiable(tracks);
       for (final track in tracks) {
         if (wanted.isEmpty || (MayaContentLanguage.code(track.language) != wanted &&
             MayaContentLanguage.code(track.label) != wanted)) continue;

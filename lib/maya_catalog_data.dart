@@ -457,7 +457,7 @@ class MayaCatalogRepository {
           requirePlaybackEvidence: requirePlaybackEvidence, includeGhostCatalog: includeGhostCatalog, includeSevenReels: includeSevenReels, includeCinegram:includeCinegram);
 
   Iterable<MayaCatalogProvider> get discoveryProviders => additionalSources
-      ? MayaCatalogProviders.all.where((source) => (includeCinegram && source.host=='cinegram.tv') || (includeSevenReels && source.host == '7reels.cc') || (includeGhostCatalog && source.host == _ghostHost) || !requirePlaybackEvidence ||
+      ? MayaCatalogProviders.all.where((source) => (includeCinegram && source.host=='cinegram.tv') || (includeSevenReels && source.host == '7reels.cc') || (includeGhostCatalog && (_ghostHost == source.host || source.host == 'ghostflix.uk')) || !requirePlaybackEvidence ||
           MayaPlaybackSources.hasRecentStarts(MayaCatalogSource.siteHost(source.host)))
       : const [];
 
@@ -489,6 +489,9 @@ class MayaCatalogRepository {
         ..followRedirects = false
         ..headers['Accept'] = 'text/html'
         ..headers['User-Agent'] = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+      if (uri.host == 'ghostflix.uk' && uri.path.startsWith('/api/')) {
+        request.headers['Accept'] = 'application/json';
+      }
       // Use the standard Dart HTTP client defaults for Cinegram listings.
       if (uri.host == 'cinegram.tv') {
         request.headers.remove('User-Agent');

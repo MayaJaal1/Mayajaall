@@ -72,6 +72,7 @@ class MayaCatalogProviders {
     MayaCatalogProvider('7reels.cc', '/', rendered: true),
     MayaCatalogProvider('net11.cc', '/home'),
     MayaCatalogProvider('ghostflix.st', '/'),
+    MayaCatalogProvider('ghostflix.uk', '/'),
   ];
   static MayaCatalogProvider? forUri(Uri uri) {
     if (uri.scheme != 'https' || uri.port != 443 || uri.userInfo.isNotEmpty || uri.hasFragment) return null;
@@ -106,6 +107,7 @@ class MayaCatalogProviders {
       case 'nightflix.st':
         return (p.length == 2 && const {'movie', 'tv'}.contains(p[0]) && int.tryParse(p[1]) != null) ||
           (p.length == 3 && p[0] == 'watch' && const {'movie', 'tv'}.contains(p[1]) && int.tryParse(p[2]) != null);
+      case 'ghostflix.uk':
       case _ghostHost:
         if (p.length == 6 && p[2] == 'season' && p[4] == 'episode') {
           return const {'tv','series','show','shows'}.contains(p.first) &&
@@ -119,7 +121,7 @@ class MayaCatalogProviders {
         return const {'movie', 'movies', 'series', 'tv', 'watch', 'show', 'shows'}.contains(p[0]) && p.length <= 5;
     }
   }
-  static MayaCatalogKind kind(Uri uri) => (uri.host == _ghostHost && RegExp(r'/(?:shows?|series)/').hasMatch(uri.path)) || uri.path.contains('/tv') || uri.path.contains('/series/') ||
+  static MayaCatalogKind kind(Uri uri) => ((_ghostHost == uri.host || uri.host == 'ghostflix.uk') && RegExp(r'/(?:shows?|series)/').hasMatch(uri.path)) || uri.path.contains('/tv') || uri.path.contains('/series/') ||
       uri.path.contains('/episodes/') || RegExp(r'-s\d{1,2}(?:-|/|$)').hasMatch(uri.path)
       ? MayaCatalogKind.series : MayaCatalogKind.movies;
   static Uri playbackPage(Uri source) {
@@ -157,7 +159,7 @@ class MayaCatalogProviders {
   }
   static MayaCatalogPage parsePage(String source, Uri uri, {MayaCatalogKind kind = MayaCatalogKind.all, int page = 1}) {
     final doc = html.parse(source);
-    if (uri.host == _ghostHost) return _ghostPage(doc,uri,kind,page);
+    if ((_ghostHost == uri.host || uri.host == 'ghostflix.uk')) return _ghostPage(doc,uri,kind,page);
     final found = <String, MayaCatalogTitle>{};
     final cards = doc.querySelectorAll(MayaCatalogSource.siteHost(uri.host) == 'cinemalux.courses' ? 'article.item, .result-item' :
       uri.host == '9xflix.review' ? '.imag' : 'a[href]');
@@ -296,7 +298,7 @@ class MayaCatalogProviders {
   }
   static MayaCatalogDetail parseDetail(String source, Uri uri) {
     final doc = html.parse(source);
-    if (uri.host == _ghostHost) return _ghostDetail(doc,uri);
+    if ((_ghostHost == uri.host || uri.host == 'ghostflix.uk')) return _ghostDetail(doc,uri);
     String meta(String name) => doc.querySelector('meta[property="$name"]')?.attributes['content'] ?? '';
     final seven = uri.host == '7reels.cc';
     final cine = uri.host=='cinegram.tv';
@@ -516,6 +518,10 @@ extension MayaCinegramListing on MayaCatalogRepository {
 
 extension _MayaCatalogFederation on MayaCatalogRepository {
   Future<MayaCatalogPage> _providerPage(MayaCatalogProvider provider, MayaCatalogKind kind, String query, int page) async {
+    if (provider.host == 'ghostflix.uk') {
+      return _ghostUkPage(kind,query,page,(path,params) =>
+        _get(Uri.https(provider.host,path,params),expectedOrigin:provider.origin));
+    }
     if (provider.host == _ghostHost) {
       return _ghostIndex.load(provider.origin,kind,query,page,
         (address) => _get(address,expectedOrigin:provider.origin));
@@ -568,12 +574,16 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
       catch(_){
         // The confirmed Ghostflix access refusal is never retried by swapping
         // clients. Other supported pages may perform ordinary JS rendering.
-        if(renderer==null||uri.host=='ghostflix.st')rethrow;
+        if(renderer==null||(uri.host=='ghostflix.st' || uri.host == 'ghostflix.uk'))rethrow;
         MayaCatalogRepository.diagnostics?.call(uri.host,'public DOM metadata fallback');
         source=await renderer(page);
       }
     }
-    if (provider.host == _ghostHost && renderer != null && _ghostNeedsRender(source)) {
+    if (provider.host == 'ghostflix.uk' && page.path.startsWith('/watch/')) {
+      final initial = MayaCatalogProviders.parseDetail(source,page);
+      if (initial.browserPlayback) return initial;
+    }
+    if ((_ghostHost == provider.host || provider.host == 'ghostflix.uk') && renderer != null && _ghostNeedsRender(source)) {
       // Only a successful, public JS document is eligible for rendering.
       try {
         final rendered = await renderer(page).timeout(const Duration(seconds: 9));

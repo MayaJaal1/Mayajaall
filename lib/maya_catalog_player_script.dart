@@ -34,6 +34,16 @@ const _bootstrapScript = r'''
 const _playerScript = r'''
 (() => {
   if (location.origin !== __MAYA_ORIGIN__) return JSON.stringify({ready:false});
+  if (location.hostname === 'ghostflix.uk') {
+    const active = () => !!document.querySelector('main video:not(.wm-vid)[src],.player video[src],.player iframe[src]:not([src="about:blank"]),iframe[allowfullscreen][src]:not([src="about:blank"])');
+    if (!active() && !window.__mayaSourcePlayRequested) {
+      const control = Array.from(document.querySelectorAll('main a[href],main button')).find(el =>
+        /^(play|play movie|watch now)$/i.test((el.textContent || el.getAttribute('aria-label') || '').trim()) &&
+        (!el.href || (el.origin === location.origin && el.pathname === location.pathname && el.search === location.search)));
+      if (control) { window.__mayaSourcePlayRequested = true; control.click(); }
+    }
+    return JSON.stringify({ready:active()});
+  }
   const stage = document.getElementById('cinejoyPlayerArea');
   if (!stage) {
     if(location.hostname==='7reels.cc'){
