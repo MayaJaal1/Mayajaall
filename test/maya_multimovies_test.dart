@@ -177,7 +177,7 @@ void main() {
     expect(requests, [source]);
   });
 
-  test('MultiMovies releases each server before trying the next and stops on exit', () async {
+  test('MultiMovies limits discovery to two concurrent servers and stops on exit', () async {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final active = <int>{};
     final opened = <int>[];
@@ -204,7 +204,7 @@ void main() {
         final id = (call.arguments as Map)['id'] as int;
         closed.add(id);
         active.remove(id);
-        if (closed.length == 3) stopped.complete();
+        if (closed.length == 4) stopped.complete();
       }
       return null;
     });
@@ -227,30 +227,31 @@ void main() {
     );
     addTearDown(session.dispose);
     await started[0].future.timeout(const Duration(seconds: 3));
-    expect(opened, [1]);
+    await started[1].future.timeout(const Duration(seconds: 3));
+    expect(active, {1, 2});
     await Future<void>.delayed(const Duration(milliseconds:2200));
-    expect(opened,[1]);
+    expect(opened,[1, 2]);
     await messenger.handlePlatformMessage(
       channels[0].name,
       const StandardMethodCodec().encodeMethodCall(const MethodCall('sourceFailed')),
       (_) {},
     );
-    await started[1].future.timeout(const Duration(seconds: 4));
-    expect(opened, [1, 2]);
-    expect(active, {2});
+    await started[2].future.timeout(const Duration(seconds: 4));
+    expect(opened, [1, 2, 3]);
+    expect(active, {2, 3});
     await messenger.handlePlatformMessage(
       channels[1].name,
       const StandardMethodCodec().encodeMethodCall(const MethodCall('sourceFailed')),
       (_) {},
     );
-    await started[2].future.timeout(const Duration(seconds: 3));
-    expect(opened, [1, 2, 3]);
-    expect(active, {3});
+    await started[3].future.timeout(const Duration(seconds: 3));
+    expect(opened, [1, 2, 3, 4]);
+    expect(active, {3, 4});
     session.dispose();
     await stopped.future.timeout(const Duration(seconds: 3));
     expect(active, isEmpty);
-    expect(closed, unorderedEquals([1, 2, 3]));
-    expect(maximumActive, 1);
+    expect(closed, unorderedEquals([1, 2, 3, 4]));
+    expect(maximumActive, 2);
   });
 
   test('a stalled decoder is released before the next server initializes', () async {
