@@ -1,5 +1,6 @@
 name: MayaJaal GhostFlix debug and playback
 on:
+  workflow_dispatch:
   push:
     branches: ['qa/ghostflix-940009-55e6a08']
 permissions:
@@ -564,6 +565,13 @@ jobs:
       run: flutter test test/ghost_catalog_test.dart
     - name: Compile debug APK
       run: bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter build apk --debug
+    - name: Save debug APK for testing
+      uses: actions/upload-artifact@v4
+      with:
+        name: MayaJaal-GhostFlix-debug
+        path: build/app/outputs/flutter-apk/app-debug.apk
+        if-no-files-found: error
+        retention-days: 3
     - name: Verify Ray Gunn native playback and audio
       uses: reactivecircus/android-emulator-runner@v2
       timeout-minutes: 35
