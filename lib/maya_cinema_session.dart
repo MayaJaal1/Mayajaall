@@ -487,10 +487,31 @@ class MayaCinemaSession with WidgetsBindingObserver {
               // Refresh the two primary video hosts once after a cold-start
               // failure. Keep this bounded by the route preparation deadline.
               if (DateTime.now().difference(created).inSeconds >= 65) rethrow;
-              final retry = pages.where((s) => _rank(s.name)==0 || _rank(s.name)==2).toList();
+              var retry = pages.where((s) => _rank(s.name)==0 || _rank(s.name)==2).toList();
+              var retryData = data;
+              if (MayaCinemaEpisodes.isEpisode(data.title.uri) || data.episodes.isNotEmpty) {
+                status.value = 'Refreshing episode sources…';
+                try {
+                  final fresh = await repository.libraryDetail(data.title.uri, force: true)
+                      .timeout(const Duration(seconds: 5));
+                  if (_disposed) return;
+                  if (fresh.title.uri == data.title.uri && fresh.browserPlayback) {
+                    final updated = orderedServers(fresh.title.uri, fresh.servers)
+                        .where((s) => !s.direct).toList();
+                    if (updated.isNotEmpty) {
+                      retryData = fresh;
+                      detail = fresh;
+                      retry = updated.take(3).toList();
+                    }
+                  }
+                } catch (_) {
+                  // Keep the original retry list when metadata is unavailable.
+                }
+                if (_disposed || DateTime.now().difference(created).inSeconds >= 65) rethrow;
+              }
               if (retry.isEmpty) rethrow;
               status.value = 'Refreshing video sources…';
-              await _attemptBrowser(data, retry, titleKey);
+              await _attemptBrowser(retryData, retry, titleKey);
               return;
             }
           }
@@ -569,6 +590,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
         // Only exclude a server that actually failed during playback.
         // A transient startup timeout may recover on the next playback request.
         _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds, failed: true);
+        if (_multi(data.title.uri) && _seriesServer[data.title.uri.host]?.name == server.name) {
+          _seriesServer.remove(data.title.uri.host);
+        }
         if (_titleServers[titleKey]?.name == server.name) _titleServers.remove(titleKey);
       }
       if (kDebugMode) debugPrint('Cinema source ${source.host}: ${error is MayaCinemaSourceException ? error.message : error.runtimeType}');
