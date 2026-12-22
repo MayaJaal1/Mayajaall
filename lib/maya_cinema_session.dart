@@ -487,10 +487,31 @@ class MayaCinemaSession with WidgetsBindingObserver {
               // Refresh the two primary video hosts once after a cold-start
               // failure. Keep this bounded by the route preparation deadline.
               if (DateTime.now().difference(created).inSeconds >= 65) rethrow;
-              final retry = pages.where((s) => _rank(s.name)==0 || _rank(s.name)==2).toList();
+              var retry = pages.where((s) => _rank(s.name)==0 || _rank(s.name)==2).toList();
+              var retryData = data;
+              if (MayaCinemaEpisodes.isEpisode(data.title.uri) || data.episodes.isNotEmpty) {
+                status.value = 'Refreshing episode sources…';
+                try {
+                  final fresh = await repository.libraryDetail(data.title.uri, force: true)
+                      .timeout(const Duration(seconds: 5));
+                  if (_disposed) return;
+                  if (fresh.title.uri == data.title.uri && fresh.browserPlayback) {
+                    final updated = orderedServers(fresh.title.uri, fresh.servers)
+                        .where((s) => !s.direct).toList();
+                    if (updated.isNotEmpty) {
+                      retryData = fresh;
+                      detail = fresh;
+                      retry = updated.take(3).toList();
+                    }
+                  }
+                } catch (_) {
+                  // Keep the original retry list when metadata is unavailable.
+                }
+                if (_disposed || DateTime.now().difference(created).inSeconds >= 65) rethrow;
+              }
               if (retry.isEmpty) rethrow;
               status.value = 'Refreshing video sources…';
-              await _attemptBrowser(data, retry, titleKey);
+              await _attemptBrowser(retryData, retry, titleKey);
               return;
             }
           }
@@ -536,15 +557,19 @@ class MayaCinemaSession with WidgetsBindingObserver {
          MayaContentLanguage.code(activeAudio)==code)));
   }
   Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
-    final serial = _multi(data.title.uri) || source.host=='cinegram.tv';
+    final multi = _multi(data.title.uri);
+    final paired = multi && servers.length > 1 && _requestedLabel.isEmpty &&
+        source.host != 'cinegram.tv';
     final seven = data.title.uri.host == '7reels.cc';
-    final overlap = !serial && servers.length > 1 && (seven || MayaCatalogSource.sameOrigin(data.title.uri));
+    final staggered = !multi && source.host != 'cinegram.tv' && servers.length > 1 &&
+        (seven || MayaCatalogSource.sameOrigin(data.title.uri));
+    final overlap = paired || staggered;
     final remaining = servers.iterator;
     final running = <_MayaCinemaServerAttempt, Future<_MayaCinemaAttemptResult>>{};
     Object? failure;
 
     void startNext() {
-      if (_disposed || !remaining.moveNext()) return;
+      if (_disposed || (paired && _serverAttempts.length >= 2) || !remaining.moveNext()) return;
       final attempt = _MayaCinemaServerAttempt(remaining.current);
       _serverAttempts.add(attempt);
       running[attempt] = _observe(attempt, data, quick: overlap).then(
@@ -554,13 +579,13 @@ class MayaCinemaSession with WidgetsBindingObserver {
     }
 
     final backup = Completer<_MayaCinemaAttemptResult?>();
-    final timer = overlap ? Timer.periodic(Duration(milliseconds: seven ? 400 : 750), (timer) {
+    final timer = staggered ? Timer.periodic(Duration(milliseconds: seven ? 400 : 750), (timer) {
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
       timer.cancel();
       backup.complete(null);
     }) : null;
-    var canStartBackup = overlap;
+    var canStartBackup = staggered;
 
     void recordFailure(_MayaCinemaServerAttempt attempt, Object error) {
       failure = error;
@@ -569,6 +594,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
         // Only exclude a server that actually failed during playback.
         // A transient startup timeout may recover on the next playback request.
         _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds, failed: true);
+        if (_multi(data.title.uri) && _seriesServer[data.title.uri.host]?.name == server.name) {
+          _seriesServer.remove(data.title.uri.host);
+        }
         if (_titleServers[titleKey]?.name == server.name) _titleServers.remove(titleKey);
       }
       if (kDebugMode) debugPrint('Cinema source ${source.host}: ${error is MayaCinemaSourceException ? error.message : error.runtimeType}');
@@ -614,6 +642,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
 
     if (overlap) status.value = 'Finding a working video server…';
     startNext();
+    // Race discovery only. The loop owns a single decoder and its audio.
+    if (paired) startNext();
     try {
       while (!_disposed && running.isNotEmpty) {
         final ready = await Future.any<_MayaCinemaAttemptResult?>([
@@ -645,7 +675,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           if (overlap) preparingBackup = prepareBackup(decoderDone, backupReady, Stopwatch()..start());
           await _resolved(media, backupReady: overlap && !allowSlowerServers ? backupReady.future : null, onPrepared: () {
             if (server != null) {
-              if (serial) {
+              if (multi || source.host == 'cinegram.tv') {
                 _failedIndices.remove(server.index);
                 if (data.episodes.isNotEmpty && audioLabels.length > 1) {
                   _seriesServer[data.title.uri.host] = (name:server.name,at:DateTime.now());
