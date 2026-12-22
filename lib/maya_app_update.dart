@@ -107,6 +107,9 @@ class MayaAppUpdate {
         if (handled != false || _disposed || !context.mounted) return;
       }
       final release = await releaseFuture;
+      // Keep the optional native 1495 upgrade accessible from notifications.
+      if (_loadRelease == null && !fromNotification && release?.build == 1495 &&
+          const int.fromEnvironment('MAYA_APP_BUILD_NUMBER') == 1461) return;
       // The verified Dart backport already includes the 1465 app changes.
       // The 1462 native notification is optional on 1461.
       if (_loadRelease == null && release?.build == 1465 &&

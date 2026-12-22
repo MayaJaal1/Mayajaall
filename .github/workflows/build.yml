@@ -75,8 +75,10 @@ jobs:
         set -euo pipefail
         original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
         resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
-        git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver"
-        git restore --source="$original" -- "$resolver"
+        manifest=android/app/src/main/AndroidManifest.xml
+        git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" ":(exclude)$manifest"
+        git diff --exit-code 92202902dde968cb29d973c7a2677061c5834f7d HEAD -- "$manifest"
+        git restore --source="$original" -- "$resolver" "$manifest"
         echo "MAYA_UPDATE_MODE=shorebird_patch" >> "$GITHUB_ENV"
         echo "MAYA_PATCH_RELEASE=1.8.2+1461" >> "$GITHUB_ENV"
     - name: Check whether Android needs a new OTA base
