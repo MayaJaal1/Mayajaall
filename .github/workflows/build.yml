@@ -560,6 +560,8 @@ jobs:
           sleep "$delay"
         done
         RETRY
+    - name: Verify catalog routing before emulator test
+      run: flutter test test/ghost_catalog_test.dart
     - name: Compile debug APK
       run: bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter build apk --debug
     - name: Verify Ray Gunn native playback and audio
