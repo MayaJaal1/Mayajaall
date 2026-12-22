@@ -224,7 +224,15 @@ class _TdSession {
   }
 }
 
+// Give the decoder the header promptly, then use larger sequential reads.
+int mayaTelegramReadSize(int remaining, int sent, {required bool premiere}) {
+  final limit = !premiere || sent >= 1024 * 1024 ? 1024 * 1024
+      : sent < 256 * 1024 ? 128 * 1024 : 384 * 1024;
+  return min(remaining, limit);
+}
+
 class _TelegramRangeStream {
+  final bool premiere;
   final _TdSession td;
   final int fileId, size;
   final String mime;
@@ -233,7 +241,7 @@ class _TelegramRangeStream {
   HttpServer? _server;
   Future<void> _readQueue = Future<void>.value();
   bool _closed = false;
-  _TelegramRangeStream(this.td, this.fileId, this.size, this.mime) {
+  _TelegramRangeStream(this.td, this.fileId, this.size, this.mime, {this.premiere = false}) {
     td._playingFiles.update(fileId, (count) => count + 1, ifAbsent: () => 1);
   }
 
@@ -286,7 +294,7 @@ class _TelegramRangeStream {
       if (request.method=='HEAD') return;
       var offset=first;
       while (!_closed && offset<=last) {
-        final count=min(1024*1024,last-offset+1);
+        final count=mayaTelegramReadSize(last-offset+1,offset-first,premiere:premiere);
         final previous=_readQueue;
         final gate=Completer<void>();
         _readQueue=gate.future;
@@ -294,9 +302,18 @@ class _TelegramRangeStream {
         try {
           await previous;
           if(_closed)return;
-          await td.request('downloadFile',{
+          final initial = premiere && offset == first;
+          final fields = <String,dynamic>{
             'file_id':fileId,'priority':32,'offset':offset,'limit':count,'synchronous':true,
-          },const Duration(seconds:90));
+          };
+          try {
+            await td.request('downloadFile', fields,
+                Duration(seconds:initial ? 7 : 90));
+          } on TimeoutException {
+            // Only retry a stalled first read, never an access denial.
+            if (!initial || _closed || td.auth != 'authorizationStateReady') rethrow;
+            await td.request('downloadFile', fields, const Duration(seconds:7));
+          }
           if(_closed)return;
           final data=await td.request('readFilePart',{'file_id':fileId,'offset':offset,'count':count});
           final encoded=data['data'];
@@ -3007,7 +3024,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final file=await _telegramPlaybackFile(typed);
     if(!_valid||generation!=_videoOpenGeneration)throw StateError('Session closed');
     final mime=_telegramStreamMime(media);
-    final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
+    final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime,premiere:widget.premiereAds);
     try{
       final url=await range.start();
       if(!_valid||generation!=_videoOpenGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
@@ -3232,7 +3249,11 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     _opening=true;
     try{
       setState((){_status='Checking your channel access…';_premierePreparationError='';_premiereNeedsJoin=false;});
-      if(widget.preparePremiere!=null){
+      final account = widget.premiereAds
+        ? _td.request('getMe',const {},const Duration(seconds:5))
+            .then<int?>((me)=>me['id'] as int?,onError:(Object _) => null)
+        : null;
+    if(widget.preparePremiere!=null){
         final prepared=await widget.preparePremiere!();
         if(!_valid||generation!=_videoOpenGeneration||_td.auth!='authorizationStateReady')return;
         setState((){
@@ -3266,7 +3287,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final file=await _telegramPlaybackFile(typed);
       if(!_valid||generation!=_videoOpenGeneration)return;
       final mime=_telegramStreamMime(media);
-      final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime);
+      final range=_TelegramRangeStream(_td,file['id'] as int,file['size'] as int,mime,premiere:widget.premiereAds);
       _range=range;
       unawaited(_td.request('downloadFile', {'file_id': file['id'], 'priority': 20,
         'offset': 0, 'limit': min(widget.premiereAds ? 2 * 1024 * 1024 : 1024 * 1024, file['size'] as int),
@@ -3284,9 +3305,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       String historySource='';
       if(sourceChat is int&&sourceMessage is int){
         try {
-          final me=await _td.request('getMe',const {},const Duration(seconds:5));
+          final accountId = account != null ? await account :
+              (await _td.request('getMe',const {},const Duration(seconds:5)))['id'];
           if(!_valid||generation!=_videoOpenGeneration||!identical(_range,range))return;
-          if(me['id'] is int)historySource=MayaTelegramUi.historyReference(me['id'] as int,sourceChat,sourceMessage)?.toString()??'';
+          if(accountId is int)historySource=MayaTelegramUi.historyReference(accountId,sourceChat,sourceMessage)?.toString()??'';
         }catch(_){}
       }
       if(!_valid||generation!=_videoOpenGeneration||!identical(_range,range))return;
