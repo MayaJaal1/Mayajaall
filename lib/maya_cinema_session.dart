@@ -300,6 +300,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
       }
 
       final primary = hasOriginal ? trySource(original) : Future.value(false);
+      if (source.host == 'ghostflix.uk') {
+        if (await primary || _disposed) return;
+        throw failure ?? const MayaCinemaSourceException('GhostFlix playback unavailable.');
+      }
       final card = completeCard(original);
       final prepared = <String, Future<MayaCatalogDetail?>>{};
       final preload = backupHosts();
