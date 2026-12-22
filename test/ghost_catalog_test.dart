@@ -4,6 +4,23 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('UK pagination includes the overlapping first list and reaches the last page', () async {
+    final requests=<String>[];
+    final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,
+      requirePlaybackEvidence:true,includeGhostCatalog:true,client:MockClient((request) async {
+        if(request.url.host!='ghostflix.uk') return http.Response('<form action="/catalog"></form>',200);
+        final type=request.url.pathSegments[2];
+        final n=request.url.queryParameters['page'];
+        requests.add('$type/$n');
+        return http.Response('{"total_pages":500,"results":[{"id":$n,"title":"Test $n","media_type":"$type","playable":true}]}',200);
+      }));
+    final second=await repo.page(page:2,force:true);
+    expect(second.items.where((x)=>x.uri.host=='ghostflix.uk').length,4);
+    expect(second.nextPage,3);
+    final last=await repo.page(page:500,force:true);
+    expect(last.nextPage,isNull);
+    expect(requests,unorderedEquals(['movie/1','tv/1','movie/2','tv/2','movie/500','tv/500']));
+  });
   test('UK feed reads JSON and deduplicates identical watch URLs', () async {
     final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,
       requirePlaybackEvidence:true,includeGhostCatalog:true,client:MockClient((request) async {

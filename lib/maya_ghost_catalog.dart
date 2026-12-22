@@ -270,20 +270,24 @@ Future<MayaCatalogPage> _ghostUkPage(MayaCatalogKind kind,String query,int page,
     more = titles.isNotEmpty;
   } else {
     final search = query.trim().isNotEmpty;
-    final number = search?page:page-1;
+    // The first popular page can be entirely present on Home. Include it
+    // with page two so the first scroll still reaches new titles.
+    final numbers = !search && page == 2 ? [1, 2] : [page];
     final paths = search?['/api/search']:[
       if (kind != MayaCatalogKind.series) '/api/list/movie/popular',
       if (kind != MayaCatalogKind.movies) '/api/list/tv/popular',
     ];
-    final pages = await Future.wait(paths.map((path) async {
-      try {
-        return jsonDecode(await read(path,{'page':'$number',if(search)'q':query.trim()})) as Map;
-      } catch (_) { return null; }
-    }));
+    final pages = await Future.wait([
+      for (final number in numbers)
+        for (final path in paths)
+          read(path,{'page':'$number',if(search)'q':query.trim()})
+              .then<Map?>((body) => jsonDecode(body) as Map)
+              .catchError((Object _) => null),
+    ]);
     if (pages.every((p)=>p==null)) throw const MayaCatalogException('GhostFlix feed unavailable.');
     for (final data in pages.whereType<Map>()) {
       for (final item in data['results'] as List) { add(item); }
-      if ((int.tryParse(_value(data['total_pages']))??0)>number) more=true;
+      if ((int.tryParse(_value(data['total_pages']))??0)>page) more=true;
     }
   }
   return MayaCatalogPage(items:titles.values.toList(),page:page,nextPage:more?page+1:null);
