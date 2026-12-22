@@ -27,6 +27,11 @@ void main() {
     final detail=MayaCatalogProviders.parseDetail(shell,uri);
     expect(detail.servers,isEmpty);
     expect(detail.browserPlayback,isFalse);
+    const app = '<meta property="og:url" content="https://ghostflix.uk/watch/movie/940009">'
+        '<meta property="og:title" content="Ray Gunn (2026) · GhostFlix">'
+        '<main id="main"></main><script src="/app.js?v=1"></script>';
+    expect(MayaCatalogProviders.parseDetail(app,uri).browserPlayback,isTrue);
+    expect(MayaCatalogProviders.parseDetail(app,uri.replace(path:'/watch/movie/2')).browserPlayback,isFalse);
     expect(MayaCatalogProviders.parseDetail('$shell<a href="/watch/movie/940009">Play</a>',uri).browserPlayback,isTrue);
   });
   test('GhostFlix UK keeps watch links on the listing origin', () {

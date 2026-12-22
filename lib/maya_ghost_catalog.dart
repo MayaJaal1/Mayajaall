@@ -217,7 +217,13 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
     doc.querySelector('main[data-year],h1[data-year]')?.attributes['data-year'],
     doc.querySelector('time[datetime]')?.attributes['datetime']].join(' ');
   final play = doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique),button[aria-label="Play"],button[title="Play Movie"],button[data-action="play"]');
-  final canStart = (page.host == 'ghostflix.uk' && doc.querySelectorAll('a[href]').any((a) =>
+  // The UK watch document loads its player after JavaScript starts.
+  // Only allow a browser attempt for the matching public title shell.
+  final watchShell = page.host == 'ghostflix.uk' &&
+      RegExp(r'^/watch/(movie|tv)/[0-9]+$').hasMatch(page.path) &&
+      meta('og:url') == page.origin + page.path &&
+      doc.querySelector('main#main') != null && doc.querySelector('script[src^="/app.js"]') != null;
+  final canStart = watchShell || (page.host == 'ghostflix.uk' && doc.querySelectorAll('a[href]').any((a) =>
       _ghostUrl(page,a.attributes['href']) == page && _clean(a.text).toLowerCase() == 'play')) || play != null || doc.querySelectorAll('main button').any((el) =>
       RegExp(r'^(play|play movie|watch now)$',caseSensitive:false).hasMatch(_clean(el.text)));
   return MayaCatalogDetail(title:MayaCatalogTitle(uri:page,title:title,poster:poster,
