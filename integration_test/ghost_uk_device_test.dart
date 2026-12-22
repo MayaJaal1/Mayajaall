@@ -27,6 +27,7 @@ void main() {
   });
   const multimovies = false;
   final cases = {
+    'GhostFlix Ray Gunn':'https://ghostflix.uk/watch/movie/940009',
     'GhostFlix 3 Idiots':'https://ghostflix.uk/watch/movie/20453',
     'GhostFlix Dangal':'https://ghostflix.uk/watch/movie/360814',
     'GhostFlix Drishyam':'https://ghostflix.uk/watch/movie/352173',

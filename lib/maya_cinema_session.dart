@@ -809,7 +809,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           ? 32 : page.host=='cinegram.tv' ? (checking || allowSlowerServers ? 104 : 52) : _multi(data.title.uri) && _requestedLabel.isEmpty
           ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
               ? 88 : const [56, 20, 64, 36][rank]))
-          : (quick && !allowSlowerServers && !checking ? 44 : 72);
+          : page.host == 'ghostflix.uk' ? 160 : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
       }
