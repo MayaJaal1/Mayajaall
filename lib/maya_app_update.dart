@@ -64,6 +64,16 @@ class MayaUpdateRelease {
   }
 }
 
+Future<void> _deferApkReminder(int build) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('maya_apk_later_$build',
+        DateTime.now().add(const Duration(days: 7)).millisecondsSinceEpoch);
+  } catch (_) {
+    // Dismissal still works if local storage is unavailable.
+  }
+}
+
 class MayaAppUpdate {
   MayaAppUpdate({Future<MayaUpdateRelease?> Function()? loadRelease,
       Duration checkDelay = const Duration(seconds: 2)})
@@ -103,6 +113,17 @@ class MayaAppUpdate {
           const int.fromEnvironment('MAYA_APP_BUILD_NUMBER') == 1461) return;
       if (release == null || _disposed || !context.mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      if (_loadRelease == null && !fromNotification) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final until = prefs.getInt('maya_apk_later_${release.build}') ?? 0;
+          if (until > DateTime.now().millisecondsSinceEpoch) return;
+        } catch (_) {
+          // Storage failure must not prevent access to an upgrade.
+        }
+      }
+      if (_disposed || !context.mounted ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -121,7 +142,10 @@ class MayaAppUpdate {
   }) async {
     try {
       final updater = ShorebirdUpdater();
-      if (!updater.isAvailable) return false;
+      if (!updater.isAvailable) {
+        final release = await releaseFuture;
+        return installedBuild != null && release?.equivalentBuild == installedBuild;
+      }
       final current = (await updater.readCurrentPatch()
           .timeout(const Duration(seconds: 5)))?.number ?? 0;
       final next = (await updater.readNextPatch()
@@ -497,7 +521,10 @@ class _MayaUpdateDialogState extends State<_MayaUpdateDialog> with WidgetsBindin
                     textStyle: _style(15, FontWeight.w700)),
                 ),
                 const SizedBox(height: 4),
-                TextButton(onPressed: busy ? null : () => Navigator.pop(context),
+                TextButton(onPressed: busy ? null : () {
+                  unawaited(_deferApkReminder(release.build));
+                  Navigator.pop(context);
+                },
                   style: TextButton.styleFrom(foregroundColor: const Color(0xFFB9C8BF), minimumSize: const Size.fromHeight(43),
                     textStyle: _style(13, FontWeight.w600)),
                   child: const Text('Remind Me Later')),
