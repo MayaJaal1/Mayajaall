@@ -37,6 +37,7 @@ class MayaCatalogSource {
   ));
 
   static const networks = <String, String>{
+    'k-drama': 'K-Drama', 'mx-player': 'MX Player',
     'netflix': 'Netflix', 'disney-hotstar': 'Jio Hotstar',
     'jio-ott': 'Jio OTT', 'zee-5': 'ZEE5',
     'sony-liv': 'Sony LIV', 'amazon-prime': 'Prime Video',
@@ -307,6 +308,24 @@ class MayaCatalogParser {
       if (MayaCatalogSource.sameOrigin(nextUri, uri) &&
           nextUri.path == '/catalog' && number != null && number > current) {
         next = number;
+      }
+    }
+    if (next == null && current < 100000) {
+      final nav = doc.querySelector('nav[aria-label="Catalog pages"]');
+      if (nav != null) {
+        for (final anchor in nav.querySelectorAll('a[href]')) {
+          final link = Uri.tryParse(anchor.attributes['href']!);
+          if (link == null) continue;
+          final target = uri.resolveUri(link);
+          if (!MayaCatalogSource.sameOrigin(target, uri) ||
+              target.path != '/catalog' ||
+              int.tryParse(target.queryParameters['page'] ?? '') != current + 1) continue;
+          if (const ['provider', 'type', 'genre', 'q'].any((key) =>
+              target.queryParameters.containsKey(key) &&
+              target.queryParameters[key] != uri.queryParameters[key])) continue;
+          next = current + 1;
+          break;
+        }
       }
     }
     final totalMatch = RegExp(r'([\d,]+)\s+matching titles').firstMatch(body);

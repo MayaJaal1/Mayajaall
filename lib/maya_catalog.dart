@@ -318,7 +318,15 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
         setState(() => _error = 'Could not load more titles. Tap Retry to continue.');
       }
     } finally {
-      if (mounted && generation == _generation) setState(() => _more = false);
+      if (mounted && generation == _generation) {
+        setState(() => _more = false);
+        if (_next != null && _next != next && _error.isEmpty &&
+            _items.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && generation == _generation) _nearEnd();
+          });
+        }
+      }
     }
   }
   @override

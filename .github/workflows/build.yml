@@ -46,8 +46,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      # Automatic updates publish only incremental patches.
-      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && 'shorebird_patch') || 'apk' }}
+      # Only the catalog release from this exact parent also publishes a website APK.
+      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && (github.event.before == '1b50bbc29a40849c17e2ca86286bf337f818322f' && 'dual' || 'shorebird_patch')) || 'apk' }}
       MAYA_PATCH_RELEASE: ${{ inputs.patch_release || '' }}
       MAYA_PATCH_TRACK: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && 'stable') || inputs.patch_track) || 'staging' }}
     steps:
