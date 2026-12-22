@@ -710,7 +710,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
         : mayaCinemaObserverScript;
     final id = await bridge.invokeMethod<int>('open', {
       'source': page.toString(), 'prepareScript': mayaCinemaPlayerScript(page, server?.index),
-      'observerScript': observer.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
+      'observerScript': observer.replaceFirst('window.__mayaCinemaObserved = true;', 
+          "if(location.hostname!== 'ghostflix.uk' && location.hostname!== '"+(qaSource=='CineSrc'?'cinesrc.st':'embed.vidrift.net')+"')return; window.__mayaCinemaObserved = true;").replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
         .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
         .replaceFirst("const requestedLabel = '';",'const requestedLabel = ${jsonEncode(_requestedLabel)};')
         .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage.isEmpty && (_multi(data.title.uri) || const {'7reels.cc','cinegram.tv'}.contains(page.host)) ? 'hi' : audioLanguage)};') +

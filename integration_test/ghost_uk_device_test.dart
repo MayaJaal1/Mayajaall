@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:mayajaal/maya_catalog_player_script.dart' show qaSource;
 import 'live_wait.dart';
 import 'dart:convert';
 import 'package:better_player/better_player.dart';
@@ -32,15 +33,16 @@ void main() {
     'GhostFlix Dangal':'https://ghostflix.uk/watch/movie/360814',
     'GhostFlix Drishyam':'https://ghostflix.uk/watch/movie/352173',
   };
-  for (final entry in cases.entries) {
+  for (final server in ['CineSrc','Vidrift']) for (final entry in cases.entries) {
     testWidgets(
-      'report playback and audio for ${entry.key}',
+      '$server playback and audio for ${entry.key}',
       (tester) async {
         await tester.pumpWidget(
           const MaterialApp(
             home: Scaffold(body: Text('Checking video source')),
           ),
         );
+        qaSource=server;
         final source = Uri.parse(entry.value);
         final session = MayaCinemaSession.prepare(
           source,
@@ -60,7 +62,7 @@ void main() {
         stage();
         BetterPlayerController? controller;
         final result = <String, dynamic>{
-          'name': entry.key,
+          'name': entry.key, 'server':server,
           'source': entry.value,
           'status': 'unavailable',
         };

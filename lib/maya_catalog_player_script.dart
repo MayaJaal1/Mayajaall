@@ -3,7 +3,9 @@ import 'maya_catalog_data.dart' show MayaCatalogProviders;
 
 /// Adapt the source's normal playback controls to the app's full-screen surface.
 /// The source page stays loaded, preserving its normal iframe origin and session.
+String qaSource = 'CineSrc';
 String mayaCinemaPlayerScript(Uri source, int? serverIndex) => _playerScript
+    .replaceAll('__QA_SOURCE__', jsonEncode(qaSource))
     .replaceFirst('__SEVEN_NAMES__', jsonEncode(MayaCatalogProviders.sevenServers))
     .replaceAll('__MAYA_ORIGIN__', jsonEncode(source.origin))
     .replaceAll('__MAYA_SEASON__', (int.tryParse(source.queryParameters['season']??source.queryParameters['s']??'')??1).toString())
@@ -35,6 +37,20 @@ const _playerScript = r'''
 (() => {
   if (location.origin !== __MAYA_ORIGIN__) return JSON.stringify({ready:false});
   if (location.hostname === 'ghostflix.uk') {
+    if (!window.__qaPick) {
+      let turns=0;
+      const choose=()=>{
+        const select=document.querySelector('select[data-srcsel]');
+        if(!select || !select.onchange)return;
+        const option=Array.from(select.options).find(o=>o.textContent.trim().split(' ')[0]===__QA_SOURCE__);
+        if(option && option.value!==select.value){
+          select.value=option.value;
+          select.dispatchEvent(new Event('change',{bubbles:true}));
+        }
+      };
+      window.__qaPick=setInterval(()=>{choose();if(++turns>450)clearInterval(window.__qaPick);},100);
+      choose();
+    }
     const active = () => !!document.querySelector('main video:not(.wm-vid)[src],.player video[src],.player iframe[src]:not([src="about:blank"]),iframe[allowfullscreen][src]:not([src="about:blank"])');
     if (!active() && !window.__mayaSourcePlayRequested) {
       const control = Array.from(document.querySelectorAll('main a[href],main button')).find(el =>
