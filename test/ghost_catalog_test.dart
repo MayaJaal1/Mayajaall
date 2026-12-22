@@ -4,6 +4,31 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('UK feed reads JSON and deduplicates identical watch URLs', () async {
+    final repo=MayaCatalogRepository(persist:false,includeAdditionalSources:true,
+      requirePlaybackEvidence:true,includeGhostCatalog:true,client:MockClient((request) async {
+        if(request.url.host!='ghostflix.uk') return http.Response('No results',200);
+        expect(request.url.path,'/api/home');
+        expect(request.headers['Accept'],'application/json');
+        return http.Response('''{"rows":[{"items":[
+          {"id":940009,"media_type":"movie","title":"Ray Gunn","playable":true},
+          {"id":940009,"media_type":"movie","title":"Ray Gunn","playable":true},
+          {"id":1,"media_type":"tv","title":"Unavailable","playable":false}
+        ]}]}''',200);
+      }));
+    final pages=await repo.watchPage(force:true).toList();
+    final cards=pages.last.items.where((item)=>item.uri.host=='ghostflix.uk');
+    expect(cards.single.uri.path,'/watch/movie/940009');
+  });
+
+  test('GhostFlix branding cannot establish playback', () {
+    final uri=Uri.parse('https://ghostflix.uk/watch/movie/940009');
+    const shell='<main><h1>Ray Gunn</h1><video class="wm-vid" src="/brand/logo.mp4"></video></main>';
+    final detail=MayaCatalogProviders.parseDetail(shell,uri);
+    expect(detail.servers,isEmpty);
+    expect(detail.browserPlayback,isFalse);
+    expect(MayaCatalogProviders.parseDetail('$shell<a href="/watch/movie/940009">Play</a>',uri).browserPlayback,isTrue);
+  });
   test('GhostFlix UK keeps watch links on the listing origin', () {
     final page = MayaCatalogProviders.parsePage("""
       <a href="/watch/movie/940009"><img alt="Ray Gunn" src="/poster.jpg"></a>

@@ -518,7 +518,11 @@ extension MayaCinegramListing on MayaCatalogRepository {
 
 extension _MayaCatalogFederation on MayaCatalogRepository {
   Future<MayaCatalogPage> _providerPage(MayaCatalogProvider provider, MayaCatalogKind kind, String query, int page) async {
-    if ((_ghostHost == provider.host || provider.host == 'ghostflix.uk')) {
+    if (provider.host == 'ghostflix.uk') {
+      return _ghostUkPage(kind,query,page,(path,params) =>
+        _get(Uri.https(provider.host,path,params),expectedOrigin:provider.origin));
+    }
+    if (provider.host == _ghostHost) {
       return _ghostIndex.load(provider.origin,kind,query,page,
         (address) => _get(address,expectedOrigin:provider.origin));
     }

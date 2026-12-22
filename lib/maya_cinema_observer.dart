@@ -55,6 +55,7 @@ const mayaCinemaObserverScript = r'''
   const note = (raw, type = '', role = '') => {
     try {
       const u = new URL(raw, location.href);
+      if (u.hostname === 'ghostflix.uk' && u.pathname.startsWith('/brand/')) return;
       if (u.protocol !== 'https:' || u.username || u.password || u.hash) return;
       if (/(^|[/_.-])(ads?|vast|preroll|doubleclick)([/_.-]|$)/i.test(u.pathname)) return;
       let format = /\.m3u8$/i.test(u.pathname) || /mpegurl/i.test(type) ? 'hls' :

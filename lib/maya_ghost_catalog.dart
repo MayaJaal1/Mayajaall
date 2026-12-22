@@ -71,11 +71,13 @@ bool _ghostDenied(dom.Document doc) {
 bool _ghostNeedsRender(String source) {
   final doc=html.parse(source);
   if (_ghostDenied(doc)) return false;
+  doc.querySelectorAll('video.wm-vid').forEach((node) => node.remove());
   for (final el in doc.querySelectorAll('video[src],video source[src],iframe[src],meta[property="og:video"],a[download]')) {
     final raw = (el.attributes['src'] ?? el.attributes['content'] ?? el.attributes['href'] ?? '').trim();
     if (raw.isNotEmpty && !raw.startsWith('#') && !raw.startsWith('about:') &&
         !raw.startsWith('blob:') && !raw.startsWith('data:')) return false;
   }
+  if (doc.querySelector('main#main') != null && doc.querySelector('script[src^="/app.js"]') != null) return true;
   return doc.querySelector('#root,#__next,#app,[data-reactroot],script[type="module"][src]')!=null;
 }
 
@@ -111,6 +113,9 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
   String meta(String property)=>_clean(doc.querySelector('meta[property="$property"]')?.attributes['content']);
   String label(String css)=>_clean(doc.querySelector(css)?.text);
   if (_ghostDenied(doc)) throw const MayaCatalogException('GhostFlix denied access.');
+  if (page.host == 'ghostflix.uk') {
+    doc.querySelectorAll('video.wm-vid').forEach((node) => node.remove());
+  }
   // Only accept structured metadata for this title, never a recommended item.
   final heading = _clean(doc.querySelector('main h1,h1,.movie-title')?.text);
   final publishedTitle = heading.isEmpty ? meta('og:title') : heading;
@@ -122,13 +127,13 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
       final name = _clean(_value(row['name']));
       if (name.isEmpty || (publishedTitle.isNotEmpty &&
           MayaCatalogLibrary.name(name) != MayaCatalogLibrary.name(_ghostName(publishedTitle)
-              .replaceFirst(RegExp(r'\s*[-|]\s*Ghostflix.*$',caseSensitive:false),'')))) continue;
+              .replaceFirst(RegExp(r'\s*[-|·]\s*Ghostflix.*$',caseSensitive:false),'')))) continue;
       schema = row;
       break;
     } on FormatException { continue; }
   }
   final title = _ghostName(publishedTitle.isEmpty ? _value(schema['name']) : publishedTitle)
-      .replaceFirst(RegExp(r'\s*[-|]\s*Ghostflix.*$',caseSensitive:false),'');
+      .replaceFirst(RegExp(r'\s*[-|·]\s*Ghostflix.*$',caseSensitive:false),'');
   if (title.isEmpty || RegExp(r'access denied|forbidden|verify you are human',caseSensitive:false).hasMatch(title)) {
     throw const MayaCatalogException('GhostFlix title unavailable.');
   }
@@ -212,7 +217,8 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
     doc.querySelector('main[data-year],h1[data-year]')?.attributes['data-year'],
     doc.querySelector('time[datetime]')?.attributes['datetime']].join(' ');
   final play = doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique),button[aria-label="Play"],button[title="Play Movie"],button[data-action="play"]');
-  final canStart = play != null || doc.querySelectorAll('main button').any((el) =>
+  final canStart = (page.host == 'ghostflix.uk' && doc.querySelectorAll('a[href]').any((a) =>
+      _ghostUrl(page,a.attributes['href']) == page && _clean(a.text).toLowerCase() == 'play')) || play != null || doc.querySelectorAll('main button').any((el) =>
       RegExp(r'^(play|play movie|watch now)$',caseSensitive:false).hasMatch(_clean(el.text)));
   return MayaCatalogDetail(title:MayaCatalogTitle(uri:page,title:title,poster:poster,
     year:RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(title+' '+label('.year,.release-date')+' '+published)?.group(0)??'',
@@ -225,4 +231,54 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
     selectedSeason:int.tryParse(page.queryParameters['season']??'') ?? (seasons.isEmpty?1:seasons.first),
     externalId:RegExp(r'^\d{1,10}$').hasMatch(tmdb)?tmdb:'',
     browserPlayback:canStart);
+}
+
+Future<MayaCatalogPage> _ghostUkPage(MayaCatalogKind kind,String query,int page,
+    Future<String> Function(String,Map<String,String>) read) async {
+  final titles = <Uri,MayaCatalogTitle>{};
+  var more = false;
+  void add(dynamic item) {
+    if (item is! Map || item['adult'] == true || item['playable'] != true) return;
+    final type = item['media_type'];
+    final id = item['id'];
+    if (id is! int || id < 1 || (type != 'movie' && type != 'tv')) return;
+    final name = _clean(_value(item['title']));
+    if (name.isEmpty || RegExp(r'18\+|\b(?:adult|xxx|nc-17)\b',caseSensitive:false).hasMatch(name)) return;
+    final movie = type == 'movie';
+    final anime = item['lang']=='ja' && item['genre_ids'] is List && (item['genre_ids'] as List).contains(16);
+    if ((kind == MayaCatalogKind.movies && !movie) || (kind == MayaCatalogKind.series && movie) ||
+        (kind == MayaCatalogKind.anime && !anime)) return;
+    final uri = Uri.https('ghostflix.uk','/watch/$type/$id');
+    final poster = _value(item['poster']);
+    titles[uri] = MayaCatalogTitle(uri:uri,title:name,year:_value(item['year']),
+      poster:RegExp(r'^https://image\.tmdb\.org/t/p/w\d+/[\w-]+\.(jpg|png|webp)$').hasMatch(poster)?poster:'',
+      kind:movie?MayaCatalogKind.movies:MayaCatalogKind.series,isAnime:anime);
+  }
+  if (query.trim().isEmpty && page == 1) {
+    final data = jsonDecode(await read('/api/home',const {}));
+    for (final row in data['rows'] as List) {
+      if (row is Map && row['items'] is List) {
+        for (final item in row['items']) { add(item); }
+      }
+    }
+    more = titles.isNotEmpty;
+  } else {
+    final search = query.trim().isNotEmpty;
+    final number = search?page:page-1;
+    final paths = search?['/api/search']:[
+      if (kind != MayaCatalogKind.series) '/api/list/movie/popular',
+      if (kind != MayaCatalogKind.movies) '/api/list/tv/popular',
+    ];
+    final pages = await Future.wait(paths.map((path) async {
+      try {
+        return jsonDecode(await read(path,{'page':'$number',if(search)'q':query.trim()})) as Map;
+      } catch (_) { return null; }
+    }));
+    if (pages.every((p)=>p==null)) throw const MayaCatalogException('GhostFlix feed unavailable.');
+    for (final data in pages.whereType<Map>()) {
+      for (final item in data['results'] as List) { add(item); }
+      if ((int.tryParse(_value(data['total_pages']))??0)>number) more=true;
+    }
+  }
+  return MayaCatalogPage(items:titles.values.toList(),page:page,nextPage:more?page+1:null);
 }
