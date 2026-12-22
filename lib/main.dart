@@ -17973,6 +17973,7 @@ class MayaDownloads {
     String thumbnail = '',
     Map<String, String> headers = const {},
     String verifiedFormat = '',
+    bool allowCompleteRange = false,
   }) async {
     final id = DateTime.now().microsecondsSinceEpoch.toString();
     // Preserve Hindi and other Unicode titles; remove path/control characters.
@@ -18019,10 +18020,13 @@ class MayaDownloads {
           (mime == 'application/octet-stream' || mime == 'binary/octet-stream'
             ? _fileExtension(source) ?? _fileExtension(Uri(path:name)) ??
               (const {'mp4','mkv','webm'}.contains(verifiedFormat) ? '.$verifiedFormat' : null) : null);
-        if (response.statusCode != HttpStatus.ok || extension == null || source.path.toLowerCase().endsWith('.m3u8')) {
+        final rangeLength = allowCompleteRange && response.statusCode == HttpStatus.partialContent
+            ? MayaCinemaProbe.completeRangeLength(response.headers.value('content-range'), response.contentLength)
+            : null;
+        if ((response.statusCode != HttpStatus.ok && rangeLength == null) || extension == null || source.path.toLowerCase().endsWith('.m3u8')) {
           throw const FormatException('This link does not return a supported file.');
         }
-        expected = response.contentLength;
+        expected = rangeLength ?? response.contentLength;
         sink = partial.openWrite();
         await for (final chunk in response.timeout(const Duration(seconds:30))) {
           sink.add(chunk); received += chunk.length;
