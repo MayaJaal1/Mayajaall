@@ -4,6 +4,13 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('GhostFlix UK keeps watch links on the listing origin', () {
+    final page = MayaCatalogProviders.parsePage("""
+      <a href="/watch/movie/940009"><img alt="Ray Gunn" src="/poster.jpg"></a>
+      <a href="https://ghostflix.st/movie/1">Other domain</a>
+    """, Uri.parse('https://ghostflix.uk/'), kind: MayaCatalogKind.movies, page: 1);
+    expect(page.items.single.uri.toString(), 'https://ghostflix.uk/watch/movie/940009');
+  });
   final home = Uri.parse('https://ghostflix.st/');
   test('GhostFlix preserves poster order, public links and real pagination', () {
     final page = MayaCatalogProviders.parsePage('''

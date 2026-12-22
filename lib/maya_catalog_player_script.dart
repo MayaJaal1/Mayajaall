@@ -138,7 +138,7 @@ const _playerScript = r'''
     }
     if (!window.__mayaSourcePlayRequested) {
       const button = document.querySelector('.video-play-button,button[aria-label="Play"],button[title="Play Movie"]') ||
-        (location.hostname === 'ghostflix.st' && (document.querySelector('button[data-action="play"]') ||
+        ((location.hostname === 'ghostflix.st' || location.hostname === 'ghostflix.uk') && (document.querySelector('button[data-action="play"]') ||
           Array.from(document.querySelectorAll('main button')).find(el =>
             /^(play|play movie|watch now)$/i.test((el.textContent || '').trim()))));
       if (button) { window.__mayaSourcePlayRequested = true; button.click(); }

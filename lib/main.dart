@@ -8068,7 +8068,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   String _videoSize = '';
   String _previewQuality='',_previewDuration='',_previewLanguage='';
-  bool get _ghostPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'ghostflix.st';
+  bool get _ghostPreview => _isCinema && const {'ghostflix.st', 'ghostflix.uk'}.contains(Uri.tryParse(widget.targetUrl)?.host);
   final _noCinegramChallenge = ValueNotifier(false);
   bool _checkingCinegram = false;
 
@@ -13112,7 +13112,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final session = _cinemaSession;
       final media = session?.resolved;
       setState(() {
-        if (session != null && (session.detail?.title.uri.host == '7reels.cc' || session.source.host == 'ghostflix.st')) {
+        if (session != null && (session.detail?.title.uri.host == '7reels.cc' || (session.source.host == 'ghostflix.st' || session.source.host == 'ghostflix.uk'))) {
           if (tracks.isNotEmpty) _cinemaAudioSummary = _sevenAudioText(tracks, session.audioLabels);
         } else {
           _cinemaAudioSummary = _cinemaAudioText(tracks, session?.audioLabels ?? const []);
@@ -14468,7 +14468,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         _playbackFormat = media.format;
         _sourceDuration = media.duration;
         _videoSize = _cinemaSizeText(media,session.previewController);
-        _cinemaAudioSummary = resolvedSource?.host == '7reels.cc' || session.source.host == 'ghostflix.st'
+        _cinemaAudioSummary = resolvedSource?.host == '7reels.cc' || (session.source.host == 'ghostflix.st' || session.source.host == 'ghostflix.uk')
             ? _sevenAudioText(session.preparedTracks, session.audioLabels) : '';
         bufferedCinema = await session.takeController();
         if (!mounted || attempt != _playbackAttempt) { bufferedCinema?.dispose(forceDispose:true); return; }

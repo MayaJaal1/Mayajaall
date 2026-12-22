@@ -35,7 +35,7 @@ class _GhostIndex {
   final _pending = <Uri,Future<String>>{};
   Future<MayaCatalogPage> load(Uri origin,MayaCatalogKind kind,String query,int page,
       Future<String> Function(Uri) read) async {
-    final key = kind.name + '|' + query.toLowerCase();
+    final key = origin.host + '|' + kind.name + '|' + query.toLowerCase();
     if (!_paths.containsKey(key) && _paths.length >= 24) _paths.remove(_paths.keys.first);
     final path = _paths.putIfAbsent(key,()=>[origin.replace(path:'/')]);
     if (page < 1 || page > path.length) return MayaCatalogPage(items:const [],page:page);
@@ -83,7 +83,7 @@ MayaCatalogPage _ghostPage(dom.Document doc,Uri base,MayaCatalogKind kind,int pa
   final titles = <Uri,MayaCatalogTitle>{};
   for (final link in doc.querySelectorAll('a[href]')) {
     final uri = _ghostUrl(base,link.attributes['href']);
-    if (uri == null || uri.host != _ghostHost || !MayaCatalogProviders.isTitle(uri) ||
+    if (uri == null || !MayaCatalogSource.sameOrigin(uri,base) || !MayaCatalogProviders.isTitle(uri) ||
         _ghostRestricted(link)) continue;
     final image = link.querySelector('img');
     final name = _ghostName(link.querySelector('.title,h2,h3,h4,h5')?.text ??

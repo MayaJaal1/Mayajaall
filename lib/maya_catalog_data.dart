@@ -457,7 +457,7 @@ class MayaCatalogRepository {
           requirePlaybackEvidence: requirePlaybackEvidence, includeGhostCatalog: includeGhostCatalog, includeSevenReels: includeSevenReels, includeCinegram:includeCinegram);
 
   Iterable<MayaCatalogProvider> get discoveryProviders => additionalSources
-      ? MayaCatalogProviders.all.where((source) => (includeCinegram && source.host=='cinegram.tv') || (includeSevenReels && source.host == '7reels.cc') || (includeGhostCatalog && source.host == _ghostHost) || !requirePlaybackEvidence ||
+      ? MayaCatalogProviders.all.where((source) => (includeCinegram && source.host=='cinegram.tv') || (includeSevenReels && source.host == '7reels.cc') || (includeGhostCatalog && (_ghostHost == source.host || source.host == 'ghostflix.uk')) || !requirePlaybackEvidence ||
           MayaPlaybackSources.hasRecentStarts(MayaCatalogSource.siteHost(source.host)))
       : const [];
 
