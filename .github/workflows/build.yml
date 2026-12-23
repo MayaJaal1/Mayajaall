@@ -941,7 +941,7 @@ jobs:
           original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
           resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
           manifest=android/app/src/main/AndroidManifest.xml
-          if [[ ( "${MAYA_OTA_LATEST:-}" == 1.8.2+1465 || ( "${MAYA_OTA_LATEST:-}" == 1.8.2+1495 && "${GITHUB_EVENT_NAME}" == push && "${{ github.event.before }}" == 9e6ba5eccd21265ed5838691fbcf6b52649a6f40 ) ) && " $bases " != *" 1.8.2+1461 "* ]]; then
+          if [[ ( "${MAYA_OTA_LATEST:-}" == 1.8.2+1465 || ( "${MAYA_OTA_LATEST:-}" == 1.8.2+1495 && "${GITHUB_EVENT_NAME}" == push && "${{ github.event.before }}" == 0bf40834340e46bb74e460701fc94a656df4a609 ) ) && " $bases " != *" 1.8.2+1461 "* ]]; then
             bases="$bases 1.8.2+1461"
           fi
           cp "$manifest" "$RUNNER_TEMP/maya-current-manifest.xml"
