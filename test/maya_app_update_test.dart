@@ -7,6 +7,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_app_update.dart';
 
 void main() {
+  test("Patch label distinguishes applied, pending and base", () {
+    expect(mayaPatchLabel(0, 0), contains("No active patch"));
+    expect(mayaPatchLabel(5, 5), "Active patch #5");
+    expect(mayaPatchLabel(5, 6), contains("Patch #6 ready to apply"));
+    expect(mayaPatchLabel(5, 0), "Active patch #5");
+  });
   Map<String, dynamic> release() => {
     'tag_name': 'v1.8.1-1000',
     'body': '- Updated playback\n- New interface',

@@ -669,3 +669,72 @@ class _MayaSmartPatchDialogState extends State<_MayaSmartPatchDialog> {
     ));
   }
 }
+
+String mayaPatchLabel(int current, int next) {
+  final active = current > 0 ? 'Active patch #$current' : 'Base app · No active patch';
+  return next > 0 && next != current ? '$active\nPatch #$next ready to apply' : active;
+}
+
+class MayaPatchStatus extends StatefulWidget {
+  const MayaPatchStatus({super.key});
+  @override
+  State<MayaPatchStatus> createState() => _MayaPatchStatusState();
+}
+
+class _MayaPatchStatusState extends State<MayaPatchStatus> {
+  String label = '', message = '';
+  bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(refresh(false));
+  }
+
+  Future<void> refresh(bool online) async {
+    if (busy) return;
+    setState(() { busy = true; message = ''; });
+    try {
+      final updater = ShorebirdUpdater();
+      if (!updater.isAvailable) {
+        message = 'Smart updates unavailable on this installation.';
+        return;
+      }
+      Future<bool> readLocal() async {
+        const limit = Duration(seconds: 5);
+        final active = (await updater.readCurrentPatch().timeout(limit))?.number ?? 0;
+        final next = (await updater.readNextPatch().timeout(limit))?.number ?? 0;
+        label = mayaPatchLabel(active, next);
+        return next > 0 && next != active;
+      }
+      final pending = await readLocal();
+      if (!online || !mounted) return;
+      final status = pending ? UpdateStatus.restartRequired :
+          await updater.checkForUpdate().timeout(const Duration(seconds: 15));
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (status == UpdateStatus.outdated || status == UpdateStatus.restartRequired) {
+        await showDialog<void>(context: context, barrierDismissible: false,
+          builder: (_) => _MayaSmartPatchDialog(updater: updater,
+            downloaded: status == UpdateStatus.restartRequired));
+        if (mounted) await readLocal();
+      } else {
+        message = status == UpdateStatus.upToDate
+            ? 'No new patch for this build.' : 'Smart updates unavailable.';
+      }
+    } catch (_) {
+      message = 'Could not check updates. Please retry.';
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(children: [
+    if (label.isNotEmpty) Text(label, textAlign: TextAlign.center,
+      style: const TextStyle(color: _mint)),
+    if (message.isNotEmpty) Text(message, textAlign: TextAlign.center,
+      style: const TextStyle(color: Colors.white70)),
+    TextButton(onPressed: busy ? null : () => refresh(true),
+      child: Text(busy ? 'Checking…' : 'Check for updates')),
+  ]);
+}

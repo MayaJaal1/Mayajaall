@@ -6887,6 +6887,7 @@ class _MoreDrawerState extends State<MoreDrawer> with TickerProviderStateMixin {
             children: [TextSpan(text: 'Maya'), TextSpan(text: 'Jaal', style: TextStyle(color: AppThemes.kGreen))])),
           const SizedBox(height: 8),
           const Text('Android • Build $kAppCurrentVersionCode', style: TextStyle(color: Color(0xFFA0B0A7), fontSize: 14)),
+          const MayaPatchStatus(),
           const SizedBox(height: 16),
           const Text('Video streaming, sharing and creator tools in one place.', textAlign: TextAlign.center,
             style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.5)),
