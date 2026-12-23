@@ -162,6 +162,15 @@ class MayaCinemaSourceException implements Exception {
 /// Check the bytes returned to the native client, rather than trusting a URL
 /// extension or a browser event. Cancel the response after a small prefix.
 class MayaCinemaProbe {
+  static int? completeRangeLength(String? range, int length) {
+    final match = RegExp(r'^bytes 0-(\d+)/(\d+)$').firstMatch(range?.trim() ?? '');
+    if (match == null) return null;
+    final total = int.tryParse(match[2]!);
+    if (total == null || total <= 0 || int.tryParse(match[1]!) != total - 1 ||
+        (length != -1 && length != total)) return null;
+    return total;
+  }
+
   static int fileSize(http.StreamedResponse response, String format) {
     if (format == 'hls') return 0;
     if (response.statusCode == 200) return response.contentLength ?? 0;

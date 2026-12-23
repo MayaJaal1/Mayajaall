@@ -1,7 +1,17 @@
+import 'package:mayajaal/maya_cinema_media.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 
 void main() {
+  test('Only complete 206 files can be saved', () {
+    final check = MayaCinemaProbe.completeRangeLength;
+    expect(check('bytes 0-999/1000', 1000), 1000);
+    expect(check('bytes 0-999/1000', -1), 1000);
+    expect(check('bytes 0-999/1000', 900), isNull);
+    for (final range in [null, 'bytes 1-999/1000', 'bytes 0-99/1000', 'bytes 0-999/*']) {
+      expect(check(range, -1), isNull);
+    }
+  });
   final source = Uri.parse('https://cinemalux.courses/movies/sample/');
   test('Only CinemaLux title previews use Download', () {
     expect(MayaCatalogProviders.downloadPreview(source), isTrue);

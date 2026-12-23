@@ -439,7 +439,8 @@ Future<void> mayaDownloadCinema(BuildContext context, Uri source, String title, 
   await MayaAds.videoTransition(context, placement: 'cinema download', beforeDisplay: beforeAd);
   if (!context.mounted) return;
   unawaited(MayaDownloads.start(FirebaseAuth.instance.currentUser?.uid ?? 'guest', media.url, title,
-    thumbnail: thumbnail, headers: media.headers, verifiedFormat: media.format));
+    thumbnail: thumbnail, headers: media.headers, verifiedFormat: media.format,
+    allowCompleteRange: MayaCatalogProviders.downloadPreview(source)));
   await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen()));
 }
 
@@ -491,7 +492,10 @@ class _MayaCinemaDownloadSheetState extends State<_MayaCinemaDownloadSheet> {
         if (mounted) setState(() => _message = 'This download is unavailable. Try another available quality or refresh.');
         return;
       }
-      final media = await MayaCinemaProbe.verify(candidate);
+      // The resolver already checked the file signature. Avoid a second
+      // probe of short-lived CinemaLux URLs before the transfer.
+      final media = widget.current == null && MayaCatalogProviders.downloadPreview(widget.source)
+          ? candidate : await MayaCinemaProbe.verify(candidate);
       if (!mounted) return;
       if (!media.downloadable) {
         setState(() => _message = 'This source is streaming-only; no downloadable file is available.');
@@ -513,7 +517,7 @@ class _MayaCinemaDownloadSheetState extends State<_MayaCinemaDownloadSheet> {
       if (_loading || _busy) const LinearProgressIndicator(),
       if (!_loading && _choices.isEmpty) Padding(padding: const EdgeInsets.all(20), child: Text(cinemaText('none'))),
       if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(16), child: Text(_message)),
-      for (var i = 0; i < _choices.length; i++) ListTile(enabled: !_busy,
+      for (var i = 0; i < _choices.length; i++) ListTile(enabled: !_busy && !_loading,
         leading: const Icon(Icons.video_file_outlined), title: Text(_choices[i].label),
         trailing: const Icon(Icons.download_outlined), onTap: () => _choose(_choices[i])),
       const MayaAdSlot(key: ValueKey('cinema_download_banner')),
