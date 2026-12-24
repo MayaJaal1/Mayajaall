@@ -445,7 +445,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
         if (!data.browserPlayback) {
           throw const MayaCinemaSourceException('No playable file is available for this title.');
         }
-        return _attemptBrowser(data,[null],MayaCinemaEpisodes.identity(data.title.uri));
+        final controls = data.servers.where((s) => !s.direct && s.uri == data.title.uri).toList();
+        return _attemptBrowser(data, controls.isEmpty ? <MayaCatalogServer?>[null] : controls,
+            MayaCinemaEpisodes.identity(data.title.uri));
       }
       if (data.title.uri.host == '9xflix.review' && !data.browserPlayback && data.downloads.isNotEmpty) {
         return _tryNineFiles(data);
