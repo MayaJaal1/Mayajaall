@@ -17,7 +17,7 @@ void main() {
     expect(watch('https://m1.multimovies.living/series/example'), isNull);
   });
   test('Cinegram feeds follow date pagination and retain poster, year and rating',(){
-    expect(MayaCatalogRepository.shared.discoveryHosts,contains('cinegram.tv'));
+    expect(MayaCatalogRepository.shared.discoveryHosts,isNot(contains('cinegram.tv')));
     for(final kind in [MayaCatalogKind.movies,MayaCatalogKind.series]){
       final path = kind==MayaCatalogKind.movies ? 'movies' : 'tv-shows';
       final row = kind==MayaCatalogKind.movies ? 'movie' : 'tv';

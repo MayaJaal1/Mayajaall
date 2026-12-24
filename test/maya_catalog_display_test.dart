@@ -7,6 +7,22 @@ import 'maya_catalog_test.dart' show cinemaListing,cinemaCard,cinemaResponse;
 
 void main(){
   MayaCatalogTitle title(String host,String name,{String year='2026',String poster='poster',MayaCatalogKind kind=MayaCatalogKind.movies})=>MayaCatalogTitle(uri:Uri.https(host,'/movie/sample'),title:name,year:year,poster:poster,kind:kind);
+  test('app feed keeps only two sites and new MultiMovies films lead both home views',(){
+    const multi='m1.multimovies.living';
+    final hosts=MayaCatalogRepository.shared.discoveryHosts;
+    expect(hosts,unorderedEquals([multi,'7reels.cc']));
+    final page=MayaCatalogPage(page:1,items:[
+      title('ghostflix.st','Cached',poster:'a'),
+      title('7reels.cc','Other',poster:'b'),
+      title(multi,'Show',kind:MayaCatalogKind.series,poster:'c'),
+      title(multi,'Newest',poster:'d'),title(multi,'Older',poster:'e'),
+    ]);
+    for(final posters in [false,true]){
+      final items=MayaCatalogDisplay.home(page,catalogHosts:hosts,limit:10,
+          requirePoster:posters,startIndex:2,pinDoomsday:true);
+      expect(items.map((t)=>t.title),['Newest','Older','Other','Show']);
+    }
+  });
   test('home shelves merge identical provider titles without merging remakes or seasons',(){
     final rows=MayaCatalogDisplay.distinct([
       title('one.example','The Odyssey'),title('two.example','The Odyssey 2026 Hindi 1080p'),

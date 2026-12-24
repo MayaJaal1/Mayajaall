@@ -67,7 +67,7 @@ void main() {
         return http.Response(request.url.hasQuery ? '<a href="/movie/2">Two</a>' :
           '<a href="/movie/1">One</a><a rel="next" href="?page=second">Next</a>',200);
       }));
-    expect(MayaCatalogRepository.shared.includeGhostCatalog,isTrue);
+    expect(MayaCatalogRepository.shared.includeGhostCatalog,isFalse);
     expect(repo.discoveryHosts,contains('ghostflix.st'));
     await repo.watchPage(force:true).toList();
     await repo.watchPage(page:2,force:true).toList();
