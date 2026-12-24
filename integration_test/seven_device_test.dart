@@ -26,6 +26,13 @@ void main() {
     addTearDown(() => MayaCatalogRepository.renderDocument = previous);
   });
   const multimovies = true;
+  testWidgets('check published platform names',(tester)async{
+    final series=const ['netflix','sony'].contains(const String.fromEnvironment('CASE'));
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Reading public platforms'))));
+    final names=await waitWithLiveFrames(tester,MayaCatalogBrowser.sevenPlatforms(series:series),timeout:const Duration(seconds:25));
+    debugPrint('7REELS platforms ${names.length} ${names.take(12).join(", ")}');
+    expect(names,isNotEmpty);
+  });
   const cases = {
     '7Reels prime': 'Amazon Prime Video',
     '7Reels hotstar': 'JioHotstar',
