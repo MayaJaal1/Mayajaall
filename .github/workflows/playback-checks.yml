@@ -2,7 +2,7 @@ name: Check playback changes without packaging
 'on':
   push:
     branches:
-    - fix/ghost-preview-status-1224
+    - fix/ghost-watch-controls-1224
     - fix/playback-v17
     - fix/playback-v18
     - feature/post-share-links
@@ -11,7 +11,7 @@ name: Check playback changes without packaging
 permissions:
   contents: read
 concurrency:
-  group: playback-checks-v17
+  group: playback-checks-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   checks:

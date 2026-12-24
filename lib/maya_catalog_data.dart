@@ -762,9 +762,32 @@ class MayaCatalogRepository {
     }
     final pending=_pendingDetails[key];if(pending!=null)return pending;
     final request=() async {
-      final detail=MayaCatalogProviders.isTitle(uri)
+      var detail=MayaCatalogProviders.isTitle(uri)
         ?await this._providerDetail(uri,renderPlayback:renderPlayback)
         :MayaCatalogParser.detail(await _get(uri.removeFragment()),_redirectedUri(uri));
+      final watch = detail.ghostWatchPage;
+      if (uri.host == _ghostHost && watch != null && detail.servers.isEmpty &&
+          detail.downloads.isEmpty && MayaCatalogSource.sameOrigin(watch,uri)) {
+        try {
+          final player = await this._providerDetail(watch,renderPlayback:renderPlayback);
+          if (player.title.uri != watch) {
+            throw const MayaCatalogException('GhostFlix watch page changed.');
+          }
+          detail = MayaCatalogDetail(
+            title:detail.title.withMetadata(languages:{...detail.title.languages,...player.title.languages}.toList()), ghostWatchPage:watch,
+            overview:detail.overview, backdrop:detail.backdrop, genres:detail.genres,
+            externalId:detail.externalId, seasons:detail.seasons, episodes:detail.episodes,
+            selectedSeason:detail.selectedSeason, publishedFacts:detail.publishedFacts,
+            language:player.language.isEmpty ? detail.language : player.language,
+            quality:player.quality.isEmpty ? detail.quality : player.quality,
+            runtime:detail.runtime.isEmpty ? player.runtime : detail.runtime,
+            downloads:player.downloads, servers:player.servers,
+            browserPlayback:detail.browserPlayback);
+        } on MayaCatalogException catch (error) {
+          // Public JS shells may have no HTML heading. Preserve the browser route.
+          if (error.message != 'GhostFlix title unavailable.') rethrow;
+        }
+      }
       if(_details.length>=20)_details.remove(_details.keys.first);
       _details[key]=(now(),detail);return detail;
     }();
