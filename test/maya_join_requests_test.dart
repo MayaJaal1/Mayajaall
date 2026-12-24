@@ -1,0 +1,45 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mayajaal/maya_join_requests.dart';
+
+void main(){
+  testWidgets('individual and all approvals stay scoped and require confirmed Telegram responses',(tester)async{
+    final ids=[12,13,14];
+    final mutations=<String>[];
+    await tester.pumpWidget(MaterialApp(home:MayaJoinRequests(
+      chatId:-55,title:'Team',active:()=>true,changes:const Stream.empty(),auth:const Stream.empty(),
+      request:(method,args)async{
+        if(method=='getUser')return {'id':args['user_id'],'first_name':'Person ${args["user_id"]}'};
+        expect(args['chat_id'],-55);
+        if(method=='getChatJoinRequests'){
+          final more=args['offset_request']!=null;
+          return {'total_count':ids.length,'requests':[for(final id in ids.skip(more?1:0).take(1)){'@type':'chatJoinRequest','user_id':id}]};
+        }
+        mutations.add(method);
+        expect(args['approve'],true);
+        if(method=='processChatJoinRequest'){expect(args['user_id'],13);ids.remove(13);}
+        else{expect(args['invite_link'],'');ids.clear();}
+        return {'@type':'ok'};
+      })));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Load more'));await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of:find.byKey(const ValueKey(13)),matching:find.text('Accept')));
+    await tester.pumpAndSettle();
+    expect(ids,[12,14]);
+    await tester.tap(find.text('Accept all'));await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));await tester.pumpAndSettle();
+    expect(mutations,['processChatJoinRequest']);
+    await tester.tap(find.text('Accept all'));await tester.pumpAndSettle();
+    await tester.tap(find.text('Accept all').last);await tester.pumpAndSettle();
+    expect(mutations,['processChatJoinRequest','processChatJoinRequests']);
+    expect(find.text('No pending requests'),findsOneWidget);
+  });
+  testWidgets('denied requests disable all actions',(tester)async{
+    await tester.pumpWidget(MaterialApp(home:MayaJoinRequests(
+      chatId:-1,title:'Group',active:()=>true,changes:const Stream.empty(),auth:const Stream.empty(),
+      request:(method,args)async=>throw StateError('denied'))));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('admin permissions'),findsOneWidget);
+    expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,isNull);
+  });
+}
