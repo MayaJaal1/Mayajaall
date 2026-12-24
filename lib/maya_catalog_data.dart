@@ -213,6 +213,7 @@ class MayaCatalogEpisode {
 }
 
 class MayaCatalogDetail {
+  final Uri? ghostWatchPage;
   final MayaCatalogTitle title;
   final String overview, backdrop, genres, quality, language, runtime,externalId;
   final List<int> seasons;
@@ -223,11 +224,12 @@ class MayaCatalogDetail {
   final Map<String,String> publishedFacts;
   final bool browserPlayback;
   MayaCatalogDetail withCard(MayaCatalogTitle card, {String fallbackId = ''}) => MayaCatalogDetail(
-    title:title.fillMissing(card), overview:overview, backdrop:backdrop,
+    ghostWatchPage:ghostWatchPage, title:title.fillMissing(card), overview:overview, backdrop:backdrop,
     genres:genres, quality:quality, language:language, runtime:runtime, externalId:externalId.isEmpty ? fallbackId : externalId,
     seasons:seasons, selectedSeason:selectedSeason, episodes:episodes, servers:servers,
     downloads:downloads, publishedFacts:publishedFacts, browserPlayback:browserPlayback);
   const MayaCatalogDetail({
+    this.ghostWatchPage,
     this.publishedFacts = const {},
     required this.title, this.overview = '', this.backdrop = '',
     this.genres = '', this.quality = '', this.language = '', this.runtime = '',this.externalId='',
