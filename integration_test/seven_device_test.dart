@@ -28,8 +28,8 @@ void main() {
   const multimovies = true;
   const cases = {
     '7Reels series': 'https://7reels.cc/series',
-    '7Reels film': 'https://7reels.cc/movie/1368337/watch',
-    '7Reels second film': 'https://7reels.cc/movie/1515392/watch',
+    '7Reels movies': 'https://7reels.cc/movies',
+    '7Reels provider': 'https://7reels.cc/series?genre=0&sort=popular&country=ALL&lang=ALL&provider=8&page=1',
   };
   for (final entry in cases.entries) {
     testWidgets(
@@ -41,10 +41,10 @@ void main() {
           ),
         );
         var source = Uri.parse(entry.value);
-        if(source.path=='/series'){
+        if(source.path=='/series'||source.path=='/movies'){
           final doc=await waitWithLiveFrames(tester,MayaCatalogBrowser.load(source),timeout:const Duration(seconds:25));
-          final items=MayaCatalogProviders.parsePage(doc,source,kind:MayaCatalogKind.series).items;
-          debugPrint('7REELS SERIES COUNT ${items.length}');
+          final items=MayaCatalogProviders.parsePage(doc,source,kind:source.path=="/movies"?MayaCatalogKind.movies:MayaCatalogKind.series).items;
+          debugPrint('7REELS ${entry.key} COUNT ${items.length}');
           source=items.first.uri;
         }
         final session = MayaCinemaSession.prepare(
