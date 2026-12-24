@@ -64,7 +64,7 @@ String _ghostName(String value) => _clean(value.replaceFirst(_ghostRating,''));
 
 bool _ghostDenied(dom.Document doc) {
   final heading = doc.querySelectorAll('title,h1').map((e)=>e.text).join(' ');
-  return RegExp(r'access denied|forbidden|verify you are human|just a moment|captcha|sign in required|not available in your region',caseSensitive:false).hasMatch(heading) ||
+  return RegExp(r'access denied|forbidden|you have been blocked|attention required.*cloudflare|verify you are human|just a moment|captcha|sign in required|not available in your region',caseSensitive:false).hasMatch(heading) ||
     doc.querySelector('input[type="password"],.cf-turnstile,.g-recaptcha,[data-sitekey]')!=null;
 }
 

@@ -51,3 +51,17 @@ test('source preparation never runs normal controls inside an unrelated or embed
     assert.equal(f.hasTimer(),false);assert.equal(f.counts().plays,0);
   }
 });
+
+test('GhostFlix selects the requested server once and leaves disabled choices alone',()=>{
+ const script=player.replaceAll('m1.multimovies.living','ghostflix.st');
+ const clicks=[];
+ const buttons=['A','B','C','D'].map(textContent=>({textContent,closest:()=>null,getAttribute:()=>null,classList:{contains:()=>false},click:()=>clicks.push(textContent)}));
+ const ctx={window:{},location:{origin:'https://ghostflix.st',hostname:'ghostflix.st'},document:{getElementById:()=>null,querySelector:()=>null,querySelectorAll:q=>q.includes('[data-server]')?buttons:[]}};
+ buttons[3].disabled=true;
+ vm.runInNewContext(script,ctx);
+ assert.deepEqual(clicks,[]);
+ buttons[3].disabled=false;
+ vm.runInNewContext(script,ctx);
+ vm.runInNewContext(script,ctx);
+ assert.deepEqual(clicks,['D']);
+});
