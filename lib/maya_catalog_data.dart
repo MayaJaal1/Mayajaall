@@ -66,6 +66,7 @@ class MayaCatalogSource {
       uri.queryParameters['provider'] ?? '';
 
   static String siteHost(String host) => switch (host) {
+    'm1.multimovies.bar' => 'm1.multimovies.living',
     'm1.multimovies.courses' => 'm1.multimovies.living',
     'cinemalux.motorcycles' => 'cinemalux.courses',
     _ => host,

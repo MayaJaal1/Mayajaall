@@ -80,6 +80,7 @@ void main(){
       }
       return cinemaResponse('<h1 class="cinejoy-detail-title">Sample</h1>', 200);
     }));
+    expect(MayaCatalogSource.canonicalUri(old.replace(host: 'm1.multimovies.bar')), current);
     final detail = await repo.detail(old);
     expect(requests, [current]);
     expect(detail.title.uri, current);
