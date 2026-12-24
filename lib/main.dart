@@ -3263,8 +3263,6 @@ class FirebaseService {
   ) async {
     try {
       final likeRef = _rtdb.child('links/$videoId/likes/$uid');
-      final unlikeRef = _rtdb.child('links/$videoId/unlikes/$uid');
-
       final likeSnap = await likeRef.once();
       final isLiked = likeSnap.snapshot.value != null;
 
@@ -3272,8 +3270,10 @@ class FirebaseService {
         await likeRef.remove();
         return false;
       } else {
-        await likeRef.set(DateTime.now().millisecondsSinceEpoch);
-        await unlikeRef.remove();
+        await _rtdb.child('links/$videoId').update({
+          'likes/$uid':DateTime.now().millisecondsSinceEpoch,
+          'unlikes/$uid':null,
+        });
 
         if (ownerUid.isNotEmpty && ownerUid != uid) {
           await sendNotification(
@@ -3286,8 +3286,8 @@ class FirebaseService {
         return true;
       }
     } catch (e) {
-      debugPrint('toggleLike error: $e');
-      return false;
+      debugPrint('toggleLike error: ${e.runtimeType}');
+      rethrow;
     }
   }
 
@@ -3635,6 +3635,17 @@ class WatchHistory {
     return byId.values.take(limit).toList();
   }
 
+  static Future<void> persistHistory(SharedPreferences prefs,String key,List<Map<String,dynamic>> records) async {
+    try{
+      if(await prefs.setString(key,jsonEncode(records)))return;
+    }catch(_){}
+    // Retry without bulky embedded images while retaining links and titles.
+    final compact=records.map((r)=>{
+      ...r,if((r['thumbnail']?.toString().length??0)>4096)'thumbnail':'',
+    }).toList();
+    if(!await prefs.setString(key,jsonEncode(compact)))throw StateError('History write failed');
+  }
+
   static Future<void> recordPlayback(Map<String, dynamic> item) {
     final uid = _uid;
     return _exclusive(() async {
@@ -3642,7 +3653,7 @@ class WatchHistory {
       try {
         final prefs = await SharedPreferences.getInstance();
         final records = mergeRecords([item, ...localRecords(prefs, key)]);
-        await prefs.setString(key, jsonEncode(records));
+        await persistHistory(prefs,key,records);
         changes.value++;
         if (_uid == uid) {
           unawaited(
@@ -3654,7 +3665,7 @@ class WatchHistory {
             ),
           );
         }
-      } catch (_) {}
+      } catch (e) {debugPrint('History save failed: ${e.runtimeType}');}
     });
   }
 
@@ -12107,16 +12118,23 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
+    _historyAuth=FirebaseAuth.instance.authStateChanges().listen((_){
+      if(!mounted)return;
+      setState((){_history=[];_loading=true;});
+      _historyChanged();
+    });
     WatchHistory.changes.addListener(_historyChanged);
     _loadHistory();
   }
 
+  StreamSubscription<User?>? _historyAuth;
   void _historyChanged() {
     if (mounted) unawaited(_loadHistory());
   }
 
   @override
   void dispose() {
+    _historyAuth?.cancel();
     WatchHistory.changes.removeListener(_historyChanged);
     super.dispose();
   }
@@ -13011,6 +13029,9 @@ Widget _mayaPlaybackEntry(String source, {Map<dynamic,dynamic>? record}) {
   return StreamPreviewScreen(targetUrl: source);
 }
 
+bool mayaHoldDisplay({required bool playing,required bool visible,required bool resumed,required bool failed}) =>
+    playing && visible && resumed && !failed;
+
 Future<void> _mayaKeepAwake(bool enabled) async {
   try {
     await const MethodChannel(
@@ -13146,7 +13167,21 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   int _playbackAttempt = 0;
   final _openingClock=Stopwatch();
   Timer? _openingNotice;
-  late final String _watchOwner=MayaJaalAccount.cachedUid??'guest';
+  late final String _watchOwner;
+  int _wakeTicks=0;
+  bool _wakeHeld=false;
+  bool _likeBusy=false;
+  bool _likeReceived=false;
+  void _syncDisplay(){
+    if(!identical(_activePlaybackScreen,this))return;
+    final hold=mayaHoldDisplay(playing:_playing,visible:!covered&&mediaPageActive,
+      resumed:WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed,failed:_hasError);
+    if(hold!=_wakeHeld || (hold && ++_wakeTicks>=12)){
+      _wakeTicks=0;
+      _wakeHeld=hold;
+      unawaited(_mayaKeepAwake(hold));
+    }
+  }
   String? _chosenAudio;
   DateTime _watchSavedAt=DateTime.fromMillisecondsSinceEpoch(0);
   bool? _audioPresent;
@@ -13540,6 +13575,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   @override
   void initState() {
     super.initState();
+    _watchOwner=FirebaseAuth.instance.currentUser?.uid??'guest';
     final previousScreen = _activePlaybackScreen;
     _activePlaybackScreen = this;
     if (previousScreen != null && previousScreen != this) {
@@ -13584,7 +13620,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       unawaited(_loadRelatedVideos());
     } else if (!_social && !_channelVideo && !_cinema && !_openFile) {
       _startStatsListeners();
-      _fetchOwner().then((_) => _loadRelatedVideos());
+      unawaited(_loadRelatedVideos());
+      unawaited(_fetchOwner());
       _fetchVideoMeta();
     } else {
       _loadRelatedVideos();
@@ -13592,6 +13629,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _positionTicker = Timer.periodic(const Duration(milliseconds: 350), (_) {
       if (mounted) _queueAdResume();
       if (mounted && _cinema) _monitorMultiPlayback();
+      if(mounted && _isInitialized) _syncDisplay();
       if (mounted && _isInitialized) {
         if (_playing) unawaited(_saveCinemaProgress());
         _watchEpisodeEnd();
@@ -14051,7 +14089,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   void _startStatsListeners() {
-    final uid = MayaJaalAccount.cachedUid;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
 
     _statsSub = FirebaseService.getVideoStatsStream(widget.videoId).listen((s) {
@@ -14062,6 +14100,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       liked,
     ) {
       if (mounted) {
+        _likeReceived=true;
         setState(() => _isLiked = liked);
         SharedPreferences.getInstance().then((prefs) {
           prefs.setBool('liked_${uid}_${widget.videoId}', liked);
@@ -14148,7 +14187,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                   'url': widget.sourcePageUrl,
                 }),
           );
-          _isLiked = prefs.getBool('liked_${uid}_${widget.videoId}') ?? false;
+          if(!_likeReceived)_isLiked = prefs.getBool('liked_${uid}_${widget.videoId}') ?? false;
           _isUnliked =
               prefs.getBool('unliked_${uid}_${widget.videoId}') ?? false;
         });
@@ -14826,7 +14865,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             _resetControlTimer();
             _startWatchTracking();
             unawaited(_recordStarted());
-            unawaited(_mayaKeepAwake(playWhenReady && _canStart));
+            _syncDisplay();
             _captureThumbnail();
           } catch (_) {
             showFailure();
@@ -14982,7 +15021,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _startWatchTracking();
       _resetControlTimer();
       unawaited(_recordStarted());
-      unawaited(_mayaKeepAwake(true));
+      _syncDisplay();
       unawaited(_captureThumbnail());
     } catch (error) {
       _decoderHint = error.toString();
@@ -15256,7 +15295,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   @override
   void dispose() {
     _openingNotice?.cancel();
-    if (identical(_activePlaybackScreen, this)) _activePlaybackScreen = null;
+    if (identical(_activePlaybackScreen, this)) {
+      _activePlaybackScreen = null;
+      unawaited(_mayaKeepAwake(false));
+    }
     WidgetsBinding.instance.removeObserver(this);
     WatchHistory.changes.removeListener(_recentHistoryChanged);
     _relatedGeneration++;
@@ -15268,7 +15310,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         !_hasError &&
         _recordedPlayback)
       MayaAds.qualifyVideoExit();
-    unawaited(_mayaKeepAwake(false));
     _statsSub?.cancel();
     _likeSub?.cancel();
     _unlikeSub?.cancel();
@@ -15526,19 +15567,24 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     SoundService.playClick();
     Haptic.medium();
-    final uid = MayaJaalAccount.cachedUid;
-    if (uid == null) return;
-    final ok = await SecurityGuard.validateSession();
-    if (!ok) {
-      _showFeedback('🔒 Session expired');
-      return;
-    }
-    await FirebaseService.toggleLike(
-      widget.videoId,
-      uid,
-      _ownerUid,
-      widget.title,
-    );
+    if(_likeBusy)return;
+    final uid=FirebaseAuth.instance.currentUser?.uid;
+    if(uid==null || uid!=_watchOwner){_showFeedback('Sign in again to like this video');return;}
+    _likeBusy=true;
+    try{
+      final ok=await SecurityGuard.validateSession();
+      if(!mounted)return;
+      if(!ok || FirebaseAuth.instance.currentUser?.uid!=uid){_showFeedback('Session expired');return;}
+      final liked=await FirebaseService.toggleLike(widget.videoId,uid,_ownerUid,widget.title)
+          .timeout(const Duration(seconds:12));
+      if(!mounted || FirebaseAuth.instance.currentUser?.uid!=uid)return;
+      _likeReceived=true;
+      setState((){_isLiked=liked;if(liked)_isUnliked=false;});
+    }on TimeoutException{
+      if(mounted)_showFeedback('Like not confirmed. Check your connection.');
+    }catch(_){
+      if(mounted)_showFeedback('Could not save your like. Please retry.');
+    }finally{_likeBusy=false;}
   }
 
   Future<void> _handleDislike() async {
