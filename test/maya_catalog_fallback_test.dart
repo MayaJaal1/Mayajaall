@@ -17,7 +17,7 @@ void main(){
       '<button class="server-chip" data-url="https://rozgarlelo.modiplay.xyz/player?id=$id" data-server-index="0"><span class="server-name">Cineverse</span></button></div>',200)));
   test('an unavailable provider can use the same published movie with the requested audio',() async {
     final detail=await repository().matchingDetail(original(),source:source,audioLanguage:'hi');
-    expect(detail?.title.uri.toString(),'https://m1.multimovies.bar/movie/sample');
+    expect(detail?.title.uri.toString(),'https://m1.multimovies.living/movie/sample');
     expect(detail?.externalId,'123');expect(detail?.servers,isNotEmpty);
   });
   test('matching names and years never override a conflicting public movie ID',() async {
@@ -71,7 +71,7 @@ void main(){
 
   test('the new domain and old share links resolve to the same approved catalog', () async {
     final old = Uri.https('m1.multimovies.courses', '/movie/sample');
-    final current = Uri.https('m1.multimovies.bar', '/movie/sample');
+    final current = Uri.https('m1.multimovies.living', '/movie/sample');
     final requests = <Uri>[];
     final repo = MayaCatalogRepository(persist: false, client: MockClient((request) async {
       requests.add(request.url);
@@ -84,14 +84,14 @@ void main(){
     expect(requests, [current]);
     expect(detail.title.uri, current);
     expect(MayaCatalogSource.isWatchUri(current), isTrue);
-    expect(MayaCatalogSource.isWatchUri(current.replace(host: 'm1.multimovies.bar.example.invalid')), isFalse);
+    expect(MayaCatalogSource.isWatchUri(current.replace(host: 'm1.multimovies.living.example.invalid')), isFalse);
   });
 
   test('provider preference uses measured starts and preserves the order of ties', () {
-    final hosts = ['m1.multimovies.bar', 'cinemalux.courses', '9xflix.review'];
+    final hosts = ['m1.multimovies.living', 'cinemalux.courses', '9xflix.review'];
     try {
       MayaPlaybackSources.replaceTotals({'9xflix.review': 11, 'cinemalux.courses': 4});
-      expect(MayaPlaybackSources.preferred(hosts), ['9xflix.review', 'cinemalux.courses', 'm1.multimovies.bar']);
+      expect(MayaPlaybackSources.preferred(hosts), ['9xflix.review', 'cinemalux.courses', 'm1.multimovies.living']);
       expect(MayaPlaybackSources.primary(hosts.take(2)), 'cinemalux.courses');
       MayaPlaybackSources.replaceTotals({'9xflix.review': 5, 'cinemalux.courses': 5});
       expect(MayaPlaybackSources.primary(hosts), 'cinemalux.courses');

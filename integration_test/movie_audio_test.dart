@@ -19,7 +19,7 @@ void main() {
   testWidgets('${movie.key} exposes and plays ${movie.value} in BetterPlayer', (tester) async {
     MayaCatalogRepository.renderDocument = MayaCatalogBrowser.load;
     await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Text('Audio check'))));
-    final source = Uri.parse('https://m1.multimovies.bar/movie/${movie.key}');
+    final source = Uri.parse('https://m1.multimovies.living/movie/${movie.key}');
     final session = MayaCinemaSession.prepare(source, exclusive: true, audioLanguage:'hi',
         repository: MayaCatalogRepository(includeAdditionalSources: false));
     addTearDown(session.dispose);

@@ -119,7 +119,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
         (onlyHost == null || host == onlyHost));
     for (final host in hosts) {
       final cinegramNative = title.uri.host == 'cinegram.tv' &&
-          host == 'm1.multimovies.bar';
+          host == 'm1.multimovies.living';
       final candidates = <Uri, MayaCatalogTitle>{};
       if (const {'cinegram.tv',_ghostHost}.contains(title.uri.host) && const {'7reels.cc','nightflix.st'}.contains(host) &&
           RegExp(r'^[1-9]\d{0,10}$').hasMatch(original.externalId)) {

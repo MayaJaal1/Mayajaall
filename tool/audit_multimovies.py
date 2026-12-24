@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 
-BASE = "https://m1.multimovies.bar"
+BASE = "https://m1.multimovies.living"
 PATHS = [
     "/series/kauriburi-the-cursed-temple", "/provider/netflix",
     "/provider/disney-hotstar", "/series/dhai-chaal", "/provider/jio-ott",

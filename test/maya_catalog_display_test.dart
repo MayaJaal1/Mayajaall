@@ -31,7 +31,7 @@ void main(){
 
   group('home distribution by verified playback starts', () {
     const primary = 'nightflix.st';
-    const other = 'm1.multimovies.bar';
+    const other = 'm1.multimovies.living';
     const hosts = [other, primary];
     final rows = [
       for (var n = 0; n < 12; n++)

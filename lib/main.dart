@@ -13144,7 +13144,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     if (_cinema && !_qualityChanging && !covered &&
         _pendingSeeks == 0 && !tracks.any((t) => t.selected) &&
-        _cinemaSession?.detail?.title.uri.host == 'm1.multimovies.bar') {
+        _cinemaSession?.detail?.title.uri.host == 'm1.multimovies.living') {
       final valid = await MayaNativeMediaTracks.ensureSelected(
           controller.videoPlayerController?.textureId, _chosenAudio ?? 'hi',
           alive: () => mounted && !covered && identical(controller, _betterPlayerController));
@@ -14391,7 +14391,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   void _monitorMultiPlayback() {
     final video = _betterPlayerController?.videoPlayerController?.value;
     if (!_cinema || !_isInitialized || video == null || !_playing ||
-        _cinemaSession?.detail?.title.uri.host != 'm1.multimovies.bar' ||
+        _cinemaSession?.detail?.title.uri.host != 'm1.multimovies.living' ||
         covered || _qualityChanging || _pendingSeeks != 0 || _adBreakRunning ||
         _resumeAdBusy || _pipRequested || _hasError ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
@@ -16026,7 +16026,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (_pendingSiteAudio != null || _openingOriginalPlayer) return;
     final page = Uri.tryParse(widget.sourcePageUrl);
     final original = page != null && page.scheme == 'https' && page.userInfo.isEmpty &&
-        page.host == 'm1.multimovies.bar' && page.port == 443 &&
+        page.host == 'm1.multimovies.living' && page.port == 443 &&
         (page.path.startsWith('/movie/') || page.path.startsWith('/series/')) ? page : null;
     if (_betterPlayerController == null && original == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -16038,7 +16038,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       onOriginalPlayer: original == null ? null : () => unawaited(_openOriginalPlayer(original)),
       siteLabels: session?.audioLabels ?? const [],
       activeSiteLabel: session?.activeAudio ?? '',
-      onBackupAudio: session?.detail?.title.uri.host == 'm1.multimovies.bar'
+      onBackupAudio: session?.detail?.title.uri.host == 'm1.multimovies.living'
           ? (code) => unawaited(_switchSiteAudio(code,backup:true)) : null,
       onSiteAudio: (label) => unawaited(_switchSiteAudio(label)),
       onAudioChanged:(code){
