@@ -47,7 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Only the catalog release from this exact parent also publishes a website APK.
-      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && (github.event.before == 'e1408200444b299e79e8393366c050f6075f74f5' && 'dual' || 'shorebird_patch')) || 'apk' }}
+      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && 'dual') || 'apk' }}
       MAYA_PATCH_RELEASE: ${{ inputs.patch_release || '' }}
       MAYA_PATCH_TRACK: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && 'stable') || inputs.patch_track) || 'staging' }}
     steps:
@@ -1040,17 +1040,8 @@ jobs:
           mkdir -p release-builds
           notes="$RUNNER_TEMP/maya-ota-equivalence.txt"
           : > "$notes"
-          # Build existing installations against their original native host list.
-          # Only this exact resolver migration may produce both artifacts.
-          domain_migration=false
-          resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
           manifest=android/app/src/main/AndroidManifest.xml
-          if [[ "${{ github.event.before }}" == "e1408200444b299e79e8393366c050f6075f74f5" && "${MAYA_NATIVE_RELEASE:-false}" == true ]]; then
-            git diff --exit-code e1408200444b299e79e8393366c050f6075f74f5 HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver"
-            git show "e1408200444b299e79e8393366c050f6075f74f5:$resolver" | sed 's/m1\.multimovies\.bar/m1.multimovies.living/g' | cmp - "$resolver"
-            domain_migration=true
-          fi
-          if [[ "${MAYA_NATIVE_RELEASE:-false}" != true || "$domain_migration" == true ]]; then
+          if [[ "${MAYA_NATIVE_RELEASE:-false}" != true ]]; then
             cp "$manifest" "$RUNNER_TEMP/maya-dual-manifest.xml"
             # Continue servicing 1461 while only the verification notification
             # differs. Build with the original Java file and normal native checks.
@@ -1064,7 +1055,12 @@ jobs:
             for base in $MAYA_OTA_BASES; do
               cp "$RUNNER_TEMP/maya-dual-manifest.xml" "$manifest"
               prepare_manifest "$base"
-              if [[ "$domain_migration" == true ]]; then git restore --source=e1408200444b299e79e8393366c050f6075f74f5 -- "$resolver"; fi
+              # Older installed APKs retain the pre-migration Android resolver.
+              git restore --source=HEAD -- "$resolver"
+              case "$base" in
+                1.8.2+1462|1.8.2+1465|1.8.2+1495)
+                  git restore --source=e1408200444b299e79e8393366c050f6075f74f5 -- "$resolver" ;;
+              esac
               if [[ "$base" == 1.8.2+1461 ]]; then
                 git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver"
                 git restore --source="$original" -- "$resolver"
@@ -1084,7 +1080,7 @@ jobs:
               rm -f "$patch_log"
             done
             cp "$RUNNER_TEMP/maya-dual-manifest.xml" "$manifest"
-            if [[ "$domain_migration" == true ]]; then git restore --source=HEAD -- "$resolver"; fi
+            git restore --source=HEAD -- "$resolver"
           fi
           shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER" --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
           {
