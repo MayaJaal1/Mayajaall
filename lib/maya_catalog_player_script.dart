@@ -36,25 +36,30 @@ const _playerScript = r'''
   if (location.origin !== __MAYA_ORIGIN__) return JSON.stringify({ready:false});
   const stage = document.getElementById('cinejoyPlayerArea');
   if (!stage) {
+    if(location.hostname==='7reels.cc' && location.pathname.startsWith('/tv/')){
+      const buttons=Array.from(document.querySelectorAll('button'));
+      const heading=Array.from(document.querySelectorAll('h2')).find(e=>/^Season\s+\d+$/i.test((e.textContent||'').trim()));
+      const current=Number((heading?.textContent||'').match(/Season\s+(\d+)/i)?.[1]||0);
+      let targetReady=false;
+      const label=node=>node.childNodes?.length?Array.from(node.childNodes).map(label).join(' '):(node.textContent||'');
+      for(const button of buttons){
+        if(button.disabled||button.getAttribute('aria-disabled')==='true')continue;
+        const season=Number(label(button).trim().match(/^SEASON\s*(\d+)\s*\d+\s*ep$/i)?.[1]||0);
+        if(season>0){button.setAttribute('data-maya-season-option',String(season));if(season===__MAYA_SEASON__&&current!==season&&window.__mayaSeasonRequest!==season){window.__mayaSeasonRequest=season;button.click();}}
+        const image=button.querySelector('img[alt]');
+        const badge=Array.from(button.querySelectorAll('span')).find(e=>/^E\s*\d+$/.test((e.textContent||'').trim()));
+        const number=Number((badge?.textContent||'').match(/E\s*(\d+)/)?.[1]||0);
+        if(image&&number>0&&current===__MAYA_SEASON__){button.setAttribute('data-maya-season',String(current));button.setAttribute('data-maya-episode',String(number));if(number===__MAYA_EPISODE__)targetReady=true;
+          if(number===__MAYA_EPISODE__&&!/NOW PLAYING/i.test(button.textContent||'')&&window.__mayaEpisode!=='__MAYA_SEASON__:__MAYA_EPISODE__'){window.__mayaEpisode='__MAYA_SEASON__:__MAYA_EPISODE__';button.click();return JSON.stringify({ready:false});}}
+      }
+      document.documentElement.setAttribute('data-maya-episode-ready',targetReady?'1':'0');
+      if(!targetReady)return JSON.stringify({ready:false});
+    }
     if(location.hostname==='7reels.cc'){
       const wanted=Number.isInteger(__MAYA_SERVER__)?__MAYA_SERVER__:1;
       const names=__SEVEN_NAMES__;
       const button=Array.from(document.querySelectorAll('button')).find(b=>!b.disabled && b.getAttribute('aria-disabled')!=='true' && [b.textContent,b.getAttribute('aria-label'),b.getAttribute('title')].some(label=>(label||'').trim().toLowerCase().startsWith((names[wanted]||'VidFast').toLowerCase())));
       if(button&&window.__mayaSourceServer!==wanted){window.__mayaSourceServer=wanted;button.click();}
-    }
-    if(location.hostname==='7reels.cc' && location.pathname.startsWith('/tv/')){
-      const buttons=Array.from(document.querySelectorAll('button'));
-      const heading=Array.from(document.querySelectorAll('h2')).find(e=>/^Season\s+\d+$/i.test((e.textContent||'').trim()));
-      const current=Number((heading?.textContent||'').match(/Season\s+(\d+)/i)?.[1]||0);
-      for(const button of buttons){
-        const season=Number((button.textContent||'').match(/^SEASON\s*(\d+)\s*\d+\s*ep$/i)?.[1]||0);
-        if(season>0){button.setAttribute('data-maya-season-option',String(season));if(season===__MAYA_SEASON__&&current!==season)button.click();}
-        const image=button.querySelector('img[alt]');
-        const badge=Array.from(button.querySelectorAll('span')).find(e=>/^E\s*\d+$/.test((e.textContent||'').trim()));
-        const number=Number((badge?.textContent||'').match(/E\s*(\d+)/)?.[1]||0);
-        if(image&&number>0&&current===__MAYA_SEASON__){button.setAttribute('data-maya-season',String(current));button.setAttribute('data-maya-episode',String(number));if(number===__MAYA_EPISODE__&&!/NOW PLAYING/.test(button.textContent||'')&&window.__mayaEpisode!=='__MAYA_SEASON__:__MAYA_EPISODE__'){window.__mayaEpisode='__MAYA_SEASON__:__MAYA_EPISODE__';button.click();}}
-      }
-      document.documentElement.setAttribute('data-maya-episode-ready',current===__MAYA_SEASON__&&buttons.some(b=>b.hasAttribute('data-maya-episode'))?'1':'0');
     }
     if(location.hostname==='nightflix.st' && location.pathname.startsWith('/watch/tv/')) {
       const panel=document.querySelector('div.glass.flex-col');

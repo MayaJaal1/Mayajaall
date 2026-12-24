@@ -47,6 +47,8 @@ void main() {
           final items=MayaCatalogProviders.parsePage(doc,source,kind:source.path=="/movies"?MayaCatalogKind.movies:MayaCatalogKind.series).items;
           debugPrint('7REELS ${entry.key} COUNT ${items.length}');
           source=items.first.uri;
+          debugPrint('7REELS route ${source.path}');
+          if(source.path.startsWith('/tv/'))source=source.replace(queryParameters:{'s':'1','e':'1'});
         }
         final session = MayaCinemaSession.prepare(
           source,

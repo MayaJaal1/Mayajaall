@@ -579,7 +579,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final paired = multi && servers.length > 1 && _requestedLabel.isEmpty &&
         source.host != 'cinegram.tv';
     final seven = data.title.uri.host == '7reels.cc';
-    final staggered = !multi && source.host != 'cinegram.tv' && servers.length > 1 &&
+    final staggered = !multi && !(seven && data.title.uri.path.startsWith('/tv/')) && source.host != 'cinegram.tv' && servers.length > 1 &&
         (seven || MayaCatalogSource.sameOrigin(data.title.uri));
     final overlap = paired || staggered;
     final remaining = servers.iterator;
@@ -853,7 +853,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           ? 32 : page.host=='cinegram.tv' ? (checking || allowSlowerServers ? 104 : 52) : _multi(data.title.uri) && _requestedLabel.isEmpty
           ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
               ? 88 : const [56, 20, 64, 36][rank]))
-          : page.host=='7reels.cc' && page.path.startsWith('/tv/') ? (checking ? 88 : 64)
+          : page.host=='7reels.cc' && page.path.startsWith('/tv/') ? (checking ? 84 : 52)
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
