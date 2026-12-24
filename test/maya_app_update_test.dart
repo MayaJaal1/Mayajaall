@@ -37,6 +37,33 @@ void main() {
     missing['assets'][0].remove('digest');
     expect(MayaUpdateRelease.parse(missing, 999), isNull);
   });
+  testWidgets('startup and notifications never fall back to APK even on OTA error', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final navigator = GlobalKey<NavigatorState>();
+    var apkLookups = 0, patchChecks = 0;
+    final update = MayaAppUpdate(
+      checkDelay: Duration.zero,
+      loadRelease: () async {
+        apkLookups++;
+        return MayaUpdateRelease.parse(release(), 999);
+      },
+      checkPatch: (_) async {
+        patchChecks++;
+        if (patchChecks.isEven) throw Exception('offline');
+      },
+    );
+    addTearDown(update.dispose);
+    await tester.pumpWidget(MaterialApp(navigatorKey: navigator, home: const Scaffold()));
+    for (final notification in [false, false, true, true]) {
+      final check = update.check(navigator, fromNotification: notification);
+      await tester.pumpAndSettle();
+      expect(find.text('Update now'), findsNothing);
+      expect(apkLookups, 0);
+      await check;
+    }
+    expect(patchChecks, 4);
+  });
+
   testWidgets('dismissed update reappears on a new check without stacking dialogs', (tester) async {
     tester.view.physicalSize = const Size(400, 820);
     tester.view.devicePixelRatio = 1;
@@ -48,19 +75,19 @@ void main() {
     final update = MayaAppUpdate(loadRelease: () async => info, checkDelay: Duration.zero);
     addTearDown(update.dispose);
     await tester.pumpWidget(MaterialApp(navigatorKey: navigator, home: const Scaffold(body: Text('MayaJaal home'))));
-    final first = update.check(navigator);
+    final first = update.check(navigator, requestFullApk: true);
     await tester.pumpAndSettle();
     expect(find.text('What’s new'), findsOneWidget);
     expect(find.text('v1.8.1'), findsOneWidget);
     expect(find.text('237.4 MB'), findsOneWidget);
     expect(find.text('Updated playback'), findsOneWidget);
-    await update.check(navigator);
+    await update.check(navigator, requestFullApk: true);
     expect(find.byTooltip('Close'), findsOneWidget);
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     await first;
     expect(find.byTooltip('Close'), findsNothing);
-    final reopened = update.check(navigator);
+    final reopened = update.check(navigator, requestFullApk: true);
     await tester.pumpAndSettle();
     expect(find.byTooltip('Close'), findsOneWidget);
     await tester.ensureVisible(find.text('Remind Me Later'));

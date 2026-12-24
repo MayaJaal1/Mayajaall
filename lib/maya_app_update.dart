@@ -76,44 +76,31 @@ Future<void> _deferApkReminder(int build) async {
 
 class MayaAppUpdate {
   MayaAppUpdate({Future<MayaUpdateRelease?> Function()? loadRelease,
+      Future<void> Function(BuildContext)? checkPatch,
       Duration checkDelay = const Duration(seconds: 2)})
-      : _loadRelease = loadRelease, _checkDelay = checkDelay;
+      : _checkPatch = checkPatch, _loadRelease = loadRelease, _checkDelay = checkDelay;
 
   final Future<MayaUpdateRelease?> Function()? _loadRelease;
+  final Future<void> Function(BuildContext)? _checkPatch;
   final Duration _checkDelay;
   bool _checking = false, _disposed = false;
   void dispose() => _disposed = true;
 
-  Future<void> check(GlobalKey<NavigatorState> navigator, {bool fromNotification = false}) async {
+  Future<void> check(GlobalKey<NavigatorState> navigator, {bool fromNotification = false, bool requestFullApk = false}) async {
     if ((_loadRelease == null && !Platform.isAndroid) || _disposed || _checking) return;
     _checking = true;
     try {
       if (!fromNotification) await Future<void>.delayed(_checkDelay);
       if (_disposed || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      // Check for a compatible code patch without waiting on the full APK catalog.
-      // Capture errors immediately so an optional release lookup cannot block OTA.
-      final releaseFuture = (_loadRelease?.call() ?? _fetchRelease())
-          .timeout(const Duration(seconds: 15))
-          .catchError((Object _, StackTrace __) => null);
       final context = navigator.currentState?.overlay?.context;
-      if (_disposed || context == null || !context.mounted ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      if (_loadRelease == null) {
-        final installed = await _channel.invokeMethod<int>('installedBuild')
-            .timeout(const Duration(seconds: 5));
-        if (_disposed || !context.mounted) return;
-        final handled = await _checkSmartPatch(context,
-            releaseFuture: releaseFuture, installedBuild: installed);
-        if (handled != false || _disposed || !context.mounted) return;
+      if (_disposed || context == null || !context.mounted) return;
+      // A website release or failed OTA check never implies consent to an APK.
+      if (!requestFullApk) {
+        await (_checkPatch ?? _checkSmartPatch)(context);
+        return;
       }
-      final release = await releaseFuture;
-      // Keep the optional native 1495 upgrade accessible from notifications.
-      if (_loadRelease == null && !fromNotification && release?.build == 1495 &&
-          const int.fromEnvironment('MAYA_APP_BUILD_NUMBER') == 1461) return;
-      // The verified Dart backport already includes the 1465 app changes.
-      // The 1462 native notification is optional on 1461.
-      if (_loadRelease == null && release?.build == 1465 &&
-          const int.fromEnvironment('MAYA_APP_BUILD_NUMBER') == 1461) return;
+      final release = await (_loadRelease?.call() ?? _fetchRelease())
+          .timeout(const Duration(seconds: 15));
       if (release == null || _disposed || !context.mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       if (_loadRelease == null && !fromNotification) {
@@ -140,15 +127,9 @@ class MayaAppUpdate {
     }
   }
 
-  Future<bool?> _checkSmartPatch(BuildContext context, {
-    required Future<MayaUpdateRelease?> releaseFuture, required int? installedBuild,
-  }) async {
-    try {
+  Future<void> _checkSmartPatch(BuildContext context) async {
       final updater = ShorebirdUpdater();
-      if (!updater.isAvailable) {
-        final release = await releaseFuture;
-        return installedBuild != null && release?.equivalentBuild == installedBuild;
-      }
+      if (!updater.isAvailable) return;
       final current = (await updater.readCurrentPatch()
           .timeout(const Duration(seconds: 5)))?.number ?? 0;
       final next = (await updater.readNextPatch()
@@ -158,7 +139,7 @@ class MayaAppUpdate {
       final status = pending ? UpdateStatus.restartRequired
           : await updater.checkForUpdate().timeout(const Duration(seconds: 12));
       if (_disposed || !context.mounted ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return null;
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       if (status == UpdateStatus.restartRequired || status == UpdateStatus.outdated) {
         await showDialog<void>(
           context: context, barrierDismissible: false,
@@ -166,27 +147,7 @@ class MayaAppUpdate {
           builder: (_) => _MayaSmartPatchDialog(updater: updater,
               downloaded: status == UpdateStatus.restartRequired),
         );
-        return true;
       }
-      final release = await releaseFuture;
-      final equivalent = release?.equivalentBuild == installedBuild
-          ? release?.equivalentPatch : null;
-      // Covered bases retry OTA rather than downloading an equivalent full APK.
-      return equivalent != null;
-    } catch (error) {
-      debugPrint('MayaJaal smart patch check unavailable: $error');
-      // A network or Shorebird error alone is not evidence of a required APK.
-      // But independently validated, newer official releases must remain visible.
-      // If the APK is known to be equivalent to a patch for this installed base,
-      // defer the full download until the patch status can be established.
-      if (_disposed || !context.mounted ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return null;
-      final release = await releaseFuture;
-      if (release == null || installedBuild == null ||
-          release.build <= installedBuild ||
-          release.equivalentBuild == installedBuild) return null;
-      return false;
-    }
   }
 
   Future<MayaUpdateRelease?> _fetchRelease() async {

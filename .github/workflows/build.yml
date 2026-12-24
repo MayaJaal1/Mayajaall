@@ -1043,12 +1043,12 @@ jobs:
           manifest=android/app/src/main/AndroidManifest.xml
           if [[ "${MAYA_NATIVE_RELEASE:-false}" != true ]]; then
             cp "$manifest" "$RUNNER_TEMP/maya-dual-manifest.xml"
-            # Continue servicing 1461 while only the verification notification
-            # differs. Build with the original Java file and normal native checks.
+            # Retain 1461 while the original native inputs can be reproduced.
             original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
             resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
-            if [[ "$MAYA_OTA_LATEST" == 1.8.2+1465 ]] &&
-                git diff --quiet "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" &&
+            if [[ "$MAYA_OTA_LATEST" == 1.8.2+1465 || "$MAYA_OTA_LATEST" == 1.8.2+1505 ]] &&
+                git diff --quiet "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" ":(exclude)$manifest" &&
+                git diff --quiet 92202902dde968cb29d973c7a2677061c5834f7d HEAD -- "$manifest" &&
                 [[ " $MAYA_OTA_BASES " != *" 1.8.2+1461 "* ]]; then
               MAYA_OTA_BASES="$MAYA_OTA_BASES 1.8.2+1461"
             fi
@@ -1062,7 +1062,8 @@ jobs:
                   git restore --source=e1408200444b299e79e8393366c050f6075f74f5 -- "$resolver" ;;
               esac
               if [[ "$base" == 1.8.2+1461 ]]; then
-                git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver"
+                git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" ":(exclude)$manifest"
+                git diff --exit-code 92202902dde968cb29d973c7a2677061c5834f7d HEAD -- "$manifest"
                 git restore --source="$original" -- "$resolver"
               fi
               number="${base##*+}"
