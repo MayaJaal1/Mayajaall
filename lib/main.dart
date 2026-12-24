@@ -8398,7 +8398,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         final host = session.detail?.title.uri.host;
         if (host != null) _preparedCinemaHost = MayaCatalogSource.siteHost(host);
         final measured = _cinemaSizeText(media,session.previewController);
-        if (!_isNinePost || measured.isNotEmpty) _videoSize = measured;
+        if ((!_isNinePost && !_ghostPreview) || measured.isNotEmpty) _videoSize = measured;
         if (_videoSize.isEmpty && !_isNinePost) _videoSize = 'Size unavailable';
         if (_ghostPreview || _cinegramPreview || _sevenPreview) {
           _detectedPreviewTracks = _sevenPreview || _ghostPreview
@@ -8476,7 +8476,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         }
         if (_cinegramPreview || _sevenPreview) _catalogInfo = detail;
         if (_ghostPreview) {
-          _ghostFormats = detail.servers.map((s)=>s.name).where((v)=>!v.startsWith('Source ')).toSet().join('  •  ');
+          if (_videoSize.isEmpty || _videoSize == 'Size unavailable' || _videoSize == 'Unknown') {
+            final sizes = MayaCatalogProviders.downloadSizes(detail.downloads.map((d) => d.label).join(' '));
+            if (sizes.isNotEmpty) _videoSize = sizes.join(' · ');
+          }
+          _ghostFormats = detail.servers.where((s) => s.uri != detail.title.uri).map((s)=>s.name).where((v)=>!v.startsWith('Source ')).toSet().join('  •  ');
         }
         if (_thumbnailUrl.isEmpty) {
           _thumbnailUrl = MayaCatalogRepository.shared.displayCard(Uri.parse(widget.targetUrl))?.poster ?? '';
@@ -9007,7 +9011,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
                 const SizedBox(height: 16),
               ],
-              _previewDetailFact(Icons.language,_sevenPreview ? 'Languages listed by 7reels' : _cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
+              _previewDetailFact(Icons.language,_ghostPreview ? 'Languages listed by GhostFlix' : _sevenPreview ? 'Languages listed by 7reels' : _cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
               if (_isNinePost && _nineTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 _previewDetailFact(Icons.audiotrack_rounded,'Detected audio tracks',_nineTracks),

@@ -127,6 +127,16 @@ const _playerScript = r'''
       return JSON.stringify({ready:active()});
     }
     const wanted = __MAYA_SERVER__;
+    if (location.hostname === 'ghostflix.st' && Number.isInteger(wanted)) {
+      const button = document.querySelectorAll('main button[data-server],main button[data-server-id],main button[data-server-index],.server-list button,.server-selector button')[wanted];
+      if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' &&
+          !button.closest('.trailer,[id*="trailer" i]') &&
+          !/trailer|download|advertisement|adult|xxx|18\+/i.test(button.textContent || '') &&
+          window.__mayaSourceServer !== wanted) {
+        window.__mayaSourceServer = wanted;
+        if (button.getAttribute('aria-pressed') !== 'true' && !button.classList.contains('active')) button.click();
+      }
+    }
     if (location.hostname === 'nightflix.st' && Number.isInteger(wanted)) {
       const names = ['Vidcore AdFree','Vidsu AdFree','Vidme AdFree','Vidru AdFree'];
       const button = Array.from(document.querySelectorAll('button')).find(e =>

@@ -64,7 +64,7 @@ String _ghostName(String value) => _clean(value.replaceFirst(_ghostRating,''));
 
 bool _ghostDenied(dom.Document doc) {
   final heading = doc.querySelectorAll('title,h1').map((e)=>e.text).join(' ');
-  return RegExp(r'access denied|forbidden|verify you are human|just a moment|captcha|sign in required|not available in your region',caseSensitive:false).hasMatch(heading) ||
+  return RegExp(r'access denied|forbidden|you have been blocked|attention required.*cloudflare|verify you are human|just a moment|captcha|sign in required|not available in your region',caseSensitive:false).hasMatch(heading) ||
     doc.querySelector('input[type="password"],.cf-turnstile,.g-recaptcha,[data-sitekey]')!=null;
 }
 
@@ -153,7 +153,14 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
     final text = _clean(value);
     if (text.isNotEmpty) languages.add(text);
   }
-  language(label('.audio-language,.languages,.language,[itemprop="inLanguage"]'));
+  for (final el in doc.querySelectorAll('.audio-language,.languages,.language,[itemprop="inLanguage"],video[lang],video source[srclang]')) {
+    if (!_ghostRestricted(el)) language(el.attributes['content'] ?? el.attributes['srclang'] ?? el.attributes['lang'] ?? el.text);
+  }
+  final inLanguage = schema['inLanguage'];
+  for (final item in inLanguage is List ? inLanguage : [inLanguage]) {
+    if (item is String) language(item);
+    if (item is Map && item['name'] is String) language(item['name'] as String);
+  }
   for (final audio in doc.querySelectorAll('video track[kind="audio"],[data-audio-language]')) {
     language(audio.attributes['data-audio-language'] ?? audio.attributes['label'] ?? audio.attributes['srclang']);
   }
@@ -161,20 +168,21 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
   if (quality.isNotEmpty) qualities.add(quality);
   void add(String? url,dom.Element? el) {
     final uri = _ghostUrl(page,url);
-    if (uri==null || uri==page || servers.containsKey(uri) ||
+    if (uri==null || uri==page ||
         RegExp(r'(^|[/_.-])(trailer|sample|ads?|preroll)([/_.-]|$)',caseSensitive:false).hasMatch(uri.path)) return;
     final attrs = el?.attributes;
-    final tag = _clean(attrs?['label'] ?? attrs?['data-quality'] ?? attrs?['res'] ?? el?.text);
+    final previous = servers[uri];
+    final tag = _clean([attrs?['label'],attrs?['data-quality'],attrs?['res'],el?.text,previous?.name].whereType<String>().join(' '));
     final quality = RegExp(r'\b(?:\d{3,4}p?|4k|8k)\b',caseSensitive:false).firstMatch(tag)?.group(0);
     final resolution = quality==null ? '' : int.tryParse(quality)==null ? quality : quality+'p';
     if (resolution.isNotEmpty) qualities.add(resolution);
-    final size = RegExp(r'\b\d+(?:[.,]\d+)?\s*(?:MB|GB|MiB|GiB)\b',caseSensitive:false)
-        .firstMatch(_clean(attrs?['data-size'] ?? tag))?.group(0);
+    final size = uri.path.toLowerCase().endsWith('.m3u8') ? null : RegExp(r'\b\d+(?:[.,]\d+)?\s*(?:MB|GB|MiB|GiB)\b',caseSensitive:false)
+        .firstMatch(_clean([attrs?['data-size'], attrs?['data-filesize'], tag].whereType<String>().join(' ')))?.group(0);
     final name = [if(resolution.isNotEmpty)resolution,if(size!=null)size].join(' · ');
-    final direct = MayaCatalogProviders.direct(uri) || el?.localName=='source' || el?.localName=='video' || el?.localName=='meta';
-    final display = name.isEmpty ? 'Source '+(servers.length+1).toString() : name;
-    servers[uri]=MayaCatalogServer(servers.length,display,uri,direct:direct);
-    if ((MayaCatalogProviders.direct(uri) || el?.localName=='a') && !uri.path.toLowerCase().endsWith('.m3u8')) {
+    final direct = previous?.direct == true || MayaCatalogProviders.direct(uri) || el?.localName=='source' || el?.localName=='video' || el?.localName=='meta';
+    final display = name.isEmpty ? (previous?.name ?? 'Source '+(servers.length+1).toString()) : name;
+    servers[uri]=MayaCatalogServer(previous?.index ?? servers.length,display,uri,direct:direct);
+    if ((files.containsKey(uri) || MayaCatalogProviders.direct(uri) || el?.localName=='a') && !uri.path.toLowerCase().endsWith('.m3u8')) {
       files[uri]=MayaCatalogDownload(display,uri);
     }
   }
@@ -212,7 +220,17 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
     doc.querySelector('main[data-year],h1[data-year]')?.attributes['data-year'],
     doc.querySelector('time[datetime]')?.attributes['datetime']].join(' ');
   final play = doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique),button[aria-label="Play"],button[title="Play Movie"],button[data-action="play"]');
-  final canStart = play != null || doc.querySelectorAll('main button').any((el) =>
+  final controls = <MayaCatalogServer>[];
+  final buttons = doc.querySelectorAll('main button[data-server],main button[data-server-id],main button[data-server-index],.server-list button,.server-selector button');
+  for (var i = 0; i < buttons.length; i++) {
+    final button = buttons[i];
+    if (_ghostRestricted(button) || button.attributes.containsKey('disabled') ||
+        button.attributes['aria-disabled'] == 'true' || button.classes.contains('trailer')) continue;
+    final name = _clean(button.text);
+    if (RegExp(r'trailer|download|advertisement',caseSensitive:false).hasMatch(name)) continue;
+    controls.add(MayaCatalogServer(i,name.isEmpty ? 'Server ${i+1}' : name,page));
+  }
+  final canStart = controls.isNotEmpty || play != null || doc.querySelectorAll('main button').any((el) =>
       RegExp(r'^(play|play movie|watch now)$',caseSensitive:false).hasMatch(_clean(el.text)));
   return MayaCatalogDetail(title:MayaCatalogTitle(uri:page,title:title,poster:poster,
     year:RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(title+' '+label('.year,.release-date')+' '+published)?.group(0)??'',
@@ -221,7 +239,7 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
     backdrop:poster,overview:_clean(doc.querySelector('.overview,.description')?.text ?? meta('og:description')),
     genres:label('.genres'),runtime:label('.duration,.runtime,[itemprop="duration"]'),
     quality:qualities.join(' · '),language:languageText,downloads:files.values.toList(),
-    servers:servers.values.toList(),seasons:seasons,episodes:episodes.values.toList(),
+    servers:[...servers.values,...controls],seasons:seasons,episodes:episodes.values.toList(),
     selectedSeason:int.tryParse(page.queryParameters['season']??'') ?? (seasons.isEmpty?1:seasons.first),
     externalId:RegExp(r'^\d{1,10}$').hasMatch(tmdb)?tmdb:'',
     browserPlayback:canStart);
