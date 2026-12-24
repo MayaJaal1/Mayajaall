@@ -226,12 +226,32 @@ class _TdSession {
 
 // Give the decoder the header promptly, then use larger sequential reads.
 int mayaTelegramReadSize(int remaining, int sent, {required bool premiere}) {
-  final limit = !premiere || sent >= 1024 * 1024 ? 1024 * 1024
+  final limit = sent == 0 ? 64 * 1024
+      : sent >= 1024 * 1024 ? 1024 * 1024
       : sent < 256 * 1024 ? 128 * 1024 : 384 * 1024;
   return min(remaining, limit);
 }
 
+// Per-open-file prefix only. No disk persistence or cross-session reuse.
+class MayaTelegramStartBuffer {
+  Uint8List? _data;
+  int _used=0;
+  static const _capacity=256*1024;
+  void append(int offset,Uint8List bytes){
+    if(offset!=_used||offset>=_capacity||bytes.isEmpty)return;
+    final end=min(offset+bytes.length,_capacity);
+    (_data??=Uint8List(_capacity)).setRange(offset,end,bytes);
+    _used=end;
+  }
+  Uint8List? read(int offset,int count){
+    if(offset<0||offset>=_used||count<=0)return null;
+    return Uint8List.sublistView(_data!,offset,min(offset+count,_used));
+  }
+  void clear(){_data=null;_used=0;}
+}
+
 class _TelegramRangeStream {
+  final _prefix=MayaTelegramStartBuffer();
   final bool premiere;
   final _TdSession td;
   final int fileId, size;
@@ -302,13 +322,18 @@ class _TelegramRangeStream {
         try {
           await previous;
           if(_closed)return;
-          final initial = premiere && offset == first;
+          if(td.auth!='authorizationStateReady')return;
+          final cached=_prefix.read(offset,count);
+          if(cached!=null){
+            bytes=cached;
+          }else{
+          final initial = offset == first;
           final fields = <String,dynamic>{
             'file_id':fileId,'priority':32,'offset':offset,'limit':count,'synchronous':true,
           };
           try {
             await td.request('downloadFile', fields,
-                Duration(seconds:initial ? 7 : 90));
+                Duration(seconds:initial ? 7 : 20));
           } on TimeoutException {
             // Only retry a stalled first read, never an access denial.
             if (!initial || _closed || td.auth != 'authorizationStateReady') rethrow;
@@ -320,6 +345,8 @@ class _TelegramRangeStream {
           if(encoded is! String)throw StateError('Video range unavailable');
           bytes=base64Decode(encoded);
           if(bytes.isEmpty||bytes.length>count)throw StateError('Invalid video range');
+          if(!_closed)_prefix.append(offset,bytes);
+          }
         }finally{gate.complete();}
         if(_closed)return;
         response.add(bytes);
@@ -336,6 +363,7 @@ class _TelegramRangeStream {
   Future<void> close() async {
     if (_closed) return;
     _closed=true;
+    _prefix.clear();
     await _server?.close(force:true);
     final remaining = (td._playingFiles[fileId] ?? 1) - 1;
     if (remaining > 0) {
