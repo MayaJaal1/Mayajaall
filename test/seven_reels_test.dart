@@ -1,8 +1,29 @@
+import 'package:http/testing.dart';
+import 'maya_catalog_test.dart' show cinemaResponse,cinemaListing,cinemaCard;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_catalog_player_script.dart';
 
 void main() {
+  test('home combines rendered movie and TV sections despite a failed landing page',() async {
+    final previous=MayaCatalogRepository.renderDocument;
+    addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
+    final seen=<String>[];
+    MayaCatalogRepository.renderDocument=(uri) async {
+      seen.add(uri.path);
+      if(uri.path=='/movies')return '<a href="/movie/21"><img alt="Example film" src="/m.jpg"></a>';
+      if(uri.path=='/series')return '<a href="/tv/22"><img alt="Example show" src="/s.jpg"></a>';
+      throw const MayaCatalogException('Unavailable');
+    };
+    final repo=MayaCatalogRepository(persist:false,twoSiteFeed:true,includeAdditionalSources:true,
+      includeSevenReels:true,requirePlaybackEvidence:true,client:MockClient((request) async {
+        expect(request.url.host,'m1.multimovies.living');
+        return cinemaResponse(cinemaListing([cinemaCard('new','Primary')]),200);
+      }));
+    final page=await repo.watchPage(force:true).last;
+    expect(seen,unorderedEquals(['/','/movies','/series']));
+    expect(page.items.map((item)=>item.title),containsAll(['Example film','Example show','Primary']));
+  });
   test('a loaded title can open its normal watch page before controls mount',(){
     final uri=Uri.parse('https://7reels.cc/movie/14');
     final item=MayaCatalogProviders.parseDetail('<main><h1>Example</h1></main>',uri);
@@ -22,6 +43,12 @@ void main() {
     expect(detail.servers.last.uri.path, '/movie/1515392/watch');
     expect(mayaCinemaPlayerScript(uri,5), contains('VidLink'));
     expect(MayaCatalogRepository.shared.discoveryHosts, contains('7reels.cc'));
+  });
+  test('7Reels accessible controls retain episode identity on trailing slash URLs',(){
+    final uri=Uri.parse('https://7reels.cc/tv/22/?s=2&e=3');
+    final item=MayaCatalogProviders.parseDetail('<h1>Series</h1><button aria-label="VidLink"></button>',uri);
+    expect(item.servers.single.name,'VidLink');
+    expect(item.servers.single.uri.toString(),'https://7reels.cc/tv/22/watch?s=2&e=3');
   });
   test('Watch URL retains season and episode and is idempotent', () {
     final page = MayaCatalogProviders.playbackPage(Uri.parse('https://7reels.cc/tv/45?s=2&e=4'));

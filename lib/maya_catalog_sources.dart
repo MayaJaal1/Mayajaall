@@ -123,7 +123,10 @@ class MayaCatalogProviders {
       uri.path.contains('/episodes/') || RegExp(r'-s\d{1,2}(?:-|/|$)').hasMatch(uri.path)
       ? MayaCatalogKind.series : MayaCatalogKind.movies;
   static Uri playbackPage(Uri source) {
-    if(source.host=='7reels.cc' && source.pathSegments.length==2)return source.replace(path:'${source.path}/watch');
+    if(source.host=='7reels.cc' && isTitle(source)){
+      final path=source.pathSegments.where((s)=>s.isNotEmpty).take(2).join('/');
+      return source.replace(path:'/$path/watch');
+    }
     if (source.host == 'nightflix.st' && !source.path.startsWith('/watch/')) {
       return source.replace(path: '/watch${source.path}');
     }
@@ -350,7 +353,8 @@ class MayaCatalogProviders {
     }
     if (uri.host == '7reels.cc') {
       final labels = doc.querySelectorAll('button:not([disabled]):not([aria-disabled="true"])')
-          .map((b) => _clean(b.text).toLowerCase()).toList();
+          .expand((b) => [b.text,b.attributes['aria-label'],b.attributes['title']])
+          .map((value) => _clean(value).toLowerCase()).toList();
       final options = <MayaCatalogServer>[];
       for (final i in [1,0,2,3,4,5]) {
         final name = sevenServers[i];

@@ -39,7 +39,7 @@ const _playerScript = r'''
     if(location.hostname==='7reels.cc'){
       const wanted=Number.isInteger(__MAYA_SERVER__)?__MAYA_SERVER__:1;
       const names=__SEVEN_NAMES__;
-      const button=Array.from(document.querySelectorAll('button')).find(b=>!b.disabled && b.getAttribute('aria-disabled')!=='true' && (b.textContent||'').trim().toLowerCase().startsWith((names[wanted]||'VidFast').toLowerCase()));
+      const button=Array.from(document.querySelectorAll('button')).find(b=>!b.disabled && b.getAttribute('aria-disabled')!=='true' && [b.textContent,b.getAttribute('aria-label'),b.getAttribute('title')].some(label=>(label||'').trim().toLowerCase().startsWith((names[wanted]||'VidFast').toLowerCase())));
       if(button&&window.__mayaSourceServer!==wanted){window.__mayaSourceServer=wanted;button.click();}
     }
     if(location.hostname==='7reels.cc' && location.pathname.startsWith('/tv/')){
