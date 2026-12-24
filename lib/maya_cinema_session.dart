@@ -231,7 +231,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
         final refreshCinegram = source.host == 'cinegram.tv' && allowSlowerServers;
         final card = !refreshCinegram && source.host=='cinegram.tv' && source.path.startsWith('/movie/')
             ? await repository.rememberedDetail(source) : null;
-        if (card != null) {
+        if(source.host=='7reels.cc'){
+          original=await repository.detail(source,force:allowSlowerServers);
+        } else if (card != null) {
           // Load the normal player directly from the selected listing. Preview
           // fetches richer metadata separately, without blocking playback.
           original = card;
@@ -241,7 +243,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
                   (source.host == '9xflix.review' && allowSlowerServers));
         }
       } catch (_) {
-        if (source.host == 'ghostflix.st') rethrow;
+        if (source.host == 'ghostflix.st' || source.host == '7reels.cc') rethrow;
         final remembered = await repository.rememberedDetail(source);
         if (remembered == null) rethrow;
         original = remembered;
@@ -305,6 +307,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
         return card;
       }
 
+      if(source.host=='7reels.cc'){
+        if(await trySource(original) || _disposed)return;
+        throw failure ?? const MayaCinemaSourceException('7Reels did not return playable media.');
+      }
       if (source.host == 'ghostflix.st' && original.title.uri.host == source.host) {
         if (await trySource(original) || _disposed) return;
         throw failure ?? const MayaCinemaSourceException('GhostFlix did not provide a playable video.');
@@ -847,6 +853,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           ? 32 : page.host=='cinegram.tv' ? (checking || allowSlowerServers ? 104 : 52) : _multi(data.title.uri) && _requestedLabel.isEmpty
           ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
               ? 88 : const [56, 20, 64, 36][rank]))
+          : page.host=='7reels.cc' && page.path.startsWith('/tv/') ? (checking ? 88 : 64)
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {
         timer.cancel();found.completeError(const MayaCinemaSourceException('The video source is taking too long. Please retry.'));
