@@ -98,6 +98,21 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
       await _loadMessages(created);
     }finally{if(_valid)setState(()=>_manageBusy=false);}
   }
+  Future<void> _reviewJoinRequests()async{
+    final id=_chatId, session=_td;
+    if(id==null||!_isGroupChat||!_valid||_manageBusy||_browseBusy)return;
+    bool active()=>_valid&&_chatId==id&&identical(_td,session)&&session.auth=='authorizationStateReady';
+    if(!active())return;
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>MayaJoinRequests(
+      chatId:id,title:_chatTitle,active:active,
+      changes:session.messageUpdates.stream.where((e)=>e['@type']=='updateChatPendingJoinRequests'&&e['chat_id']==id),
+      auth:session.authUpdates.stream,
+      request:(method,args)async{
+        if(!active())throw StateError('Chat closed');
+        return session.request(method,args);
+      },
+    )));
+  }
   Future<void> _manageCommunity()async{
     final id=_chatId;
     if(!_valid||id==null||_manageBusy||!_isGroupChat)return;
@@ -134,6 +149,7 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
         ],
         if(owner&&supergroup)ListTile(leading:const Icon(Icons.public),title:const Text('Public username / private'),onTap:()=>Navigator.pop(ctx,'username')),
         if(_communityRight(status,'can_invite_users'))...[
+          ListTile(leading:const Icon(Icons.group_add_outlined),title:const Text('Join requests'),onTap:()=>Navigator.pop(ctx,'requests')),
           ListTile(leading:const Icon(Icons.link),title:const Text('Invite links'),onTap:()=>Navigator.pop(ctx,'invite')),
           ListTile(leading: const Icon(Icons.contacts_outlined), title: const Text('Add Telegram contacts'),
             onTap: () => Navigator.pop(ctx, 'contacts')),
@@ -169,6 +185,7 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
         ],
       ])))));
       if(!_valid||_chatId!=id||action==null)return;
+      if(action=='requests')return _reviewJoinRequests();
       setState(()=>_manageBusy=true);
       if (const {'members', 'admins', 'blocked'}.contains(action)) { await _communityMembers(chat, status, filter: action); return; }
       if (action == 'contacts') { await _addTelegramContacts(id); return; }

@@ -512,6 +512,7 @@ extension _MayaTelegramActions on _MayaTelegramNativeScreenState {
     }
     if (action == 'profile') return _chatProfile();
     if (action == 'search') return _searchInChat();
+    if(action=='requests'&&_canReviewRequests)return _reviewJoinRequests();
     if (action == 'manage') return _manageCommunity();
     if (action == 'refresh')
       return _loadMessages({'id': id, 'title': _chatTitle});

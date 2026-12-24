@@ -3,6 +3,9 @@ name: Check playback changes without packaging
   push:
     branches:
     - fix/seven-public-listings-1224
+    - fix/premiere-adaptive-1224
+    - fix/player-history-reactions-1224
+    - fix/premiere-small-start-1224
     - fix/playback-v17
     - fix/playback-v18
     - feature/post-share-links
