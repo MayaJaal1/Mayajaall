@@ -1,3 +1,4 @@
+import 'premiere_adaptation.dart';
 import 'maya_playback_routes.dart';
 import 'maya_ai.dart';
 import 'maya_ads.dart';
@@ -13273,6 +13274,38 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   List<MayaPlaybackVariant> _activeVariants = [];
   bool _qualityChanging = false;
   bool _premiereChanging=false;
+  bool _autoPremiere=true;
+  final _adaptive=PremiereAdaptation();
+  bool get _mayAdapt => _autoPremiere && _canStart && _isInitialized && !_hasError &&
+      !_adBreakRunning && !_resumeAdBusy && !_downloadOpening &&
+      WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed &&
+      ModalRoute.of(context)?.isCurrent==true;
+  void _adaptPremiere(){
+    if(widget.resolvePremiereEdition==null || widget.premiereEditions.length<2 ||
+        _premiereChanging || _qualityChanging || !_autoPremiere)return;
+    final now=_adClock.elapsedMilliseconds;
+    final direct=_directPlayer?.value;
+    final better=_betterPlayerController?.videoPlayerController?.value;
+    final buffering=direct?.isBuffering??better?.isBuffering??false;
+    if(!_mayAdapt || (!_playing&&!buffering) || _duration-_position<const Duration(seconds:25)){
+      _adaptive.reset(now,delay:1500);return;
+    }
+    final position=_position.inMilliseconds;
+    var end=position;
+    void include(Duration start,Duration stop){
+      if(start.inMilliseconds<=end+250 && stop.inMilliseconds>end)end=stop.inMilliseconds;
+    }
+    if(direct!=null){
+      for(final r in direct.buffered){include(r.start,r.end);}
+    }else if(better!=null){
+      for(final r in better.buffered){include(r.start,r.end);}
+    }
+    final id=_adaptive.sample(now:now,position:position,bufferedEnd:end,
+        buffering:buffering,speed:_playbackSpeed,currentId:_premiereEditionId,rows:widget.premiereEditions);
+    if(id==null)return;
+    final target=widget.premiereEditions.firstWhere((r)=>r['id']==id);
+    unawaited(_switchPremiereEdition(target,automatic:true));
+  }
   bool _premiereFallbackUsed=false;
   late String _premiereEditionId=widget.premiereInitialId;
   Timer? _positionTicker;
@@ -13629,7 +13662,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _positionTicker = Timer.periodic(const Duration(milliseconds: 350), (_) {
       if (mounted) _queueAdResume();
       if (mounted && _cinema) _monitorMultiPlayback();
-      if(mounted && _isInitialized) _syncDisplay();
+      if(mounted && _isInitialized){_syncDisplay();_adaptPremiere();}
       if (mounted && _isInitialized) {
         if (_playing) unawaited(_saveCinemaProgress());
         _watchEpisodeEnd();
@@ -16156,15 +16189,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     showModalBottomSheet<void>(context:context,isScrollControlled:true,backgroundColor:AppThemes.kCardBg,builder:(sheet)=>SafeArea(child:ConstrainedBox(
       constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(sheet).height*.7),child:ListView(shrinkWrap:true,children:[
         ListTile(title:Text(language?'Available language editions':'Available source qualities'),subtitle:const Text('Separate source files · language labels from Telegram captions')),
+        if(!language)ListTile(title:const Text('Auto'),subtitle:const Text('Adjust quality to connection speed'),
+          trailing:_autoPremiere?const Icon(Icons.check,color:AppThemes.kGreen):null,
+          onTap:(){Navigator.pop(sheet);setState(()=>_autoPremiere=true);_adaptive.reset(_adClock.elapsedMilliseconds);}),
         if(language)ListTile(leading:const Icon(Icons.music_note),title:const Text('Audio tracks in current video'),onTap:(){Navigator.pop(sheet);_showActualAudioTracks();}),
         for(final row in ordered)ListTile(
           title:Text(language?_premiereLanguageLabel(row):_premiereQualityLabel(row)),
           subtitle:Text('${language?_premiereQualityLabel(row):_premiereLanguageLabel(row)} · ${((row['size'] as num? ?? 0)/1048576).toStringAsFixed(0)} MiB'),
-          trailing:row['id']==_premiereEditionId?const Icon(Icons.check,color:AppThemes.kGreen):null,
-          onTap:(){Navigator.pop(sheet);unawaited(_switchPremiereEdition(row));}),
+          trailing:(language||!_autoPremiere)&&row['id']==_premiereEditionId?const Icon(Icons.check,color:AppThemes.kGreen):null,
+          onTap:(){Navigator.pop(sheet);if(!language)setState(()=>_autoPremiere=false);unawaited(_switchPremiereEdition(row));}),
       ]))));
   }
-  Future<void> _switchPremiereEdition(Map<String,dynamic> row)async{
+  Future<void> _switchPremiereEdition(Map<String,dynamic> row,{bool automatic=false})async{
     final id=row['id']?.toString()??'',resolve=widget.resolvePremiereEdition;
     if(id.isEmpty||id==_premiereEditionId||resolve==null||_premiereChanging||_qualityChanging||_downloadOpening)return;
     final oldId=_premiereEditionId,oldUrl=_qualityUrl,oldLabel=_selectedQuality,oldDuration=_sourceDuration;
@@ -16173,10 +16209,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     try{
       final uri=await resolve(id);
       if(!mounted)return;
+      if(automatic && !_mayAdapt){await widget.retainPremiereEdition?.call(oldId);return;}
       final seconds=row['duration'];
       // Use the selected file duration rather than the previous encode.
       if(seconds is num&&seconds>0)_sourceDuration=Duration(seconds:seconds.toInt());
-      await _switchQuality(MayaPlaybackVariant(_premiereQualityLabel(row),uri));
+      await _switchQuality(MayaPlaybackVariant(_premiereQualityLabel(row),uri),resumePending:automatic);
       if(!mounted)return;
       if(_qualityUrl==uri.toString()&&_isInitialized&&!_hasError){
         setState(()=>_premiereEditionId=id);
@@ -16191,7 +16228,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       if(mounted)_showFeedback('Selected edition unavailable; previous video retained');
       await widget.retainPremiereEdition?.call(oldId);
     }}
-    finally{_premiereChanging=false;}
+    finally{
+      if(automatic && _premiereEditionId!=id)_adaptive.reset(_adClock.elapsedMilliseconds,delay:90000);
+      _premiereChanging=false;
+    }
   }
 
   void _showQualityDialog() {
@@ -16247,7 +16287,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     );
   }
 
-  Future<void> _switchQuality(MayaPlaybackVariant variant) async {
+  Future<void> _switchQuality(MayaPlaybackVariant variant,{bool resumePending=false}) async {
     if (widget.liveMode) {
       _failedLiveUrls.clear();
       await _startLiveChannel(variant);
@@ -16257,7 +16297,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         variant.url.toString() == (_qualityUrl ?? widget.videoUrl))
       return;
     final position = widget.liveMode ? Duration.zero : _position;
-    final wasPlaying = _playing || _resumeAdPosition != null;
+    final wasPlaying = _playing || _resumeAdPosition != null || (resumePending && _canStart);
     _resumeAdTimer?.cancel();
     _resumeAdPosition = null;
     _resumeAdAttempt = null;
