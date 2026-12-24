@@ -29,12 +29,21 @@ const mayaCatalogCardScript = r'''(()=>{
       if(state.quiet<6&&Date.now()-state.start<12000)return '';
       const output=document.createElement('main');
       for(const a of state.links.values())output.append(a);
+      if(document.querySelector("button"))navigation(output);
       return output.outerHTML;
     }
     if(Date.now()-state.start<1800)return '';
   }
+  function navigation(output){
+    if(location.hostname!=='7reels.cc'||!document.querySelector('button'))return;
+    const next=Array.from(document.querySelectorAll('button')).find(b=>!b.disabled &&
+      b.getAttribute('aria-disabled')!=='true' && b.textContent.trim()==='Next');
+    if(next){const a=document.createElement('a');a.setAttribute('rel','next');output.append(a);}
+  }
   const root=window.__mayaPublicCards;
   if(root){
+    if(location.hostname==='7reels.cc' && root.output.querySelector("a[href]") &&
+        (Date.now()-root.created>8500 || root.returning && Date.now()-root.started>1800))root.done=true;
     if(root.done)return root.output.outerHTML;
     const here=location.href;
     if(root.waiting){
@@ -51,17 +60,26 @@ const mayaCatalogCardScript = r'''(()=>{
       if(Date.now()-root.started<1400)return '';
       root.waiting=null;
     }
-    if(root.returning){if(here!==root.home)return '';root.returning=false;}
+    if(root.returning){
+      if(here!==root.home && !(location.hostname==='7reels.cc' && location.pathname===new URL(root.home).pathname))return '';
+      root.home=here;root.returning=false;
+    }
     if(root.index>=root.cards.length || Date.now()-root.created>14000){root.done=true;return root.output.outerHTML;}
-    const item=root.cards[root.index++];
+    const item=root.cards[root.index];
     const card=Array.from(document.querySelectorAll('[data-movie-card="true"],.media-card')).find(e=>e.querySelector('img')?.alt===item.name);
+    if(!card && location.hostname==='7reels.cc' && Date.now()-root.started<1200)return '';
+    root.index++;
     if(card){root.waiting=item;root.started=Date.now();card.click();}return '';
   }
   const cards=Array.from(document.querySelectorAll('[data-movie-card="true"],.media-card')).filter(e=>e.querySelector('img')?.alt);
-  if(!cards.length)return '';
+  if(!cards.length){
+    if(location.hostname==='7reels.cc')document.querySelector('main')?.scrollIntoView({block:'end'});
+    return '';
+  }
   const output=document.createElement('main');
+  navigation(output);
   const unique=new Set();
   window.__mayaPublicCards={home:location.href,origin:location.origin,created:Date.now(),index:0,waiting:null,returning:false,done:false,output,
-    cards:cards.map(e=>{const img=e.querySelector('img');return {name:img.alt,poster:img.currentSrc||img.src,year:((e.textContent||'').match(/\b(?:19|20)\d{2}\b/)||[''])[0]};}).filter(e=>{const key=e.name+'|'+e.poster;if(unique.has(key))return false;unique.add(key);return true;}).slice(0,12)};
+    cards:cards.map(e=>{const img=e.querySelector('img');return {name:img.alt,poster:img.currentSrc||img.src,year:((e.textContent||'').match(/\b(?:19|20)\d{2}\b/)||[''])[0]};}).filter(e=>{const key=e.name+'|'+e.poster;if(unique.has(key))return false;unique.add(key);return true;}).slice(0,location.hostname==='7reels.cc'?cards.length:12)};
   return '';
 })()''';

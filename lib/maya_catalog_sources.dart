@@ -54,7 +54,11 @@ class MayaCatalogProvider {
       path: query.isNotEmpty ? '/' : kind == MayaCatalogKind.movies ? '/genre/movies/${page>1?'page/$page/':''}' :
         kind == MayaCatalogKind.series ? '/genre/series/${page>1?'page/$page/':''}' : page>1?'/page/$page/':home,
       queryParameters: query.isNotEmpty ? {'s': query} : null);
-    if (host == '7reels.cc') return origin.replace(path: query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/series' : home, queryParameters: query.isNotEmpty ? {'q': query} : null);
+    if (host == '7reels.cc') {
+      final path=query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/series' : home;
+      return origin.replace(path:path,queryParameters:query.isNotEmpty ? {'q':query} :
+          page>1 && path!=home ? {'page':'$page'} : null);
+    }
     if (host == 'nightflix.st') return origin.replace(
       path: query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/tv' : home,
       queryParameters: query.isNotEmpty ? {'q': query} : null);
@@ -612,6 +616,21 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     final kind = uri.queryParameters['type'] == 'tv' ? MayaCatalogKind.series : uri.queryParameters['type'] == 'movie' ? MayaCatalogKind.movies : MayaCatalogKind.all;
     final query = uri.queryParameters['q'] ?? '';
     final page = int.tryParse(uri.queryParameters['page'] ?? '') ?? 1;
+    if (page>1 && query.isEmpty && twoSiteFeed && additionalSources &&
+        MayaCatalogRepository.renderDocument!=null && kind!=MayaCatalogKind.anime) {
+      final seven=discoveryProviders.firstWhere((p)=>p.host=='7reels.cc');
+      final parts=await Future.wait([
+        _readPrimaryPage(uri),
+        for(final section in kind==MayaCatalogKind.all ? [MayaCatalogKind.movies,MayaCatalogKind.series] : [kind])
+          _providerPage(seven,section,'',page).catchError((Object _)=>MayaCatalogPage(items:const [],page:page)),
+      ]);
+      final rows=<Uri,MayaCatalogTitle>{};
+      for(final part in parts){
+        for(final item in part.items){rows.putIfAbsent(item.uri,()=>item);}
+      }
+      return MayaCatalogPage(items:rows.values.toList(),page:page,
+          nextPage:parts.any((part)=>part.nextPage!=null)?page+1:null);
+    }
     final additional = discoveryProviders.where((source) =>
         page == 1 || !const {'net11.cc','nightflix.st'}.contains(source.host));
     if (additional.isEmpty) return _readPrimaryPage(uri);
