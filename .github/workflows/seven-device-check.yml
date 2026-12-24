@@ -6,6 +6,10 @@ permissions:
   contents: read
 jobs:
   device:
+    strategy:
+      fail-fast: false
+      matrix:
+        section: [series, movies, provider]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -599,4 +603,4 @@ jobs:
         disable-animations: true
         emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
         script: |
-          bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/seven_device_test.dart -d emulator-5554 --timeout=4m
+          bash "$RUNNER_TEMP/maya-gradle-retry.sh" flutter test integration_test/seven_device_test.dart --dart-define=CASE=${{ matrix.section }} -d emulator-5554 --timeout=4m

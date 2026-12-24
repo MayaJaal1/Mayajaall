@@ -32,6 +32,7 @@ void main() {
     '7Reels provider': 'https://7reels.cc/series?genre=0&sort=popular&country=ALL&lang=ALL&provider=8&page=1',
   };
   for (final entry in cases.entries) {
+    if(entry.key != '7Reels ${const String.fromEnvironment("CASE")}')continue;
     testWidgets(
       'report playback and audio for ${entry.key}',
       (tester) async {
