@@ -27,9 +27,11 @@ void main() {
   });
   const multimovies = true;
   const cases = {
-    '7Reels series': 'https://7reels.cc/series',
-    '7Reels movies': 'https://7reels.cc/movies',
-    '7Reels provider': 'https://7reels.cc/series?genre=0&sort=popular&country=ALL&lang=ALL&provider=8&page=1',
+    '7Reels prime': 'Amazon Prime Video',
+    '7Reels hotstar': 'JioHotstar',
+    '7Reels sony': 'Sony Liv',
+    '7Reels zee': 'Zee5',
+    '7Reels netflix': 'Netflix',
   };
   for (final entry in cases.entries) {
     if(entry.key != '7Reels ${const String.fromEnvironment("CASE")}')continue;
@@ -41,7 +43,10 @@ void main() {
             home: Scaffold(body: Text('Checking video source')),
           ),
         );
-        var source = Uri.parse(entry.value);
+        final series=entry.key.endsWith('netflix')||entry.key.endsWith('sony');
+        final id=await waitWithLiveFrames(tester,MayaCatalogBrowser.sevenFilter(entry.value,series:series),timeout:const Duration(seconds:25));
+        debugPrint('7REELS ${entry.value} provider=$id');
+        var source = Uri.https('7reels.cc',series?'/series':'/movies',{'genre':'0','sort':'popular','country':'ALL','lang':'ALL','provider':id,'page':'1'});
         if(source.path=='/series'||source.path=='/movies'){
           final doc=await waitWithLiveFrames(tester,MayaCatalogBrowser.load(source),timeout:const Duration(seconds:25));
           final items=MayaCatalogProviders.parsePage(doc,source,kind:source.path=="/movies"?MayaCatalogKind.movies:MayaCatalogKind.series).items;
