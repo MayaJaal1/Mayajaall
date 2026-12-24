@@ -47,7 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Only the catalog release from this exact parent also publishes a website APK.
-      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && 'dual') || 'apk' }}
+      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && 'shorebird_patch') || 'apk' }}
       MAYA_PATCH_RELEASE: ${{ inputs.patch_release || '' }}
       MAYA_PATCH_TRACK: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && 'stable') || inputs.patch_track) || 'staging' }}
     steps:
@@ -1094,13 +1094,22 @@ jobs:
           original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
           resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
           manifest=android/app/src/main/AndroidManifest.xml
-          if [[ ( "${MAYA_OTA_LATEST:-}" == 1.8.2+1465 || ( "${MAYA_OTA_LATEST:-}" == 1.8.2+1495 && "${GITHUB_EVENT_NAME}" == push && "${{ github.event.before }}" == 0bf40834340e46bb74e460701fc94a656df4a609 ) ) && " $bases " != *" 1.8.2+1461 "* ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && " $bases " != *" 1.8.2+1461 "* ]] &&
+              [[ "${MAYA_OTA_LATEST:-}" == 1.8.2+1505 || "${MAYA_OTA_LATEST:-}" == 1.8.2+1465 ]] &&
+              git diff --quiet "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" ":(exclude)$manifest" &&
+              git diff --quiet 92202902dde968cb29d973c7a2677061c5834f7d HEAD -- "$manifest"; then
             bases="$bases 1.8.2+1461"
           fi
           cp "$manifest" "$RUNNER_TEMP/maya-current-manifest.xml"
           for base in $bases; do
             cp "$RUNNER_TEMP/maya-current-manifest.xml" "$manifest"
             prepare_manifest "$base"
+            git restore --source=HEAD -- "$resolver"
+            case "$base" in
+              1.8.2+1462|1.8.2+1465|1.8.2+1495)
+                git diff --exit-code e1408200444b299e79e8393366c050f6075f74f5 HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver"
+                git restore --source=e1408200444b299e79e8393366c050f6075f74f5 -- "$resolver" ;;
+            esac
             if [[ "$base" == 1.8.2+1461 ]]; then
               git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" ":(exclude)$manifest"
               git restore --source="$original" -- "$resolver"
@@ -1114,6 +1123,8 @@ jobs:
             grep -E 'Platform: Android |Published patch' "$patch_log" >> "$GITHUB_STEP_SUMMARY" || true
             rm -f "$patch_log"
           done
+          git restore --source=HEAD -- "$resolver"
+          cp "$RUNNER_TEMP/maya-current-manifest.xml" "$manifest"
         elif [[ "$UPDATE_MODE" == shorebird_release ]]; then
           # Keep all icon glyphs in new bases so UI-only icon changes can be patched.
           shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER" --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
