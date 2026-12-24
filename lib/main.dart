@@ -3268,8 +3268,7 @@ class FirebaseService {
       final isLiked = likeSnap.snapshot.value != null;
 
       if (isLiked) {
-        await likeRef.remove();
-        return false;
+        return true;
       } else {
         await _rtdb.child('links/$videoId').update({
           'likes/$uid':DateTime.now().millisecondsSinceEpoch,
@@ -10450,7 +10449,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
         method: 'POST',
         body: {
           'action': action,
-          if (value != null) 'value': post['reaction'] == value ? 0 : value,
+          if (value != null) 'value': mayaVideoVote(post['reaction'],value),
           if (action == 'save') 'saved': post['saved'] != true,
         },
       );
@@ -15538,14 +15537,19 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       if(old==0&&(_isLiked||_isUnliked)){
         // Existing Firebase reactions must be changed at their original location.
         final uid=_watchOwner;
-        final next=(_isLiked&&value==1)||(_isUnliked&&value==-1)?0:value;
+        if(_isLiked&&value==1)return;
+        final next=mayaVideoVote(_isLiked?1:-1,value);
         await FirebaseDatabase.instance.ref('links/${widget.videoId}').update({
           'likes/$uid':next==1?DateTime.now().millisecondsSinceEpoch:null,
           'unlikes/$uid':next==-1?DateTime.now().millisecondsSinceEpoch:null,
         }).timeout(const Duration(seconds:12));
         return;
       }
-      final next=old==value?0:value;
+      if(old==1&&value==1){
+        setState(()=>_community=before);
+        return;
+      }
+      final next=mayaVideoVote(old,value);
       final reply=await MayaCommunityApi.request('/$key/reaction',method:'POST',body:{'value':next});
       if(reply['ok']!=true)throw const HttpException('Reaction unconfirmed');
       if(!active()||version!=_reactionVersion)return;
@@ -15580,7 +15584,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   Future<void> _socialReact(int value) async {
     try {
-      final next = _community['reaction'] == value ? 0 : value;
+      if(value==1&&_community['reaction']==1)return;
+      final next = mayaVideoVote(_community['reaction'],value);
       if (_channelVideo) {
         await MayaChannelsApi.request(
           '$_channelPostPath/action',
@@ -19750,6 +19755,8 @@ class _MayaChannelUploadDialogState extends State<_MayaChannelUploadDialog> {
 
 // Legacy reactions stay in Firebase. New hosted reactions use the existing
 // authenticated video_reactions endpoint, keyed independently of referral URLs.
+int mayaVideoVote(Object? current,int requested)=>requested==1?1:(current==requested?0:requested);
+
 Map<String,int> mayaHostedReactionState(Map<String,dynamic> data,Map<String,int> legacy,
     {required bool liked,required bool disliked}){
   int count(String key)=>(data[key] as num?)?.toInt()??0;
