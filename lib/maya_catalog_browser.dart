@@ -56,6 +56,7 @@ class MayaCatalogBrowser {
       const text=b=>(b.textContent||b.getAttribute('aria-label')||'').trim().replace(/\s+/g,' ');
       const buttons=Array.from(document.querySelectorAll('button:not([disabled]):not([aria-disabled="true"])'));
       const find=name=>buttons.find(b=>text(b).toLowerCase()===name.toLowerCase());
+      const key=value=>value.toLowerCase().replace(/[^a-z0-9]/g,'');
       const state=window.__mayaProvider ||= {};
       if(!state.selected&&!find('All sources')){
         if(state.opened&&Date.now()-state.opened<1800)return '';
@@ -67,8 +68,21 @@ class MayaCatalogBrowser {
       if(!state.selected){
         if(!find('All sources'))return '';
         const wanted=__NAME__;
-        const option=find(wanted);
-        if(!option)return '';
+        const all=find('All sources');
+        let box=all.parentElement, choices=[];
+        for(let depth=0;depth<4&&box&&box!==document.body;depth++,box=box.parentElement){
+          const menu=find('Source');
+          if((menu&&box.contains(menu))||box.querySelector('[data-movie-card]'))break;
+          choices=buttons.filter(b=>b!==all&&box.contains(b)&&text(b));
+          if(choices.length)break;
+        }
+        const option=choices.find(b=>key(text(b))===key(wanted));
+        if(!option){
+          if(!state.waiting)state.waiting=Date.now();
+          if(choices.length&&Date.now()-state.waiting>4000)
+            return JSON.stringify({unavailable:true,padding:' '.repeat(120)});
+          return '';
+        }
         state.selected=Date.now();option.click();return '';
       }
       const id=new URL(location.href).searchParams.get('provider');
@@ -79,7 +93,9 @@ class MayaCatalogBrowser {
       'source':uri.toString(),'documentMode':true,'titlePage':false,
       'documentGroup':'filter:${uri.path}','catalogScript':script,
     }).timeout(const Duration(seconds:22));
-    final id=jsonDecode(result??'{}')['provider'];
+    final data=jsonDecode(result??'{}');
+    if(data['unavailable']==true)throw const MayaCatalogException('Platform not listed in the current Source menu.');
+    final id=data['provider'];
     if(id is! String||!RegExp(r'^[1-9]\d*$').hasMatch(id))throw const MayaCatalogException('Platform unavailable.');
     return id;
   }

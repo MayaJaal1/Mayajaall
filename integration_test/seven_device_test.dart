@@ -30,7 +30,7 @@ void main() {
     final series=const ['netflix','sony'].contains(const String.fromEnvironment('CASE'));
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:Text('Reading public platforms'))));
     final names=await waitWithLiveFrames(tester,MayaCatalogBrowser.sevenPlatforms(series:series),timeout:const Duration(seconds:25));
-    debugPrint('7REELS platforms ${names.length} ${names.take(12).join(", ")}');
+    debugPrint('7REELS platforms ${names.length} ${names.join(", ")}');
     expect(names,isNotEmpty);
   });
   const cases = {
