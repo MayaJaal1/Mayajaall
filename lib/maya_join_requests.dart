@@ -20,7 +20,7 @@ class _JoinRequestsState extends State<MayaJoinRequests>{
   final names=<int,String>{};
   late final StreamSubscription<Map<String,dynamic>> changes;
   late final StreamSubscription<String> auth;
-  bool busy=false, ended=false, dirty=false;
+  bool confirming=false, busy=false, ended=false, dirty=false;
   String error='';
   int total=0;
   Map<String,dynamic>? cursor;
@@ -67,7 +67,7 @@ class _JoinRequestsState extends State<MayaJoinRequests>{
   }
   void finish(){
     if(!live)return;
-    setState(()=>busy=false);
+    setState((){busy=false;confirming=false;});
     if(dirty){dirty=false;unawaited(load());}
   }
   Future<void> resolve(int id)async{
@@ -79,7 +79,7 @@ class _JoinRequestsState extends State<MayaJoinRequests>{
   }
   Future<void> accept([int? id])async{
     if(!live||busy||rows.isEmpty||error.isNotEmpty)return;
-    setState(()=>busy=true);
+    setState((){busy=true;confirming=id==null;});
     try{
       if(id==null){
         final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
@@ -90,6 +90,7 @@ class _JoinRequestsState extends State<MayaJoinRequests>{
             FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Accept all')),
           ]));
         if(ok!=true||!live)return;
+        setState(()=>confirming=false);
       }
       if(!live)return;
       final result=await widget.request(id==null?'processChatJoinRequests':'processChatJoinRequest',{
@@ -113,7 +114,7 @@ class _JoinRequestsState extends State<MayaJoinRequests>{
       ListTile(title:Text(widget.title,maxLines:1,overflow:TextOverflow.ellipsis),
         subtitle:Text('$total pending'),
         trailing:FilledButton(onPressed:busy||ended||rows.isEmpty||error.isNotEmpty?null:()=>accept(),child:const Text('Accept all'))),
-      if(busy)const LinearProgressIndicator(),
+      if(busy&&!confirming)const LinearProgressIndicator(),
       if(error.isNotEmpty)Padding(padding:const EdgeInsets.all(16),child:Text(error)),
       if(!busy&&error.isEmpty&&rows.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Text('No pending requests')),
       Expanded(child:ListView.builder(itemCount:rows.length+(cursor!=null?1:0),itemBuilder:(context,i){
