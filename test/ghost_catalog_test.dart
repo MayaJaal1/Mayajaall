@@ -5,6 +5,27 @@ import 'package:http/testing.dart';
 
 void main() {
   final home = Uri.parse('https://ghostflix.st/');
+  test('Read separate GhostFlix watch controls and files once without changing the title URL', () async {
+    final movie = home.resolve('/movie/93');
+    final watch = home.resolve('/watch/movie/93');
+    final seen = <Uri>[];
+    final repo = MayaCatalogRepository(persist:false,includeGhostCatalog:true,
+      client:MockClient((request) async {
+        seen.add(request.url);
+        return http.Response(request.url == movie
+          ? '<main><h1>Sample</h1><a href="/watch/movie/93">Play</a></main>'
+          : '<main><h1>Sample</h1><button data-server="1">First</button>'
+            '<button data-server="2">Second</button><div class="languages">Hindi</div>'
+            '<video><source label="720p" data-size="812 MB" src="https://cdn.example/a.mp4"></video></main>',200);
+      }));
+    final detail = await repo.detail(movie);
+    expect(detail.title.uri,movie);
+    expect(detail.servers.where((s)=>!s.direct).map((s)=>s.uri),[watch,watch]);
+    expect(detail.downloads.single.label,'720p · 812 MB');
+    expect(detail.language,contains('Hindi'));
+    await repo.detail(movie);
+    expect(seen,[movie,watch]);
+  });
   test('GhostFlix preserves poster order, public links and real pagination', () {
     final page = MayaCatalogProviders.parsePage('''
       <a href="/movie/1"><img alt="First" data-src="/one.jpg"></a>

@@ -174,7 +174,12 @@ class MayaCinemaSession with WidgetsBindingObserver {
         await _attemptBrowser(data, [refresh], key);
       }
     } catch (error, stack) {
-      if (!_disposed) _fail(error, stack);
+      if (!_disposed && source.host == 'ghostflix.st' && error is! MayaCinemaSourceException &&
+          error is! MayaCatalogException) {
+        _fail(MayaCinemaSourceException(ghostLoadMessage(error,playback:true)),stack);
+      } else if (!_disposed) {
+        _fail(error, stack);
+      }
     } finally {
       await _cancelServerAttempts();
     }
@@ -236,6 +241,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
                   (source.host == '9xflix.review' && allowSlowerServers));
         }
       } catch (_) {
+        if (source.host == 'ghostflix.st') rethrow;
         final remembered = await repository.rememberedDetail(source);
         if (remembered == null) rethrow;
         original = remembered;
@@ -299,6 +305,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
         return card;
       }
 
+      if (source.host == 'ghostflix.st' && original.title.uri.host == source.host) {
+        if (await trySource(original) || _disposed) return;
+        throw failure ?? const MayaCinemaSourceException('GhostFlix did not provide a playable video.');
+      }
       final primary = hasOriginal ? trySource(original) : Future.value(false);
       final card = completeCard(original);
       final prepared = <String, Future<MayaCatalogDetail?>>{};
@@ -410,7 +420,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final client = http.Client();
       _ghostClients.add(client);
       try {
-        final media = await MayaCinemaLinkResolver.resolve([uri],source:data.title.uri,client:client)
+        final media = await MayaCinemaLinkResolver.resolve([uri],source:data.ghostWatchPage ?? data.title.uri,client:client)
             .timeout(const Duration(seconds:9));
         return (uri,media);
       } catch (_) {
@@ -445,7 +455,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
         if (!data.browserPlayback) {
           throw const MayaCinemaSourceException('No playable file is available for this title.');
         }
-        final controls = data.servers.where((s) => !s.direct && s.uri == data.title.uri).toList();
+        final controls = data.servers.where((s) => !s.direct && s.uri == (data.ghostWatchPage ?? data.title.uri)).toList();
         return _attemptBrowser(data, controls.isEmpty ? <MayaCatalogServer?>[null] : controls,
             MayaCinemaEpisodes.identity(data.title.uri));
       }
