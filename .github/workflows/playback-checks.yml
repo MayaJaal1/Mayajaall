@@ -2,7 +2,7 @@ name: Check playback changes without packaging
 'on':
   push:
     branches:
-    - fix/ghostflix-controls-1224
+    - fix/ghostflix-watch-1224
     - fix/playback-v17
     - fix/playback-v18
     - feature/post-share-links

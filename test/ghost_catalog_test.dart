@@ -87,4 +87,24 @@ void main() {
     await expectLater(repo.detail(home.resolve('/movie/1')),throwsA(isA<MayaCatalogException>()));
     expect(calls,0);
   });
+
+  test('Watch link preserves share identity and metadata when the card is merged', () {
+    final movie = home.resolve('/movie/940009');
+    final d = MayaCatalogProviders.parseDetail(
+        '<main><h1>Example</h1><a href="/watch/movie/940009">Play</a></main>', movie);
+    expect(d.title.uri,movie);
+    expect(d.browserPlayback,isTrue);
+    expect(d.withCard(d.title).ghostWatchPage,home.resolve('/watch/movie/940009'));
+  });
+  test('Watch targets must match title, origin and exact episode', () {
+    final url = home.resolve('/tv/42?season=1&episode=3');
+    for (final bad in ['https://outside.example/watch/tv/42','/watch/tv/43',
+        '/watch/tv/42?season=1&episode=2','/watch/tv/42','/watch/tv/42?season=1&episode=3&next=x']) {
+      final d = MayaCatalogProviders.parseDetail('<h1>Example</h1><a href="$bad">Play</a>',url);
+      expect(d.ghostWatchPage,isNull);
+    }
+    final d = MayaCatalogProviders.parseDetail(
+        '<h1>Example</h1><button data-href="/watch/tv/42?season=1&amp;episode=3">Watch</button>',url);
+    expect(d.ghostWatchPage,home.resolve('/watch/tv/42?season=1&episode=3'));
+  });
 }

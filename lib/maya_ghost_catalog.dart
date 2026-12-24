@@ -107,6 +107,27 @@ MayaCatalogPage _ghostPage(dom.Document doc,Uri base,MayaCatalogKind kind,int pa
     page:page,nextPage:more.isEmpty?null:page+1);
 }
 
+// Follow only a published Watch link for this exact movie or episode.
+Uri? _ghostWatchLink(dom.Document doc, Uri page) {
+  final path = page.path.replaceFirst(RegExp(r'/+$'), '');
+  if (page.host != _ghostHost || path.startsWith('/watch/') ||
+      !RegExp(r'^/(movie|movies|tv|series|shows?)/[a-zA-Z0-9_-]+(/season/[1-9]\d*/episode/[1-9]\d*)?$').hasMatch(path)) return null;
+  for (final el in doc.querySelectorAll('a[href],button[data-href],button[data-url]')) {
+    if (_ghostRestricted(el) || el.attributes.containsKey('disabled') ||
+        el.attributes['aria-disabled'] == 'true' || el.classes.contains('trailer')) continue;
+    final target = _ghostUrl(page,el.attributes['href'] ?? el.attributes['data-href'] ?? el.attributes['data-url']);
+    if (target == null || !MayaCatalogSource.sameOrigin(target,page) ||
+        target.path.replaceFirst(RegExp(r'/+$'), '') != '/watch$path') continue;
+    if (target.queryParametersAll.entries.any((e) =>
+        !const {'season','episode','s','e'}.contains(e.key) || e.value.length != 1 ||
+        !RegExp(r'^[1-9]\d*$').hasMatch(e.value.single))) continue;
+    if (const ['season','episode','s','e'].any((k) =>
+        page.queryParameters[k] != target.queryParameters[k])) continue;
+    return target;
+  }
+  return null;
+}
+
 MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
   String meta(String property)=>_clean(doc.querySelector('meta[property="$property"]')?.attributes['content']);
   String label(String css)=>_clean(doc.querySelector(css)?.text);
@@ -230,7 +251,8 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
     if (RegExp(r'trailer|download|advertisement',caseSensitive:false).hasMatch(name)) continue;
     controls.add(MayaCatalogServer(i,name.isEmpty ? 'Server ${i+1}' : name,page));
   }
-  final canStart = controls.isNotEmpty || play != null || doc.querySelectorAll('main button').any((el) =>
+  final watch = controls.isEmpty ? _ghostWatchLink(doc,page) : null;
+  final canStart = watch != null || page.path.startsWith('/watch/') || controls.isNotEmpty || play != null || doc.querySelectorAll('main button').any((el) =>
       RegExp(r'^(play|play movie|watch now)$',caseSensitive:false).hasMatch(_clean(el.text)));
   return MayaCatalogDetail(title:MayaCatalogTitle(uri:page,title:title,poster:poster,
     year:RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(title+' '+label('.year,.release-date')+' '+published)?.group(0)??'',
@@ -242,5 +264,5 @@ MayaCatalogDetail _ghostDetail(dom.Document doc,Uri page) {
     servers:[...servers.values,...controls],seasons:seasons,episodes:episodes.values.toList(),
     selectedSeason:int.tryParse(page.queryParameters['season']??'') ?? (seasons.isEmpty?1:seasons.first),
     externalId:RegExp(r'^\d{1,10}$').hasMatch(tmdb)?tmdb:'',
-    browserPlayback:canStart);
+    ghostWatchPage:watch, browserPlayback:canStart);
 }

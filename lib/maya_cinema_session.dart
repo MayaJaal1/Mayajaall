@@ -722,7 +722,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     // The user can leave before Android finishes opening the WebView.
     unawaited(found.future.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     bool checking = false;
-    final page = MayaCatalogProviders.playbackPage(data.title.uri);
+    final page = data.ghostWatchPage ?? MayaCatalogProviders.playbackPage(data.title.uri);
     // Keep other providers' timing even when reached as a fallback.
     final cinegramPage = source.host == 'cinegram.tv' && page.host == 'cinegram.tv';
     final minimum = kDebugMode && _debugMinimum != null ? _debugMinimum! : 120.0;
