@@ -13029,6 +13029,25 @@ Widget _mayaPlaybackEntry(String source, {Map<dynamic,dynamic>? record}) {
   return StreamPreviewScreen(targetUrl: source);
 }
 
+class MayaSeekGesture {
+  Duration? preview;
+  void drag(double ms){preview=Duration(milliseconds:ms.round());}
+  Duration finish(double ms){
+    preview=null;
+    return Duration(milliseconds:ms.round());
+  }
+}
+
+bool mayaCanResumeBuffer({required bool ordinaryReturn,required bool initialized,
+    required bool failed,required bool active,required bool foreground})=>
+    ordinaryReturn && initialized && !failed && active && foreground;
+
+bool mayaRetrySeek(int status,String hint){
+  if(status==408||status==502||status==503||status==504)return true;
+  if(status!=0&&status!=200&&status!=206)return false;
+  return RegExp(r'timed? ?out|connection reset|socketexception|connection closed|broken pipe|unexpected end of stream',caseSensitive:false).hasMatch(hint);
+}
+
 bool mayaHoldDisplay({required bool playing,required bool visible,required bool resumed,required bool failed}) =>
     playing && visible && resumed && !failed;
 
@@ -13282,7 +13301,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed &&
       ModalRoute.of(context)?.isCurrent==true;
   void _adaptPremiere(){
-    if(widget.resolvePremiereEdition==null || widget.premiereEditions.length<2 ||
+    if(_scrub.preview!=null || _pendingSeeks!=0 || widget.resolvePremiereEdition==null || widget.premiereEditions.length<2 ||
         _premiereChanging || _qualityChanging || !_autoPremiere)return;
     final now=_adClock.elapsedMilliseconds;
     final direct=_directPlayer?.value;
@@ -13322,6 +13341,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<String?>? _firstVideoPreload;
   int? _pendingAdBreak;
   int _pendingAdDeadlineMs = 0;
+  final _scrub=MayaSeekGesture();
+  bool _ordinaryReturn=false;
+  Duration? _seekTarget;
+  int _seekTime=-60000;
+  bool _retriedSeek=false;
   Duration? _resumeAdPosition;
   int? _resumeAdAttempt;
   bool _resumeAdBusy = false;
@@ -13329,8 +13353,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   // Keep the exact content position before an external ad covers the player.
   // Do not rely on the SDK dismissal callback arriving after Android resumes.
-  void _rememberAdPlayback() {
+  void _rememberAdPlayback({bool ordinary=false}) {
     if (!_playing || _resumeAdPosition != null) return;
+    _ordinaryReturn=ordinary;
     _resumeAdPosition = _position;
     _resumeAdAttempt = _playbackAttempt;
   }
@@ -13361,8 +13386,31 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _resumeAdPosition = null;
     _resumeAdAttempt = null;
     _resumeAdBusy = true;
+    final warm=_ordinaryReturn;
+    _ordinaryReturn=false;
     _pendingPlay = true;
     try {
+      if(mayaCanResumeBuffer(ordinaryReturn:warm,initialized:_isInitialized,failed:_hasError,
+          active:_canStart,foreground:WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)){
+        final generation=_playbackAttempt;
+        final direct=_directPlayer,better=_betterPlayerController;
+        try{
+          if(direct!=null){
+            await direct.play().timeout(const Duration(seconds:3));
+          }else if(better!=null){
+            await better.play().timeout(const Duration(seconds:3));
+          }else{throw StateError('Missing video controller');}
+          if(!mounted||generation!=_playbackAttempt||!_canStart)return;
+          if(WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed){
+            _resumeAdPosition=position;_resumeAdAttempt=generation;_ordinaryReturn=true;
+            await direct?.pause();await better?.pause();return;
+          }
+          if(!_hasError){_resetControlTimer();_syncDisplay();return;}
+        }catch(_){
+          if(!mounted||generation!=_playbackAttempt||!_canStart)return;
+        }
+      }
+      if(!_canStart||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
       // Recreate the decoder/texture: play() alone can leave a black surface
       // after an Android full-screen advertising activity returns.
       await _initVideo(startPosition: position, playWhenReady: true);
@@ -13825,7 +13873,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (state != AppLifecycleState.resumed) {
       unawaited(_saveWatchProgress(force:true));
       if (_isInitialized && !_hasError && !_resumeAdBusy &&
-          ModalRoute.of(context)?.isCurrent == true) _rememberAdPlayback();
+          ModalRoute.of(context)?.isCurrent == true) _rememberAdPlayback(ordinary:!_adBreakRunning&&!_downloadOpening);
       _resumeAdTimer?.cancel();
       _directPlayer?.pause();
       _betterPlayerController?.pause();
@@ -14268,7 +14316,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _preparationRetries = 0;
       _failedCatalogHosts.clear();
     }
-    final position = _cinema && !_isInitialized && _pendingStartPosition > Duration.zero
+    final position = _hasError && _seekTarget!=null && _adClock.elapsedMilliseconds-_seekTime<30000
+        ? _seekTarget! : !_isInitialized && _pendingStartPosition>Duration.zero
         ? _pendingStartPosition : _position;
     try {
       if (_cinema) {
@@ -14436,6 +14485,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
     if (!mounted || attempt != _playbackAttempt || !_hasError) return;
     final original=Uri.tryParse(widget.sourcePageUrl);
+    if((_hostedVideo||widget.privateTelegram) && _seekTarget!=null &&
+        _adClock.elapsedMilliseconds-_seekTime<30000 && !_retriedSeek &&
+        !_refreshingSocialLink && _canStart && !_adBreakRunning &&
+        WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed &&
+        mayaRetrySeek(status,_decoderHint)){
+      _retriedSeek=true;
+      await _retryVideo(automatic:true);
+      return;
+    }
     // A transient provider failure or expired TeraBox stream may be retried
     // once. Access denials and unsupported formats are not bypassed.
     final teraSource = TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl);
@@ -14552,6 +14610,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }) async {
     _catalogWatchClock.interrupt();
     _sourceWatchClock.reset();
+    _scrub.preview=null;
+    _seekTarget=null;
     _pendingStartPosition = startPosition;
     _pendingPlay = playWhenReady;
     unawaited(_mayaKeepAwake(false));
@@ -14810,8 +14870,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       headers: headers,
       // Keep HLS alternate audio renditions discoverable even for cinema proxy streams.
       useAsmsAudioTracks: true,
-      bufferingConfiguration: const BetterPlayerBufferingConfiguration(
-        minBufferMs: 8000, maxBufferMs: 20000,
+      bufferingConfiguration: BetterPlayerBufferingConfiguration(
+        minBufferMs: 8000, maxBufferMs: !widget.liveMode&&(widget.privateTelegram||_hostedVideo)?45000:20000,
         bufferForPlaybackMs: 1000, bufferForPlaybackAfterRebufferMs: 2500,
       ),
     );
@@ -15226,7 +15286,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                         children: [
                           if (!widget.liveMode) Slider(
                             value:
-                                _position.inMilliseconds
+                                (_scrub.preview??_position).inMilliseconds
                                     .toDouble()
                                     .clamp(
                                       0.0,
@@ -15240,11 +15300,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                                     .max(1, _duration.inMilliseconds)
                                     .toDouble(),
                             onChangeStart: (_) => _controlsTimer?.cancel(),
-                            onChanged:
-                                (v) => unawaited(
-                                  _seekTo(Duration(milliseconds: v.toInt())),
-                                ),
-                            onChangeEnd: (_) => _resetControlTimer(),
+                            onChanged:(v)=>setState(()=>_scrub.drag(v)),
+                            onChangeEnd:(v){
+                              final target=_scrub.finish(v);
+                              unawaited(_seekTo(target));
+                              _resetControlTimer();
+                            },
                           ),
                           Row(
                             children: [
@@ -15420,10 +15481,24 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         position < Duration.zero
             ? Duration.zero
             : (end > Duration.zero && position > end ? end : position);
+    final generation=_playbackAttempt;
+    _seekTarget=target;
+    _retriedSeek=false;
+    _seekTime=_adClock.elapsedMilliseconds;
+    _adaptive.reset(_seekTime,delay:5000);
     _pendingSeeks++;
     try {
-      await _directPlayer?.seekTo(target);
-      await _betterPlayerController?.seekTo(target);
+      final direct=_directPlayer;
+      if(direct!=null){await direct.seekTo(target);}
+      else{await _betterPlayerController?.seekTo(target);}
+    }catch(e){
+      if(!mounted||generation!=_playbackAttempt||_hasError||_seekTarget!=target)return;
+      if((_hostedVideo||widget.privateTelegram)&&_canStart&&!_retriedSeek&&
+          WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed&&mayaRetrySeek(0,e.toString())){
+        _retriedSeek=true;
+        setState(()=>_hasError=true);
+        await _retryVideo(automatic:true);
+      }else{_showFeedback('Could not seek. Please retry.');}
     } finally {
       _pendingSeeks--;
       _catalogWatchClock.interrupt();
