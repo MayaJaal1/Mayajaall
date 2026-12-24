@@ -13097,6 +13097,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final MayaCinemaSession? preparedPlayback;
   final String? preferredAudio;
   final String? catalogReferral;
+  final String? Function(String)? telegramReadStatus;
   final String premiereInitialId;
   final List<Map<String,dynamic>> premiereEditions;
   final Future<Uri> Function(String)? resolvePremiereEdition;
@@ -13127,6 +13128,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.preparedPlayback,
     this.preferredAudio,
     this.catalogReferral,
+    this.telegramReadStatus,
     this.premiereInitialId='',this.premiereEditions=const [],this.resolvePremiereEdition,this.retainPremiereEdition,
   });
 
@@ -15098,7 +15100,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (!_isInitialized) {
       if (!widget.liveMode && _openingClock.elapsed.inSeconds >= 12 && !_refreshingSocialLink) {
         return Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
-          Text(_directPlayer!=null?'Trying backup player…':'Waiting for video…'),
+          Text(widget.telegramReadStatus?.call(_premiereEditionId)??(_directPlayer!=null?'Trying backup player…':'Waiting for video…')),
           TextButton.icon(onPressed:()=>_retryVideo(),icon:const Icon(Icons.refresh),label:const Text('Retry')),
         ]));
       }
