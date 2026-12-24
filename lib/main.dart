@@ -3268,8 +3268,7 @@ class FirebaseService {
       final isLiked = likeSnap.snapshot.value != null;
 
       if (isLiked) {
-        await likeRef.remove();
-        return false;
+        return true;
       } else {
         await _rtdb.child('links/$videoId').update({
           'likes/$uid':DateTime.now().millisecondsSinceEpoch,
@@ -10450,7 +10449,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
         method: 'POST',
         body: {
           'action': action,
-          if (value != null) 'value': post['reaction'] == value ? 0 : value,
+          if (value != null) 'value': mayaVideoVote(post['reaction'],value),
           if (action == 'save') 'saved': post['saved'] != true,
         },
       );
@@ -15515,14 +15514,66 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     return '$h$m:$s';
   }
 
+  int _reactionVersion=0;
+  bool get _hostedVideo=>!widget.privateTelegram&&!widget.liveMode&&!_channelVideo&&!_social&&!_cinema&&
+      _isMayaVideoLink(Uri.tryParse(widget.sourcePageUrl)??Uri())&&_communityKey.startsWith('maya_');
+  Map<String,dynamic> get _playerReactions=>_hostedVideo
+      ?mayaHostedReactionState(_community,_stats,liked:_isLiked,disliked:_isUnliked):_community;
+  Future<void> _reactHosted(int value)async{
+    if(_likeBusy)return;
+    bool active()=>mounted && FirebaseAuth.instance.currentUser?.uid==_watchOwner;
+    _likeBusy=true;
+    try{
+      if(!await SecurityGuard.validateSession()||!active()){
+        if(mounted)_showFeedback('Sign in again to react');
+        return;
+      }
+      final key=_communityKey;
+      final version=++_reactionVersion;
+      final before=_community.containsKey('reaction')?_community:await MayaCommunityApi.request('/$key');
+      if(!active()||version!=_reactionVersion)return;
+      if(before['reaction'] is! num)throw const HttpException('Reaction unavailable');
+      final old=before['reaction'] as num;
+      if(old==0&&(_isLiked||_isUnliked)){
+        // Existing Firebase reactions must be changed at their original location.
+        final uid=_watchOwner;
+        if(_isLiked&&value==1)return;
+        final next=mayaVideoVote(_isLiked?1:-1,value);
+        await FirebaseDatabase.instance.ref('links/${widget.videoId}').update({
+          'likes/$uid':next==1?DateTime.now().millisecondsSinceEpoch:null,
+          'unlikes/$uid':next==-1?DateTime.now().millisecondsSinceEpoch:null,
+        }).timeout(const Duration(seconds:12));
+        return;
+      }
+      if(old==1&&value==1){
+        setState(()=>_community=before);
+        return;
+      }
+      final next=mayaVideoVote(old,value);
+      final reply=await MayaCommunityApi.request('/$key/reaction',method:'POST',body:{'value':next});
+      if(reply['ok']!=true)throw const HttpException('Reaction unconfirmed');
+      if(!active()||version!=_reactionVersion)return;
+      int total(String field,int sign)=>math.max(0,((before[field] as num?)?.toInt()??0)
+          -(old==sign?1:0)+(next==sign?1:0));
+      setState(()=>_community={...before,'likes':total('likes',1),'dislikes':total('dislikes',-1),'reaction':next});
+      unawaited(_loadCommunity());
+    }catch(e){
+      if(active()){
+        _showFeedback(e is HttpException?e.message:'Reaction not confirmed. Check your connection.');
+        unawaited(_loadCommunity());
+      }
+    }finally{_likeBusy=false;}
+  }
+
   Future<void> _loadCommunity() async {
+    final version=_reactionVersion;
     if(widget.privateTelegram&&!_premiereCommunity){await _nativeTelegramReaction(null);return;}
     try {
       final data =
           _channelVideo
               ? await MayaChannelsApi.request(_channelPostPath)
               : await MayaCommunityApi.request('/$_communityKey');
-      if (mounted)
+      if (mounted && version==_reactionVersion && (!_hostedVideo || FirebaseAuth.instance.currentUser?.uid==_watchOwner))
         setState(() {
           _community =
               _channelVideo ? {...data, 'dislikes': data['unlikes']} : data;
@@ -15533,7 +15584,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   Future<void> _socialReact(int value) async {
     try {
-      final next = _community['reaction'] == value ? 0 : value;
+      if(value==1&&_community['reaction']==1)return;
+      final next = mayaVideoVote(_community['reaction'],value);
       if (_channelVideo) {
         await MayaChannelsApi.request(
           '$_channelPostPath/action',
@@ -15595,6 +15647,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   );
 
   Future<void> _handleLike() async {
+    if(_hostedVideo){await _reactHosted(1);return;}
     if(widget.privateTelegram){if(_premiereCommunity)await _socialReact(1);else await _nativeTelegramReaction(1);return;}
     if (_social || _channelVideo || _cinema) {
       await _socialReact(1);
@@ -15623,6 +15676,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _handleDislike() async {
+    if(_hostedVideo){await _reactHosted(-1);return;}
     if(widget.privateTelegram){if(_premiereCommunity)await _socialReact(-1);else await _nativeTelegramReaction(-1);return;}
     if (_social || _channelVideo || _cinema) {
       await _socialReact(-1);
@@ -16599,37 +16653,37 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 if (!widget.privateTelegram||widget.telegramHistorySource.isNotEmpty) Row(
                   children: [
                     _playerAction(
-                      (_usesPlayerCommunity
-                              ? _community['reaction'] == 1
+                      ((_usesPlayerCommunity||_hostedVideo)
+                              ? _playerReactions['reaction'] == 1
                               : _isLiked)
                           ? Icons.thumb_up
                           : Icons.thumb_up_outlined,
                       _compactCount(
-                        _usesPlayerCommunity
-                            ? _community['likes']
+                        (_usesPlayerCommunity||_hostedVideo)
+                            ? _playerReactions['likes']
                             : _stats['likes'],
                       ),
                       _handleLike,
                       active:
-                          _usesPlayerCommunity
-                              ? _community['reaction'] == 1
+                          (_usesPlayerCommunity||_hostedVideo)
+                              ? _playerReactions['reaction'] == 1
                               : _isLiked,
                     ),
                     _playerAction(
-                      (_usesPlayerCommunity
-                              ? _community['reaction'] == -1
+                      ((_usesPlayerCommunity||_hostedVideo)
+                              ? _playerReactions['reaction'] == -1
                               : _isUnliked)
                           ? Icons.thumb_down
                           : Icons.thumb_down_outlined,
                       _compactCount(
-                        _usesPlayerCommunity
-                            ? _community['dislikes']
+                        (_usesPlayerCommunity||_hostedVideo)
+                            ? _playerReactions['dislikes']
                             : _stats['unlikes'],
                       ),
                       _handleDislike,
                       active:
-                          _usesPlayerCommunity
-                              ? _community['reaction'] == -1
+                          (_usesPlayerCommunity||_hostedVideo)
+                              ? _playerReactions['reaction'] == -1
                               : _isUnliked,
                     ),
                     _playerAction(
@@ -19697,6 +19751,21 @@ class _MayaChannelUploadDialogState extends State<_MayaChannelUploadDialog> {
       );
     },
   );
+}
+
+// Legacy reactions stay in Firebase. New hosted reactions use the existing
+// authenticated video_reactions endpoint, keyed independently of referral URLs.
+int mayaVideoVote(Object? current,int requested)=>requested==1?1:(current==requested?0:requested);
+
+Map<String,int> mayaHostedReactionState(Map<String,dynamic> data,Map<String,int> legacy,
+    {required bool liked,required bool disliked}){
+  int count(String key)=>(data[key] as num?)?.toInt()??0;
+  final mine=count('reaction');
+  return {
+    'likes':math.max(0,count('likes')+(legacy['likes']??0)-(mine!=0&&liked?1:0)),
+    'dislikes':math.max(0,count('dislikes')+(legacy['unlikes']??0)-(mine!=0&&disliked?1:0)),
+    'reaction':mine!=0?mine:liked?1:disliked?-1:0,
+  };
 }
 
 class MayaCommunityApi {

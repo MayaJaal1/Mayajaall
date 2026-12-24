@@ -3111,6 +3111,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(value!=null){
       final emoji=value==1?'👍':'👎';
       final current=counts(post)['reaction'];
+      if(current==1&&value==1)return counts(post);
       final available=await _td.request('getMessageAvailableReactions',{...keys,'row_size':8});
       if(!valid())throw StateError('Post unavailable');
       final allowed=<String>{};
