@@ -13033,10 +13033,18 @@ Map<String,dynamic>? mayaPremiereBackup(List<Map<String,dynamic>> rows, String i
   }
   final candidates = rows.where((r)=>r['id'] is String && r['id']!='' && r['id']!=id &&
       r['draft']!=true && r['playbackAvailable']!=false &&
-      languages(r).containsAll(names) && height(r)>0 && height(r)<=height(current)).toList();
+      r['editionEpisode']==current['editionEpisode'] && r['premiereGroup']==current['premiereGroup'] &&
+      (r['playbackMode']==null || r['playbackMode']=='telegram') &&
+      languages(r).containsAll(names) && height(r)>0 &&
+      (height(r)<=height(current) || (r['playbackAvailable']==true &&
+          mayaPremiereBytes(r)<0x7fffffffffffffff))).toList();
   int risk(Map r)=>RegExp(r'10[ ._-]*bit|hevc|x265|h[.]?265',caseSensitive:false)
       .hasMatch('${r["title"]} ${r["filename"]} ${r["codec"]}') ? 1 : 0;
-  candidates.sort((a,b)=>risk(a)!=risk(b)?risk(a)-risk(b):height(b)-height(a));
+  candidates.sort((a,b){
+    if(risk(a)!=risk(b))return risk(a)-risk(b);
+    final size=mayaPremiereBytes(a).compareTo(mayaPremiereBytes(b));
+    return size!=0?size:height(a)-height(b);
+  });
   return candidates.firstOrNull;
 }
 
