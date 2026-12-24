@@ -1,6 +1,7 @@
 // Development integration: TDLib authorizes and retrieves media on this device.
 // Never forward Telegram phone numbers, OTPs, passwords or session keys to MayaJaal.
 import 'dart:async';
+import 'maya_join_requests.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -127,7 +128,7 @@ class _TdSession {
             while(ids.length>2000) {ids.remove(ids.first);}
             while(_deletedByChat.length>100) {_deletedByChat.remove(_deletedByChat.keys.first);}
           }
-          if (const ['updateNewMessage','updateMessageSendSucceeded','updateMessageSendFailed','updateMessageContent','updateDeleteMessages','updateMessageInteractionInfo','updateMessageEdited','updateChatPhoto','updateChatTitle','updateChatLastMessage','updateChatReadInbox','updatePoll','updateNotificationGroup'].contains(result['@type']) && !messageUpdates.isClosed) messageUpdates.add(result);
+          if (const ['updateNewMessage','updateMessageSendSucceeded','updateMessageSendFailed','updateMessageContent','updateDeleteMessages','updateMessageInteractionInfo','updateMessageEdited','updateChatPhoto','updateChatTitle','updateChatLastMessage','updateChatReadInbox','updateChatPendingJoinRequests','updatePoll','updateNotificationGroup'].contains(result['@type']) && !messageUpdates.isClosed) messageUpdates.add(result);
           if (result['@type'] == 'updateAuthorizationState') {
             final state = result['authorization_state'];
             if (state is Map) _auth(state['@type']?.toString() ?? '', state);
@@ -226,12 +227,32 @@ class _TdSession {
 
 // Give the decoder the header promptly, then use larger sequential reads.
 int mayaTelegramReadSize(int remaining, int sent, {required bool premiere}) {
-  final limit = !premiere || sent >= 1024 * 1024 ? 1024 * 1024
+  final limit = sent == 0 ? 64 * 1024
+      : sent >= 1024 * 1024 ? 1024 * 1024
       : sent < 256 * 1024 ? 128 * 1024 : 384 * 1024;
   return min(remaining, limit);
 }
 
+// Per-open-file prefix only. No disk persistence or cross-session reuse.
+class MayaTelegramStartBuffer {
+  Uint8List? _data;
+  int _used=0;
+  static const _capacity=256*1024;
+  void append(int offset,Uint8List bytes){
+    if(offset!=_used||offset>=_capacity||bytes.isEmpty)return;
+    final end=min(offset+bytes.length,_capacity);
+    (_data??=Uint8List(_capacity)).setRange(offset,end,bytes);
+    _used=end;
+  }
+  Uint8List? read(int offset,int count){
+    if(offset<0||offset>=_used||count<=0)return null;
+    return Uint8List.sublistView(_data!,offset,min(offset+count,_used));
+  }
+  void clear(){_data=null;_used=0;}
+}
+
 class _TelegramRangeStream {
+  final _prefix=MayaTelegramStartBuffer();
   final bool premiere;
   final _TdSession td;
   final int fileId, size;
@@ -302,13 +323,18 @@ class _TelegramRangeStream {
         try {
           await previous;
           if(_closed)return;
-          final initial = premiere && offset == first;
+          if(td.auth!='authorizationStateReady')return;
+          final cached=_prefix.read(offset,count);
+          if(cached!=null){
+            bytes=cached;
+          }else{
+          final initial = offset == first;
           final fields = <String,dynamic>{
             'file_id':fileId,'priority':32,'offset':offset,'limit':count,'synchronous':true,
           };
           try {
             await td.request('downloadFile', fields,
-                Duration(seconds:initial ? 7 : 90));
+                Duration(seconds:initial ? 7 : 20));
           } on TimeoutException {
             // Only retry a stalled first read, never an access denial.
             if (!initial || _closed || td.auth != 'authorizationStateReady') rethrow;
@@ -320,6 +346,8 @@ class _TelegramRangeStream {
           if(encoded is! String)throw StateError('Video range unavailable');
           bytes=base64Decode(encoded);
           if(bytes.isEmpty||bytes.length>count)throw StateError('Invalid video range');
+          if(!_closed)_prefix.append(offset,bytes);
+          }
         }finally{gate.complete();}
         if(_closed)return;
         response.add(bytes);
@@ -336,6 +364,7 @@ class _TelegramRangeStream {
   Future<void> close() async {
     if (_closed) return;
     _closed=true;
+    _prefix.clear();
     await _server?.close(force:true);
     final remaining = (td._playingFiles[fileId] ?? 1) - 1;
     if (remaining > 0) {
@@ -501,6 +530,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   List<Map<String,dynamic>> _chats=[],_messages=[];
   int? _chatId;
   bool _isChannelChat=false,_isGroupChat=false;
+  bool _canReviewRequests=false;
   bool _canJoinChat=false,_canLeaveChat=false;
   bool _chatAdsEligible=false;
   bool get _communityAds=>_isGroupChat&&_botUserId==null&&_chatAdsEligible&&!widget.videosOnly;
@@ -994,7 +1024,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             _chatPatches.clear();_historyPatches.clear();_imageCache.clear();_callbackBusy.clear();
             _clearPostEditor();_replyTo=null;_botUserId=null;_botCommands=const [];
             _botMenuUrl=null;_botMenuTitle='Menu';_isChannelChat=false;_isGroupChat=false;
-            _canJoinChat=false;_canLeaveChat=false;_canWriteChat=false;_chatAdsEligible=false;
+            _canReviewRequests=false;_canJoinChat=false;_canLeaveChat=false;_canWriteChat=false;_chatAdsEligible=false;
             _browseBusy=false;_loadingOlder=false;_hasOlderMessages=false;_busy=false;
             _openedNoticeChat=false;_input.clear();_lastName.clear();
             _autoJoinAtLogin=false;_pendingAutoJoinChoice=null;_premierePreparationError='';
@@ -1664,7 +1694,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final previous=_chatId;
     _rememberVisiblePost();
     widget.onChatVisibilityChanged?.call(_searchPage);
-    _canJoinChat=false;_canLeaveChat=false;_chatAdsEligible=false;
+    _canReviewRequests=false;_canJoinChat=false;_canLeaveChat=false;_chatAdsEligible=false;
     _clearPostEditor();
     _selectedPosts.clear();
     setState((){_replyTo=null;_browseBusy=true;_status='';_chatId=null;_messages=[];_isChannelChat=false;_isGroupChat=false;_canWriteChat=true;});
@@ -1836,7 +1866,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       _resumedHistory = false;
       _unreadOnResume = 0;
     }
-    if(switching){_activeChat=chat;_chatMemberCount=0;_clearPostEditor();_selectedPosts.clear();_replyTo=null;_botUserId=null;_botCommands=const [];_botMenuUrl=null;_botMenuTitle='Menu';_canJoinChat=false;_canLeaveChat=false;_chatAdsEligible=false;}
+    if(switching){_activeChat=chat;_chatMemberCount=0;_clearPostEditor();_selectedPosts.clear();_replyTo=null;_botUserId=null;_botCommands=const [];_botMenuUrl=null;_botMenuTitle='Menu';_canReviewRequests=false;_canJoinChat=false;_canLeaveChat=false;_chatAdsEligible=false;}
     if(older&&(_chatId!=id||!_hasOlderMessages))return;
     final cursor=older?(_olderCursor ?? (_messages.isEmpty ? 0 : _messages.last['id'])):0;
     if(cursor is! int)return;
@@ -1897,6 +1927,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
               final rights=status['rights'];
               final permissions=actual['permissions'];
               setState((){
+                _canReviewRequests=_communityRight(status,'can_invite_users');
                 _canJoinChat=role=='chatMemberStatusLeft';
                  _canLeaveChat=member&&role!='chatMemberStatusCreator';
                 _canWriteChat=member&&(channel
@@ -3520,6 +3551,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             const PopupMenuItem(value: 'search', child: Text('Search messages')),
             const PopupMenuItem(value: 'mute', child: Text('Notifications')),
             if (_isGroupChat) ...[
+              if(_canReviewRequests)const PopupMenuItem(value:'requests',child:Text('Join requests')),
               const PopupMenuItem(value: 'manage', child: Text('Manage')),
               if (_isChannelChat) ...[
                 const PopupMenuItem(value: 'stories', child: Text('Channel stories')),
