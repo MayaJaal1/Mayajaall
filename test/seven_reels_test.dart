@@ -3,6 +3,13 @@ import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_catalog_player_script.dart';
 
 void main() {
+  test('a loaded title can open its normal watch page before controls mount',(){
+    final uri=Uri.parse('https://7reels.cc/movie/14');
+    final item=MayaCatalogProviders.parseDetail('<main><h1>Example</h1></main>',uri);
+    expect(item.browserPlayback,isTrue);
+    expect(item.servers,isEmpty);
+    expect(MayaCatalogProviders.parseDetail('<h1>Unavailable</h1>',uri).browserPlayback,isFalse);
+  });
   test('Seven shows enabled controls even before the iframe appears', () {
     final uri = Uri.parse('https://7reels.cc/movie/1515392');
     final detail = MayaCatalogProviders.parseDetail(

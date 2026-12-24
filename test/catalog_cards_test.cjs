@@ -21,3 +21,14 @@ test('card ingestion uses actual clicked route and preserves poster',()=>{
 });
 test('challenge pages do not click movie cards',()=>{const f=fixture({blocked:true});assert.equal(f.run(),'');assert.equal(f.context.__mayaPublicCards,undefined);});
 test('outbound advertising navigation is never converted into a movie',()=>{const f=fixture({foreign:true});for(let i=0;i<8;i++)f.run();assert.equal(f.context.__mayaPublicCards.output.children.length,0);});
+
+test('7Reels reads 40 linked cards without clicks and merges watch links',()=>{
+ const element=()=>({children:[],append(c){this.children.push(c)},setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]},get outerHTML(){return JSON.stringify(this.children.map(a=>a.href))}});
+ const cards=Array.from({length:40},(_,i)=>({href:'/movie/'+(i+1),querySelector:()=>({...element(),alt:'Film '+i,src:'https://example.org/a.jpg'})}));
+ cards.push({...cards[0],href:'/movie/1/watch'},{...cards[0],href:'https://other.example/movie/123'});
+ const context={URL,location:new URL('https://7reels.cc/'),window:{},document:{title:'',querySelector:()=>null,querySelectorAll:()=>cards,createElement:element}};
+ let output='';
+ for(let i=0;i<9&&!output;i++)output=vm.runInNewContext(source,context);
+ const rows=JSON.parse(output);
+ assert.equal(rows.length,40);assert.equal(rows[39],'https://7reels.cc/movie/40');
+});

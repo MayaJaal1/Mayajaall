@@ -3,6 +3,36 @@
 const mayaCatalogCardScript = r'''(()=>{
   const blocked=()=>document.querySelector('.cf-turnstile,.g-recaptcha,.h-captcha,input[name=cf-turnstile-response]') || /just a moment|attention required.*cloudflare/i.test(document.title) || /sorry,? you have been blocked/i.test(document.body?.innerText||'');
   if(blocked())return '';
+  if(location.hostname==='7reels.cc'&&!window.__mayaPublicCards){
+    const state=window.__mayaSevenList ||= {links:new Map(),start:Date.now(),quiet:0};
+    const before=state.links.size;
+    for(const card of document.querySelectorAll('a[href]')){
+      let u;try{u=new URL(card.href,location.href)}catch{continue}
+      const match=u.pathname.match(/^\/(movie|tv)\/([1-9]\d*)(?:\/watch)?\/?$/);
+      if(!match||u.origin!==location.origin||u.username||u.password)continue;
+      const img=card.querySelector('img');
+      const name=(img?.alt||card.getAttribute('aria-label')||card.getAttribute('title')||card.querySelector('h3,h2')?.textContent||'').trim();
+      if(!name||/^(watch now|play|watch)$/i.test(name))continue;
+      const key='/'+match[1]+'/'+match[2];
+      const poster=img?.getAttribute('data-src')||img?.currentSrc||img?.src||'';
+      const a=document.createElement('a');a.href=u.origin+key;a.setAttribute('aria-label',name);
+      const image=document.createElement('img');image.alt=name;
+      if(poster&&!poster.startsWith('data:'))image.src=poster;
+      a.append(image);
+      const year=document.createElement('span');year.textContent=' '+((card.textContent||'').match(/\b(?:19|20)\d{2}\b/)||[''])[0];a.append(year);
+      if(!state.links.has(key)||image.getAttribute('src'))state.links.set(key,a);
+    }
+    if(state.links.size){
+      state.quiet=before===state.links.size?state.quiet+1:0;
+      const scroller=document.scrollingElement;
+      if(scroller)scroller.scrollTop=scroller.scrollHeight;
+      if(state.quiet<6&&Date.now()-state.start<12000)return '';
+      const output=document.createElement('main');
+      for(const a of state.links.values())output.append(a);
+      return output.outerHTML;
+    }
+    if(Date.now()-state.start<1800)return '';
+  }
   const root=window.__mayaPublicCards;
   if(root){
     if(root.done)return root.output.outerHTML;

@@ -501,7 +501,9 @@ class MayaCatalogProviders {
           !d.uri.path.toLowerCase().endsWith('.m3u8') && d.uri != uri).toList() : downloads,
       externalId:uri.host=='nightflix.st'?uri.pathSegments.last:uri.host=='7reels.cc'?uri.pathSegments[1]:uri.host=='cinegram.tv'?(doc.querySelector('.episode[data-tmdbid]')?.attributes['data-tmdbid']??
         RegExp(r'''["']t["']\s*:\s*["'](\d+)["']''').firstMatch(source)?.group(1)??''):'',
-      browserPlayback: (uri.host == '7reels.cc' && servers.any((s) => !s.direct)) || uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
+      browserPlayback: (seven && (servers.any((s) => !s.direct) ||
+          (servers.isEmpty && heading != null && !RegExp(r'access denied|forbidden|verify you|not found|unavailable',caseSensitive:false).hasMatch(title) &&
+              doc.querySelector('.cf-turnstile,.g-recaptcha,.h-captcha,button[disabled],button[aria-disabled="true"]') == null))) || uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
   }
 }
 
@@ -543,6 +545,10 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
           nextPage:found.any((p)=>p.nextPage!=null)?page+1:null);
     }
     final uri = provider.pageUri(kind, query, page);
+    final render = MayaCatalogRepository.renderDocument;
+    if (provider.host=='7reels.cc' && render!=null) {
+      return MayaCatalogProviders.parsePage(await render(uri),uri,kind:kind,page:page);
+    }
     var document = await _get(uri, expectedOrigin: provider.origin);
     try { return MayaCatalogProviders.parsePage(document, _redirectedUri(uri), kind: kind, page: page); }
     catch (_) {

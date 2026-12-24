@@ -125,6 +125,11 @@ extension _MayaFastCatalog on MayaCatalogRepository {
       ()=>_readPrimaryPage(uri),
       if (kind != MayaCatalogKind.anime) ...discoveryProviders.where((p)=>page==1 || !p.rendered)
         .map((provider)=>()=>_providerPage(provider,kind,query,page)),
+      if (twoSiteFeed && additionalSources && page==1 && kind==MayaCatalogKind.all &&
+          query.isEmpty && MayaCatalogRepository.renderDocument!=null)
+        for (final section in [MayaCatalogKind.movies,MayaCatalogKind.series])
+          for (final provider in discoveryProviders.where((p)=>p.host=='7reels.cc'))
+            ()=>_providerPage(provider,section,'',1),
     ];
     List<MayaCatalogTitle> merge() {
       final result=<MayaCatalogTitle>[];final seen=<String>{};
@@ -162,7 +167,7 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     }
     await Future.wait(List.generate(sources.length,(i) async {
       try {
-        received[i]=await sources[i]().timeout(const Duration(seconds:11));
+        received[i]=await sources[i]().timeout(Duration(seconds:twoSiteFeed && i>0 ? 23 : 11));
         final rows=merge();_rememberFeed(rows,latest:query.isEmpty && page==1);
         final snapshot=current(rows);
         if(snapshot.items.isNotEmpty){
