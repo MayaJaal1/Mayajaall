@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from playwright.async_api import async_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-BASE = "https://m1.multimovies.bar"
+BASE = "https://m1.multimovies.living"
 SLUGS = ["kauriburi-the-cursed-temple", "dhai-chaal", "watchmen-105479",
          "poison-176378", "indian-game-show-172976"]
 UA = "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"

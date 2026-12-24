@@ -9,8 +9,8 @@ void main(){
   Uri episode(int season,int number)=>root.replace(path:'${root.path}/season/$season/episode/$number');
   setUp(()=>SharedPreferences.setMockInitialValues({}));
   test('retired-domain progress and audio survive reopening through the current domain',() async {
-    final old=episode(2,3),current=old.replace(host:'m1.multimovies.bar');
-    final currentRoot=root.replace(host:'m1.multimovies.bar');
+    final old=episode(2,3),current=old.replace(host:'m1.multimovies.living');
+    final currentRoot=root.replace(host:'m1.multimovies.living');
     final point=MayaWatchPoint(source:old,position:const Duration(minutes:12),audio:'hi',updated:7);
     SharedPreferences.setMockInitialValues({'maya_watch_progress_v1_ajay':jsonEncode({
       'episode:$old':point.toJson(),'series:$root':point.toJson(),'audio:$root':'hi',

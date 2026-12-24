@@ -17,6 +17,6 @@ void main() {
         [page], source: Uri.https(host, '/m/test'), client: client)
         .map((media) => media.url.path).toList();
     expect(await paths('9xflix.review'), ['/a','/b']);
-    expect(await paths('m1.multimovies.bar'), isEmpty);
+    expect(await paths('m1.multimovies.living'), isEmpty);
   });
 }

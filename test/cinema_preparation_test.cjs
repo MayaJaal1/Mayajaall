@@ -4,9 +4,9 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const dart = fs.readFileSync('lib/maya_catalog_player_script.dart', 'utf8');
 const extract = name => dart.split('const ' + name + " = r'''")[1].split("'''")[0];
-const player = extract('_playerScript').replaceAll('__MAYA_ORIGIN__', JSON.stringify('https://m1.multimovies.bar'))
+const player = extract('_playerScript').replaceAll('__MAYA_ORIGIN__', JSON.stringify('https://m1.multimovies.living'))
   .replaceAll('__MAYA_SEASON__', '1').replaceAll('__MAYA_EPISODE__', '1').replaceAll('__MAYA_SERVER__', '3');
-const bootstrap = extract('_bootstrapScript').replaceAll('__MAYA_ORIGIN__', JSON.stringify('https://m1.multimovies.bar'))
+const bootstrap = extract('_bootstrapScript').replaceAll('__MAYA_ORIGIN__', JSON.stringify('https://m1.multimovies.living'))
   .replace('__MAYA_PREPARE__', player);
 
 function fixture({embedded = false, foreign = false} = {}) {
@@ -17,7 +17,7 @@ function fixture({embedded = false, foreign = false} = {}) {
   const chip = {dataset:{serverIndex:'3'}, classList:{contains:()=>switched>0},
     click(){switched++;}, querySelector:()=>({textContent:'Vidrift'})};
   const context = {
-    location:{origin:foreign?'https://other.example':'https://m1.multimovies.bar'},
+    location:{origin:foreign?'https://other.example':'https://m1.multimovies.living'},
     document:{
       getElementById:id=>id==='cinejoyPlayerArea'?(ready?stage:null):styles.get(id),
       querySelector:()=>ready?({click(){plays++;visible=true;}}):null,

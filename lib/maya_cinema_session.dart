@@ -57,7 +57,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     return timing!=null&&DateTime.now().difference(timing.at)<const Duration(minutes:20)?timing.ms:null;
   }
   static const _priority = ['cineverse', 'vidrift', 'vidout'];
-  static bool _multi(Uri uri) => MayaCatalogSource.siteHost(uri.host) == 'm1.multimovies.bar';
+  static bool _multi(Uri uri) => MayaCatalogSource.siteHost(uri.host) == 'm1.multimovies.living';
   static int _rank(String name) {
     final key = name.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
     final i = _priority.indexOf(key);
@@ -278,7 +278,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           final match = await repository.matchingDetails(card, source: source,
               audioLanguage: cinegram && audioLanguage == 'hi' ? '' : audioLanguage,
               onlyHost: host).first.timeout(Duration(seconds:
-                  cinegram && host == 'm1.multimovies.bar' ? 28 : 16));
+                  cinegram && host == 'm1.multimovies.living' ? 28 : 16));
           if (cinegram && !_disposed && match.title.uri.host != 'cinegram.tv') {
             _cinegramBackupReady = true;
           }
@@ -303,8 +303,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       final card = completeCard(original);
       final prepared = <String, Future<MayaCatalogDetail?>>{};
       final preload = backupHosts();
-      if (cinegram && preload.remove('m1.multimovies.bar')) {
-        preload.insert(0, 'm1.multimovies.bar');
+      if (cinegram && preload.remove('m1.multimovies.living')) {
+        preload.insert(0, 'm1.multimovies.living');
       }
       for (final host in preload.take(2)) {
         prepared[host] = card.then((value) => lookup(host, value));
@@ -315,8 +315,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (_disposed) return;
       // An instant metadata response from a slower mirror must not monopolize
       // the only decoder while a matching native source is almost ready.
-      if (cinegram && prepared.containsKey('m1.multimovies.bar')) {
-        final preferred = await prepared['m1.multimovies.bar']!;
+      if (cinegram && prepared.containsKey('m1.multimovies.living')) {
+        final preferred = await prepared['m1.multimovies.living']!;
         if (_disposed) return;
         if (preferred != null && await trySource(preferred)) return;
         if (_disposed) return;

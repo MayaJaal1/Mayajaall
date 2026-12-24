@@ -17,7 +17,7 @@ void main() {
     expect(MayaCatalogProviders.downloadPreview(source), isTrue);
     expect(MayaCatalogProviders.downloadPreview(source.replace(host:'cinemalux.motorcycles')), isTrue);
     for (final url in [
-      'https://m1.multimovies.bar/movie/sample',
+      'https://m1.multimovies.living/movie/sample',
       'https://nightflix.st/movie/123',
       'https://cinemalux.courses/genre/movies/',
       'https://cinemalux.courses.example/movies/sample/',

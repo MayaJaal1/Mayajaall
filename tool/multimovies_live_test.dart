@@ -21,7 +21,7 @@ void main() {
   for (final slug in ['kauriburi-the-cursed-temple', 'dhai-chaal', 'watchmen-105479',
     'poison-176378', 'indian-game-show-172976']) {
     test('live $slug exposes its own episodes and advertised servers', () async {
-      final source = Uri.https('m1.multimovies.bar', '/series/$slug');
+      final source = Uri.https('m1.multimovies.living', '/series/$slug');
       final repo = MayaCatalogRepository(persist: false, includeAdditionalSources: false);
       final detail = await repo.detail(source);
       expect(detail.title.kind, MayaCatalogKind.series);

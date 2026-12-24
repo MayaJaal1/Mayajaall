@@ -14,7 +14,7 @@ void main() {
     expect(watch('$title?season=1'), isNull);
     expect(watch('$title?season=1&episode=6&episode=1'), isNull);
     expect(watch('https://cinegram.tv.example/tv/123-example?season=1&episode=6'), isNull);
-    expect(watch('https://m1.multimovies.bar/series/example'), isNull);
+    expect(watch('https://m1.multimovies.living/series/example'), isNull);
   });
   test('Cinegram feeds follow date pagination and retain poster, year and rating',(){
     expect(MayaCatalogRepository.shared.discoveryHosts,contains('cinegram.tv'));

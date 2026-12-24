@@ -30,15 +30,15 @@ void main() {
       multimovies
           ? <String, String>{
             'MultiMovies Kauriburi':
-                'https://m1.multimovies.bar/series/kauriburi-the-cursed-temple',
+                'https://m1.multimovies.living/series/kauriburi-the-cursed-temple',
             'MultiMovies Dhai Chaal':
-                'https://m1.multimovies.bar/series/dhai-chaal',
+                'https://m1.multimovies.living/series/dhai-chaal',
             'MultiMovies Watchmen':
-                'https://m1.multimovies.bar/series/watchmen-105479',
+                'https://m1.multimovies.living/series/watchmen-105479',
             'MultiMovies Poison':
-                'https://m1.multimovies.bar/series/poison-176378',
+                'https://m1.multimovies.living/series/poison-176378',
             'MultiMovies Indian Game Show':
-                'https://m1.multimovies.bar/series/indian-game-show-172976',
+                'https://m1.multimovies.living/series/indian-game-show-172976',
           }
           : <String, String>{
             '7reels Odyssey': 'https://7reels.cc/movie/1368337/watch',
@@ -54,9 +54,9 @@ void main() {
                 'https://beta3.luxedrive.dad/file/ab45ab7db7169669',
           };
   final cases = {
-    'MultiMovies Maharaja': 'https://m1.multimovies.bar/movie/maharaja-55664',
-    'MultiMovies Colombiana': 'https://m1.multimovies.bar/movie/colombiana',
-    'MultiMovies The Paradise': 'https://m1.multimovies.bar/movie/the-paradise-176946',
+    'MultiMovies Maharaja': 'https://m1.multimovies.living/movie/maharaja-55664',
+    'MultiMovies Colombiana': 'https://m1.multimovies.living/movie/colombiana',
+    'MultiMovies The Paradise': 'https://m1.multimovies.living/movie/the-paradise-176946',
     ...relatedCases,
   };
   for (final entry in cases.entries) {

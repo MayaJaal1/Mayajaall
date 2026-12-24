@@ -33,7 +33,7 @@ extension MayaCatalogKindLabel on MayaCatalogKind {
 class MayaCatalogSource {
   static final base = Uri.parse(const String.fromEnvironment(
     'MAYAJAAL_CATALOG_BASE',
-    defaultValue: 'https://m1.multimovies.bar',
+    defaultValue: 'https://m1.multimovies.living',
   ));
 
   static const networks = <String, String>{
@@ -66,7 +66,8 @@ class MayaCatalogSource {
       uri.queryParameters['provider'] ?? '';
 
   static String siteHost(String host) => switch (host) {
-    'm1.multimovies.courses' => 'm1.multimovies.bar',
+    'm1.multimovies.bar' => 'm1.multimovies.living',
+    'm1.multimovies.courses' => 'm1.multimovies.living',
     'cinemalux.motorcycles' => 'cinemalux.courses',
     _ => host,
   };

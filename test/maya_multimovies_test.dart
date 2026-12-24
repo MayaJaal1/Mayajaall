@@ -18,22 +18,22 @@ void main() {
 
   test('all six supplied provider links open a library and never masquerade as a video', () {
     for (final provider in MayaCatalogSource.networks.keys) {
-      final uri = Uri.https('m1.multimovies.bar', '/provider/$provider');
+      final uri = Uri.https('m1.multimovies.living', '/provider/$provider');
       expect(MayaCatalogSource.isCatalogUri(uri), isTrue, reason: '$uri');
       expect(MayaCatalogSource.providerForUri(uri), provider);
       expect(MayaCatalogSource.isWatchUri(uri), isFalse);
       expect(mayaTelegramCanOpenLink(uri), isTrue);
-      expect(MayaCatalogSource.isCatalogUri(uri.replace(host: 'm1.multimovies.bar.evil.test')), isFalse);
+      expect(MayaCatalogSource.isCatalogUri(uri.replace(host: 'm1.multimovies.living.evil.test')), isFalse);
       expect(MayaCatalogSource.isCatalogUri(uri.replace(userInfo: 'user:password')), isFalse);
     }
-    expect(MayaCatalogSource.isCatalogUri(Uri.parse('https://m1.multimovies.bar/provider/unknown')), isFalse);
-    expect(MayaCatalogSource.isCatalogUri(Uri.parse('https://m1.multimovies.bar/catalog?provider=unknown')), isFalse);
+    expect(MayaCatalogSource.isCatalogUri(Uri.parse('https://m1.multimovies.living/provider/unknown')), isFalse);
+    expect(MayaCatalogSource.isCatalogUri(Uri.parse('https://m1.multimovies.living/catalog?provider=unknown')), isFalse);
   });
 
   test('all five supplied titles and numbered episodes remain in the main player flow', () {
     for (final slug in ['kauriburi-the-cursed-temple', 'dhai-chaal', 'watchmen-105479',
       'poison-176378', 'indian-game-show-172976']) {
-      final uri = Uri.https('m1.multimovies.bar', '/series/$slug');
+      final uri = Uri.https('m1.multimovies.living', '/series/$slug');
       expect(MayaCatalogSource.isWatchUri(uri), isTrue);
       expect(MayaCatalogSource.isWatchUri(uri.replace(path: '${uri.path}/season/2/episode/3')), isTrue);
       expect(MayaCatalogSource.isCatalogUri(uri), isFalse);
@@ -52,7 +52,7 @@ void main() {
     expect(repo.additionalSources, isFalse);
     await repo.page(kind: MayaCatalogKind.series, query: 'Sample', page: 2);
     expect(calls, hasLength(2));
-    expect(calls.every((uri) => uri.host == 'm1.multimovies.bar' && uri.path == '/catalog'), isTrue);
+    expect(calls.every((uri) => uri.host == 'm1.multimovies.living' && uri.path == '/catalog'), isTrue);
     for (final uri in calls) {
       expect(uri.queryParameters['provider'], 'netflix');
       expect(uri.queryParameters['q'], 'Sample');
@@ -135,7 +135,7 @@ void main() {
       }));
     final initial = await repo.watchPage().last;
     expect(initial.items.single.title, 'Main Film');
-    expect(requests.map((uri) => uri.host), ['m1.multimovies.bar']);
+    expect(requests.map((uri) => uri.host), ['m1.multimovies.living']);
 
     MayaPlaybackSources.replaceTotals({'cinemalux.courses': 3, '9xflix.review': 0});
     final withProof = await repo.watchPage().last;
@@ -151,7 +151,7 @@ void main() {
   });
 
   test('MultiMovies opens its player before a higher-ranked alternate is searched', () async {
-    const host = 'm1.multimovies.bar';
+    const host = 'm1.multimovies.living';
     final source = Uri.https(host, '/movie/sample');
     final opened = Completer<String>();
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -222,7 +222,7 @@ void main() {
     final repo = MayaCatalogRepository(persist: false, client: MockClient((_) async =>
         cinemaResponse('<h1>Slow start fixture</h1><div id="playerServerGrid">$chips</div>', 200)));
     final session = MayaCinemaSession.prepare(
-      Uri.https('m1.multimovies.bar', '/movie/slow-start-fixture'),
+      Uri.https('m1.multimovies.living', '/movie/slow-start-fixture'),
       repository: repo, exclusive: true,
     );
     addTearDown(session.dispose);
@@ -335,7 +335,7 @@ void main() {
     final repo = MayaCatalogRepository(persist: false, client: MockClient((_) async =>
       cinemaResponse('<h1>Buffer fixture</h1><div id="playerServerGrid">$chips</div>', 200)));
     final session = MayaCinemaSession.prepare(
-      Uri.https('m1.multimovies.bar', '/movie/buffering-fixture'),
+      Uri.https('m1.multimovies.living', '/movie/buffering-fixture'),
       repository: repo, exclusive: true,
     );
     addTearDown(session.dispose);
@@ -348,7 +348,7 @@ void main() {
   });
 
   test('episode selection rejects another series and invalid advertised servers', () {
-    final source = Uri.https('m1.multimovies.bar', '/series/example/season/2/episode/1');
+    final source = Uri.https('m1.multimovies.living', '/series/example/season/2/episode/1');
     final markup = cinemaSeries.replaceFirst('</body>', '''
       <div class="cinejoy-ep-card"><a class="cinejoy-ep-name" href="/series/unrelated/season/2/episode/1">Wrong title</a></div>
       <div id="playerServerGrid">

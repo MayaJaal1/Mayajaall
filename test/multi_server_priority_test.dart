@@ -7,7 +7,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   for (final path in ['/movie/maharaja-55664','/series/money-heist/season/1/episode/1']) {
     test('MultiMovies priority wins over remembered servers for $path', () {
-      final source = Uri.https('m1.multimovies.bar', path);
+      final source = Uri.https('m1.multimovies.living', path);
       const names = ['GD mirror','VIDOUT','HubCloud','Vidrift','Nexus',' CineVerse ','Vidbolt'];
       final servers = List.generate(names.length,(i)=>MayaCatalogServer(i,names[i],source));
       List<int> order(List<MayaCatalogServer> list) =>
