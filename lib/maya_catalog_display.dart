@@ -69,6 +69,18 @@ class MayaCatalogDisplay {
         hosts.contains(_host(title)) &&
         (!requirePoster || title.poster.isNotEmpty) &&
         (!verifiedOnly || MayaPlaybackSources.isPlayable(playbackKey(title.uri))));
+    const multi = 'm1.multimovies.living';
+    if (hosts.length == 2 && hosts.contains(multi) && hosts.contains('7reels.cc')) {
+      // Feed order already uses first-seen time and source order for ties.
+      bool latest(MayaCatalogTitle item) =>
+          _host(item) == multi && item.kind == MayaCatalogKind.movies;
+      final movies = distinct(candidates.where(latest));
+      final others = candidates.where((item) => !latest(item));
+      final posters = <String>{};
+      return distinct([...movies.take(8), ...others, ...movies.skip(8)], primary:multi)
+          .where((item) => !requirePoster || posters.add(item.poster))
+          .take(limit).toList();
+    }
     final represented = candidates.map(_host).toSet();
     final refreshed = page.refreshedHosts;
     final primary = MayaPlaybackSources.primary(
