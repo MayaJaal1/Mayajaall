@@ -238,6 +238,16 @@ class MayaCatalogDetail {
   });
 }
 
+String ghostLoadMessage(Object error, {bool playback=false}) {
+  if (error is TimeoutException) return 'GhostFlix took too long to respond.';
+  if (error is MayaCatalogException) {
+    if (RegExp(r'^GhostFlix HTTP [0-9]{3}[.]$').hasMatch(error.message)) return error.message;
+    if (error.message == 'GhostFlix denied access.') return error.message;
+    if (error.message == 'GhostFlix title unavailable.') return 'GhostFlix did not return title details.';
+  }
+  return playback ? 'GhostFlix playback could not start.' : 'Could not load GhostFlix details.';
+}
+
 class MayaCatalogException implements Exception {
   final String message;
   const MayaCatalogException(this.message);
@@ -527,6 +537,9 @@ class MayaCatalogRepository {
       }
       if (response.statusCode != 200) {
         await response.stream.drain<void>().timeout(const Duration(seconds: 5));
+        if (uri.host == _ghostHost) {
+          throw MayaCatalogException('GhostFlix HTTP ${response.statusCode}.');
+        }
         throw const MayaCatalogException(
           'The movie library could not be reached. Please retry shortly.',
         );

@@ -107,4 +107,16 @@ void main() {
         '<h1>Example</h1><button data-href="/watch/tv/42?season=1&amp;episode=3">Watch</button>',url);
     expect(d.ghostWatchPage,home.resolve('/watch/tv/42?season=1&episode=3'));
   });
+
+  test('GhostFlix HTTP refusal is displayed without exposing private links', () async {
+    var requests=0;
+    final repo=MayaCatalogRepository(persist:false,client:MockClient((_)async{
+      requests++;
+      return http.Response('denied',403);
+    }));
+    await expectLater(repo.detail(home.resolve('/movie/93')),throwsA(
+      predicate<Object>((error)=>ghostLoadMessage(error)=='GhostFlix HTTP 403.')));
+    expect(requests,1);
+    expect(ghostLoadMessage(Exception('private link')),isNot(contains('private link')));
+  });
 }

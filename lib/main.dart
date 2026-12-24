@@ -8003,6 +8003,7 @@ class VideoMetaResolver {
 class StreamPreviewScreen extends StatefulWidget {
   final String targetUrl;
   final String initialTitle, initialThumbnail;
+  final Uri? shareArtwork;
   final String channelPostPoster;
   final String? preferredAudio;
   // Local Telegram streams are scoped to the current native session and never
@@ -8022,15 +8023,15 @@ class StreamPreviewScreen extends StatefulWidget {
   final bool resolvingReferral;
   final String referralError;
   final VoidCallback? retryReferral;
-  const StreamPreviewScreen({super.key, this.shareClock, required this.targetUrl, this.catalogReferral,
+  const StreamPreviewScreen({super.key, this.shareArtwork, this.shareClock, required this.targetUrl, this.catalogReferral,
     this.initialTitle = '', this.initialThumbnail = '',this.channelPostPoster = '',this.preferredAudio})
     :resolvingReferral=false,referralError='',retryReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   const StreamPreviewScreen.telegram({super.key,required NativeVideoPlayerScreen? player,
     this.initialTitle='',this.localTelegramPending=false,this.localTelegramError='',this.retryLocalTelegram,this.requestLocalTelegramJoin,this.localTelegramLanguage='',
     this.telegramPoster,this.onTelegramShare,this.localTelegramPoster='',this.localTelegramDetails='',this.localTelegramQuality='',this.localTelegramDuration=''})
-    :shareClock=null,resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialThumbnail='',channelPostPoster='',preferredAudio=null;
+    :shareArtwork=null,shareClock=null,resolvingReferral=false,referralError='',retryReferral=null,catalogReferral=null,localTelegramPlayer=player,targetUrl='',initialThumbnail='',channelPostPoster='',preferredAudio=null;
   const StreamPreviewScreen.referral({super.key,this.shareClock,required this.resolvingReferral,this.referralError='',this.retryReferral})
-    :targetUrl='',initialTitle='MayaJaal Video',initialThumbnail='',channelPostPoster='',preferredAudio=null,catalogReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
+    :shareArtwork=null,targetUrl='',initialTitle='MayaJaal Video',initialThumbnail='',channelPostPoster='',preferredAudio=null,catalogReferral=null,localTelegramPlayer=null,localTelegramPending=false,localTelegramError='',retryLocalTelegram=null,requestLocalTelegramJoin=null,localTelegramLanguage='',telegramPoster=null,onTelegramShare=null,localTelegramPoster='',localTelegramDetails='',localTelegramQuality='',localTelegramDuration='';
   @override
   State<StreamPreviewScreen> createState() => _StreamPreviewScreenState();
 }
@@ -8113,6 +8114,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   bool get _sevenPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == '7reels.cc';
   MayaCatalogDetail? _catalogInfo;
   String _detectedPreviewTracks='', _ghostFormats='';
+  String _ghostFailure = '';
+  bool _ghostReady = false;
   String _videoAge = '';
 
   String _thumbnailUrl = '';
@@ -8395,6 +8398,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       if (!mounted || !identical(session, _previewCinema) || _previewHandedOff) return;
       final size = session.previewController?.videoPlayerController?.value.size;
       setState(() {
+        if (_ghostPreview) { _ghostReady = true; _ghostFailure = ''; }
         final host = session.detail?.title.uri.host;
         if (host != null) _preparedCinemaHost = MayaCatalogSource.siteHost(host);
         final measured = _cinemaSizeText(media,session.previewController);
@@ -8434,7 +8438,11 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         if (!mounted || !identical(session,_previewCinema) || _previewHandedOff) return;
         setState(() => _nineTracks = _cinemaAudioText(tracks,session.audioLabels));
       }
-    } catch (_) {
+    } catch (error) {
+      if (mounted && _ghostPreview && identical(session,_previewCinema) &&
+          !_previewHandedOff && !_ghostReady && _ghostFailure.isEmpty) {
+        setState(() => _ghostFailure = ghostLoadMessage(error, playback:true));
+      }
       // Catalog details can still be shown if stream preparation fails.
     }
   }
@@ -8501,7 +8509,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           _previewLanguage=detail.language.isNotEmpty?detail.language:languages;
         }
       });
-    } catch (_) {
+    } catch (error) {
+      if (mounted && _ghostPreview && !_ghostReady && !_previewHandedOff) {
+        setState(() => _ghostFailure = ghostLoadMessage(error));
+      }
       // The next page offers source retry; metadata failure never invents a stream.
     }
   }
@@ -8959,6 +8970,9 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                 (widget.telegramPoster ?? (widget.localTelegramPoster.isNotEmpty
                   ?Image.file(File(widget.localTelegramPoster),fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38)))
                   :const Center(child:Icon(Icons.movie_outlined,size:48,color:Colors.white38))))
+              else if (_ghostPreview && _thumbnailUrl.isEmpty && widget.shareArtwork != null)
+                Image.network(widget.shareArtwork.toString(),fit:BoxFit.contain,
+                  errorBuilder:(_,__,___)=>_MayaPoster(thumb:'',title:_videoTitle,isSmall:false,sourceUrl:widget.targetUrl,fit:BoxFit.contain))
               else (_isCinema||_isMayaVideoLink(Uri.tryParse(widget.targetUrl)??Uri()))?_MayaPoster(thumb:_thumbnailUrl,title:_videoTitle,isSmall:false,sourceUrl:widget.targetUrl,fit:BoxFit.contain):
                 buildMediaThumbnail(_thumbnailUrl.isNotEmpty?_thumbnailUrl:null,_videoTitle,_streamUrl,
                   sourceUrl:widget.targetUrl,loopPreview:true,onFrameCaptured:(b64){
@@ -9030,6 +9044,10 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   const SizedBox(height:4),
                   Text(fact.value,style:const TextStyle(color:Colors.white,height:1.35)),
                 ],
+              ],
+              if (_ghostPreview && _ghostFailure.isNotEmpty) ...[
+                const SizedBox(height:12),
+                Text(_ghostFailure,style:const TextStyle(color:Colors.amberAccent)),
               ],
               if (_ghostPreview && _ghostFormats.isNotEmpty) ...[
                 const SizedBox(height:14),
@@ -9287,6 +9305,15 @@ class _MayaCatalogReferralEntryState extends State<_MayaCatalogReferralEntry> {
         }
         if (uid != null && target.host == 't.me' && (target.path.startsWith('/c/') || _mayaPublicTelegramPost(target))) {
           return MayaTelegramNativeScreen(uid: uid, messageUrl: target.toString(), title: 'Telegram video', videosOnly: true, catalogReferral: referral);
+        }
+        if (target.host == 'ghostflix.st' && MayaCatalogSource.isWatchUri(target)) {
+          final alias = widget.alias;
+          final artwork = alias == null
+              ? Uri.parse('$kBackendBaseUrl/api/catalog-share/preview/${widget.id}').replace(queryParameters:{'poster':'1'})
+              : Uri.parse('$kBackendBaseUrl/api/catalog-share/alias/${alias.pathSegments.last}/preview')
+                  .replace(queryParameters:{'t':alias.queryParameters['t'],'poster':'1'});
+          return StreamPreviewScreen(key:ValueKey(target.toString()),shareClock:_shareClock,
+              targetUrl:target.toString(),catalogReferral:referral,shareArtwork:artwork);
         }
         if (_mayaUploadPost(target) || MayaOpenFileResolver.isShareUri(target) ||
             TeraBoxResolver.isTeraBoxLink(target.toString()) ||
