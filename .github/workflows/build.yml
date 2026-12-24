@@ -47,7 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Only the catalog release from this exact parent also publishes a website APK.
-      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && (github.event.before == '1b50bbc29a40849c17e2ca86286bf337f818322f' && 'dual' || 'shorebird_patch')) || 'apk' }}
+      MAYA_UPDATE_MODE: ${{ inputs.update_mode || (github.ref == 'refs/heads/main' && (github.event.before == 'e1408200444b299e79e8393366c050f6075f74f5' && 'dual' || 'shorebird_patch')) || 'apk' }}
       MAYA_PATCH_RELEASE: ${{ inputs.patch_release || '' }}
       MAYA_PATCH_TRACK: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && 'stable') || inputs.patch_track) || 'staging' }}
     steps:
@@ -895,58 +895,8 @@ jobs:
           value="${!name}"
           if [[ -n "$value" ]]; then args+=("--dart-define=$name=$value"); fi
         done
-        if [[ "$UPDATE_MODE" == dual ]]; then
-          [[ "${MAYA_OTA_LOCKED:-false}" == true && -n "${MAYA_OTA_BASES:-}" ]] || exit 1
-          mkdir -p release-builds
-          notes="$RUNNER_TEMP/maya-ota-equivalence.txt"
-          : > "$notes"
-          if [[ "${MAYA_NATIVE_RELEASE:-false}" != true ]]; then
-            # Continue servicing 1461 while only the verification notification
-            # differs. Build with the original Java file and normal native checks.
-            original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
-            resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
-            if [[ "$MAYA_OTA_LATEST" == 1.8.2+1465 ]] &&
-                git diff --quiet "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" &&
-                [[ " $MAYA_OTA_BASES " != *" 1.8.2+1461 "* ]]; then
-              MAYA_OTA_BASES="$MAYA_OTA_BASES 1.8.2+1461"
-            fi
-            for base in $MAYA_OTA_BASES; do
-              if [[ "$base" == 1.8.2+1461 ]]; then
-                git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver"
-                git restore --source="$original" -- "$resolver"
-              fi
-              number="${base##*+}"
-              patch_log=$(mktemp "$RUNNER_TEMP/maya-dual-patch.XXXXXX")
-              shorebird patch android --release-version="$base" --track=stable --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$number" 2>&1 | tee "$patch_log"
-              patch=$(sed -nE 's/.*Published patch ([0-9]+) \(Android\).*/\1/p' "$patch_log" | tail -n 1)
-              [[ "$patch" =~ ^[1-9][0-9]*$ ]] || { echo "::error::No confirmed patch number for $base"; exit 1; }
-              printf 'OTA-Equivalent: %s:%s\n' "$number" "$patch" >> "$notes"
-              printf 'OTA-Base: %s\n' "$base" >> "$notes"
-              {
-                echo "### Stable patch for $base"
-                grep -E 'Platform: Android \[|Published patch [0-9]+ \(Android\)' "$patch_log" || true
-              } >> "$GITHUB_STEP_SUMMARY"
-              if [[ "$base" == 1.8.2+1461 ]]; then git restore --source=HEAD -- "$resolver"; fi
-              rm -f "$patch_log"
-            done
-          fi
-          shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER" --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
-          {
-            echo 'MAYA_OTA_EQUIVALENCE<<MAYA_OTA_END'
-            cat "$notes"
-            echo MAYA_OTA_END
-          } >> "$GITHUB_ENV"
-        elif [[ "$UPDATE_MODE" == shorebird_patch ]]; then
-          bases="${MAYA_OTA_BASES:-$PATCH_RELEASE}"
-          original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
-          resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
-          manifest=android/app/src/main/AndroidManifest.xml
-          if [[ ( "${MAYA_OTA_LATEST:-}" == 1.8.2+1465 || ( "${MAYA_OTA_LATEST:-}" == 1.8.2+1495 && "${GITHUB_EVENT_NAME}" == push && "${{ github.event.before }}" == 0bf40834340e46bb74e460701fc94a656df4a609 ) ) && " $bases " != *" 1.8.2+1461 "* ]]; then
-            bases="$bases 1.8.2+1461"
-          fi
-          cp "$manifest" "$RUNNER_TEMP/maya-current-manifest.xml"
-          for base in $bases; do
-            cp "$RUNNER_TEMP/maya-current-manifest.xml" "$manifest"
+        prepare_manifest() {
+            local base="$1"
             case "$base" in
               1.8.2+1461|1.8.2+1462|1.8.2+1465)
                 # Match the generated manifest of these installed APKs.
@@ -1084,6 +1034,76 @@ jobs:
         BASE_MANIFEST
                 ;;
             esac
+        }
+        if [[ "$UPDATE_MODE" == dual ]]; then
+          [[ "${MAYA_OTA_LOCKED:-false}" == true && -n "${MAYA_OTA_BASES:-}" ]] || exit 1
+          mkdir -p release-builds
+          notes="$RUNNER_TEMP/maya-ota-equivalence.txt"
+          : > "$notes"
+          # Build existing installations against their original native host list.
+          # Only this exact resolver migration may produce both artifacts.
+          domain_migration=false
+          resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
+          manifest=android/app/src/main/AndroidManifest.xml
+          if [[ "${{ github.event.before }}" == "e1408200444b299e79e8393366c050f6075f74f5" && "${MAYA_NATIVE_RELEASE:-false}" == true ]]; then
+            git diff --exit-code e1408200444b299e79e8393366c050f6075f74f5 HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver"
+            git show "e1408200444b299e79e8393366c050f6075f74f5:$resolver" | sed 's/m1\.multimovies\.bar/m1.multimovies.living/g' | cmp - "$resolver"
+            domain_migration=true
+          fi
+          if [[ "${MAYA_NATIVE_RELEASE:-false}" != true || "$domain_migration" == true ]]; then
+            cp "$manifest" "$RUNNER_TEMP/maya-dual-manifest.xml"
+            # Continue servicing 1461 while only the verification notification
+            # differs. Build with the original Java file and normal native checks.
+            original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
+            resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
+            if [[ "$MAYA_OTA_LATEST" == 1.8.2+1465 ]] &&
+                git diff --quiet "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" &&
+                [[ " $MAYA_OTA_BASES " != *" 1.8.2+1461 "* ]]; then
+              MAYA_OTA_BASES="$MAYA_OTA_BASES 1.8.2+1461"
+            fi
+            for base in $MAYA_OTA_BASES; do
+              cp "$RUNNER_TEMP/maya-dual-manifest.xml" "$manifest"
+              prepare_manifest "$base"
+              if [[ "$domain_migration" == true ]]; then git restore --source=e1408200444b299e79e8393366c050f6075f74f5 -- "$resolver"; fi
+              if [[ "$base" == 1.8.2+1461 ]]; then
+                git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver"
+                git restore --source="$original" -- "$resolver"
+              fi
+              number="${base##*+}"
+              patch_log=$(mktemp "$RUNNER_TEMP/maya-dual-patch.XXXXXX")
+              shorebird patch android --release-version="$base" --track=stable --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$number" 2>&1 | tee "$patch_log"
+              patch=$(sed -nE 's/.*Published patch ([0-9]+) \(Android\).*/\1/p' "$patch_log" | tail -n 1)
+              [[ "$patch" =~ ^[1-9][0-9]*$ ]] || { echo "::error::No confirmed patch number for $base"; exit 1; }
+              printf 'OTA-Equivalent: %s:%s\n' "$number" "$patch" >> "$notes"
+              printf 'OTA-Base: %s\n' "$base" >> "$notes"
+              {
+                echo "### Stable patch for $base"
+                grep -E 'Platform: Android \[|Published patch [0-9]+ \(Android\)' "$patch_log" || true
+              } >> "$GITHUB_STEP_SUMMARY"
+              if [[ "$base" == 1.8.2+1461 ]]; then git restore --source=HEAD -- "$resolver"; fi
+              rm -f "$patch_log"
+            done
+            cp "$RUNNER_TEMP/maya-dual-manifest.xml" "$manifest"
+            if [[ "$domain_migration" == true ]]; then git restore --source=HEAD -- "$resolver"; fi
+          fi
+          shorebird release android --artifact apk --flutter-version=3.29.0 --build-name="$MAYAJAAL_BUILD_NAME" --build-number="$MAYAJAAL_BUILD_NUMBER" --no-tree-shake-icons -- "${args[@]:4}" --dart-define=MAYA_APP_BUILD_NUMBER="$MAYAJAAL_BUILD_NUMBER"
+          {
+            echo 'MAYA_OTA_EQUIVALENCE<<MAYA_OTA_END'
+            cat "$notes"
+            echo MAYA_OTA_END
+          } >> "$GITHUB_ENV"
+        elif [[ "$UPDATE_MODE" == shorebird_patch ]]; then
+          bases="${MAYA_OTA_BASES:-$PATCH_RELEASE}"
+          original=ec3de5153e6cc6fa4a63c5d0a26e3fff0478bffa
+          resolver=android/app/src/main/java/com/mayajaal/online/MayaCinemaResolver.java
+          manifest=android/app/src/main/AndroidManifest.xml
+          if [[ ( "${MAYA_OTA_LATEST:-}" == 1.8.2+1465 || ( "${MAYA_OTA_LATEST:-}" == 1.8.2+1495 && "${GITHUB_EVENT_NAME}" == push && "${{ github.event.before }}" == 0bf40834340e46bb74e460701fc94a656df4a609 ) ) && " $bases " != *" 1.8.2+1461 "* ]]; then
+            bases="$bases 1.8.2+1461"
+          fi
+          cp "$manifest" "$RUNNER_TEMP/maya-current-manifest.xml"
+          for base in $bases; do
+            cp "$RUNNER_TEMP/maya-current-manifest.xml" "$manifest"
+            prepare_manifest "$base"
             if [[ "$base" == 1.8.2+1461 ]]; then
               git diff --exit-code "$original" HEAD -- android/ assets/ pubspec.yaml ":(exclude)$resolver" ":(exclude)$manifest"
               git restore --source="$original" -- "$resolver"
