@@ -103,58 +103,7 @@ class MayaCatalogBrowser {
     try{return await _load(url);}
     on PlatformException catch(e){
       if(e.code!='CATALOG_TIMEOUT'||url.host!='7reels.cc'||!const {'/movies','/series'}.contains(url.path)||
-          !RegExp(r'^[1-9]\d*
-  static Future<String> _load(Uri uri) async {
-    final source = MayaCatalogProviders.forUri(uri);
-    if (!Platform.isAndroid || source == null) throw const MayaCatalogException('This library is unavailable on this device.');
-    final provider=uri.queryParameters['provider'];
-    final filter=uri.host=='7reels.cc' && provider!=null && RegExp(r'^[1-9]\d*$').hasMatch(provider);
-    final guard=filter ? """
-      if(location.origin!=='https://7reels.cc'||location.pathname!=='${uri.path}'||new URL(location.href).searchParams.get('provider')!=='$provider')return '';
-    """ : '';
-    final document = await _bridge.invokeMethod<String>('readDocument', {
-      'source':uri.toString(),'documentMode':true,'titlePage':MayaCatalogProviders.isTitle(uri),
-      'documentGroup':MayaCatalogProviders.isTitle(uri)?'detail:${uri.host}:${uri.path}:${['season','episode','s','e'].map((key)=>uri.queryParameters[key]??'').join(':')}':uri.host=='7reels.cc'?'catalog:${uri.host}:${uri.path}:${provider??''}:${uri.queryParameters['page']??'1'}':'catalog:${uri.host}',
-      if(const {'nightflix.st','7reels.cc'}.contains(uri.host)) ...{
-        if(MayaCatalogProviders.isTitle(uri)) 'prepareScript':mayaCinemaPlayerScript(uri,null)
-        else 'catalogScript':filter?mayaCatalogCardScript.replaceFirst('(()=>{','(()=>{'+guard):mayaCatalogCardScript,
-      },
-    }).timeout(const Duration(seconds:22));
-    if (document==null || document.length<100) throw const MayaCatalogException('This library did not return readable titles.');
-    return document;
-  }
-}
-
-class SevenPlatformRepository extends MayaCatalogRepository {
-  final String platform;
-  final bool series;
-  final Future<String> Function(String,{required bool series}) resolve;
-  final Future<String> Function(Uri) document;
-  String? _providerId;
-  SevenPlatformRepository(this.platform,{required this.series,
-    this.resolve=MayaCatalogBrowser.sevenFilter,this.document=MayaCatalogBrowser.load})
-      :super(persist:false,includeAdditionalSources:false,origin:Uri.https('7reels.cc'));
-
-  @override
-  Stream<MayaCatalogPage> watchPage({MayaCatalogKind kind=MayaCatalogKind.all,
-      String query='',int page=1,bool force=false,String language=''}) =>
-    this.page(kind:kind,query:query,page:page,force:force,language:language).asStream();
-
-  @override
-  Future<MayaCatalogPage> page({MayaCatalogKind kind=MayaCatalogKind.all,
-      String query='',int page=1,bool force=false,String language=''}) async {
-    if(force)_providerId=null;
-    final id=_providerId??=await resolve(platform,series:series);
-    if(!RegExp(r'^[1-9]\d*$').hasMatch(id))throw const MayaCatalogException('Platform unavailable.');
-    final uri=Uri.https('7reels.cc',series?'/series':'/movies',{
-      'genre':'0','sort':'popular','country':'ALL','lang':'ALL','provider':id,'page':'$page',
-    });
-    final html=await document(uri);
-    return MayaCatalogProviders.parsePage(html,uri,page:page,
-      kind:series?MayaCatalogKind.series:MayaCatalogKind.movies);
-  }
-}
-).hasMatch(url.queryParameters['provider']??''))rethrow;
+          !RegExp(r'^[1-9]\d*$').hasMatch(url.queryParameters['provider']??''))rethrow;
       await Future<void>.delayed(const Duration(milliseconds:600));
       return _load(url);
     }
