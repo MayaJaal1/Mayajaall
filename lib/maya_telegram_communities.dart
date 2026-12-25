@@ -112,6 +112,7 @@ extension _MayaTelegramCommunities on _MayaTelegramNativeScreenState {
         return session.request(method,args);
       },
     )));
+    if(active())unawaited(_refreshPendingRequests());
   }
   Future<void> _manageCommunity()async{
     final id=_chatId;

@@ -556,6 +556,20 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   int? _chatId;
   bool _isChannelChat=false,_isGroupChat=false;
   bool _canReviewRequests=false;
+  int _requestRevision=0;
+  int get _pendingRequests=>mayaPendingCount(_activeChat['pending_join_requests'],
+    allowed:_valid&&_isGroupChat&&_canReviewRequests&&_chatId!=null&&_activeChat['id']==_chatId);
+  Future<void> _refreshPendingRequests()async{
+    final id=_chatId,session=_td;
+    if(!_valid||id==null||!_canReviewRequests||!_isGroupChat)return;
+    final revision=++_requestRevision;
+    try{
+      final data=await session.request('getChatJoinRequests',{
+        'chat_id':id,'invite_link':'','query':'','offset_request':null,'limit':1});
+      if(!_valid||_chatId!=id||revision!=_requestRevision||!identical(_td,session)||!_canReviewRequests)return;
+      if(data['total_count'] is int)setState(()=>_activeChat={..._activeChat,'pending_join_requests':{'total_count':data['total_count']}});
+    }catch(_){}
+  }
   bool _canJoinChat=false,_canLeaveChat=false;
   bool _chatAdsEligible=false;
   bool get _communityAds=>_isGroupChat&&_botUserId==null&&_chatAdsEligible&&!widget.videosOnly;
@@ -1607,6 +1621,13 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
   void _onMessageUpdate(Map<String,dynamic> update){
     if (!_valid) return;
     final changed = update['chat_id'];
+    if(update['@type']=='updateChatPendingJoinRequests'){
+      if(changed==_chatId && changed is int && _activeChat['id']==changed){
+        _requestRevision++;
+        setState(()=>_activeChat={..._activeChat,'pending_join_requests':update['pending_join_requests']});
+      }
+      return;
+    }
     if (const {'updateChatLastMessage', 'updateChatReadInbox'}.contains(update['@type'])) {
       final patch=<String,dynamic>{if(update.containsKey('last_message')) 'last_message':update['last_message'],if(update.containsKey('unread_count')) 'unread_count':update['unread_count']};
       if(changed is int)_rememberChatPatch(changed,patch);
@@ -1961,6 +1982,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
                     ?status['permissions'] is Map&&status['permissions']['can_send_basic_messages']==true
                     :permissions is Map&&permissions['can_send_basic_messages']==true));
               });
+              if(_canReviewRequests)unawaited(_refreshPendingRequests());
             }
           }catch(_){}
         }
@@ -3575,6 +3597,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
           IconButton(tooltip: 'Delete selected posts', icon: const Icon(Icons.delete_outline),
             onPressed: _manageBusy ? null : () => unawaited(_deleteSelectedPosts())),
         ] else if (_chatId != null && !_opening) PopupMenuButton<String>(
+          icon:_pendingRequests>0?Badge.count(count:_pendingRequests,child:const Icon(Icons.more_vert)):const Icon(Icons.more_vert),
           tooltip: 'Chat menu', enabled: !_browseBusy && !_manageBusy,
           onSelected: (action) => unawaited(_chatAction(action)),
           itemBuilder: (_) => [
@@ -3582,7 +3605,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
             const PopupMenuItem(value: 'search', child: Text('Search messages')),
             const PopupMenuItem(value: 'mute', child: Text('Notifications')),
             if (_isGroupChat) ...[
-              if(_canReviewRequests)const PopupMenuItem(value:'requests',child:Text('Join requests')),
+              if(_canReviewRequests)PopupMenuItem(value:'requests',child:Text(_pendingRequests>0?'Join requests ($_pendingRequests)':'Join requests')),
               const PopupMenuItem(value: 'manage', child: Text('Manage')),
               if (_isChannelChat) ...[
                 const PopupMenuItem(value: 'stories', child: Text('Channel stories')),
