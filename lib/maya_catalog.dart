@@ -40,22 +40,24 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppThemes.kBg,
     appBar: AppBar(
-      title: const MayaSectionTitle('Cinema', Icons.movie_filter_rounded),
+      title: const Text('Cinema',style:TextStyle(fontWeight:FontWeight.w700,letterSpacing:-0.5)),
+      centerTitle:false, titleSpacing:0,
       actions: [
         IconButton(tooltip:'7Reels platforms',icon:const Icon(Icons.apps_rounded),
           onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(
             builder:(_)=>_SevenPlatforms(series:_kind==MayaCatalogKind.series)))),
-        IconButton(tooltip: 'Official Hindi movies and series', icon: const Icon(Icons.verified_outlined),
-          onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const _MayaOfficialHindiScreen()))),
-        IconButton(tooltip: tr('language'), onPressed: () => mayaShowAppLanguage(context), icon: const Icon(Icons.translate_rounded)),
         PopupMenuButton<String>(icon: const Icon(Icons.more_vert),
           itemBuilder: (_) => [
+            const PopupMenuItem(value:'library',child:Text('In-app films')),
+            PopupMenuItem(value:'language',child:Text(tr('language'))),
             const PopupMenuItem(value: 'downloads', child: Text('Downloads')),
             const PopupMenuItem(value: 'sources', child: Text('Playback sources')),
             if (MayaAds.startEnabled) const PopupMenuItem(value: 'offers', child: Text('Sponsored offers')),
             if (MayaAds.startEnabled || MayaAds.inmobiEnabled) const PopupMenuItem(value: 'reward', child: Text('Watch a video · 2 minute ad break')),
           ],
           onSelected: (option) async {
+            if(option=='library'){await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>const _MayaOfficialHindiScreen()));return;}
+            if(option=='language'){mayaShowAppLanguage(context);return;}
             if (option == 'downloads') { await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const MayaDownloadsScreen())); return; }
             if (option == 'sources') { await _showMayaPlaybackSources(context); return; }
             final messenger = ScaffoldMessenger.of(context);
@@ -96,6 +98,9 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
             setState(() => _query = value.trim());rememberPlace();
           },
           decoration: InputDecoration(
+            filled:true,fillColor:const Color(0xff121b18),
+            enabledBorder:OutlineInputBorder(borderRadius:BorderRadius.circular(18),borderSide:const BorderSide(color:Color(0xff263b33))),
+            focusedBorder:OutlineInputBorder(borderRadius:BorderRadius.circular(18),borderSide:BorderSide(color:_cinemaAccent(context))),
             counterText: '', hintText: cinemaText('search'),
             prefixIcon: Icon(Icons.search_rounded, color: _cinemaAccent(context)),
             suffixIcon: _search.text.isEmpty ? null : IconButton(
@@ -121,6 +126,7 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
       const MayaAdSlot(key: ValueKey('cinema_search_banner')),
       Expanded(child: MayaCatalogGrid(
         kind: _kind, query: _query, language: _contentLanguage, repository: _repository,
+        includePremiere: widget.repository==null && _provider.isEmpty && _contentLanguage.isEmpty,
         detailsUseRepository: widget.repository != null,
       )),
     ]),
@@ -146,6 +152,9 @@ class _CinemaNetworks extends StatelessWidget {
           key: ValueKey('cinema_provider_$provider'),
           label: Text(provider.isEmpty ? 'All providers' : MayaCatalogSource.networks[provider]!),
           selected: value == provider, showCheckmark: false,
+          shape:const StadiumBorder(),side:BorderSide.none,
+          backgroundColor:const Color(0xff16201d),selectedColor:const Color(0xff65e2ae),
+          labelStyle:TextStyle(color:value==provider?Colors.black:Colors.white70),
           onSelected: (_) => onChanged(provider),
         );
       },
@@ -356,7 +365,12 @@ class _MayaCatalogGridState extends State<MayaCatalogGrid> with WidgetsBindingOb
         controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-          if(widget.includePremiere&&widget.query.trim().isNotEmpty) SliverToBoxAdapter(child:_MayaPremiereSearchResults(key:ValueKey(widget.query.trim()),query:widget.query.trim())),
+          if(widget.includePremiere&&widget.query.trim().length>=2&&widget.kind==MayaCatalogKind.all)
+            for(final film in _MayaOpenFilmsScreenState._reviewedFilms().where((f)=>f.title.toLowerCase().contains(widget.query.trim().toLowerCase())))
+              SliverToBoxAdapter(child:ListTile(leading:const Icon(Icons.play_circle_fill_rounded),
+                title:Text(film.title),subtitle:Text(film.license),
+                onTap:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>_MayaOpenFilmPlayer(film:film,downloadOnly:false))))),
+          if(widget.includePremiere&&widget.query.trim().isNotEmpty) SliverToBoxAdapter(child:_MayaPremiereSearchResults(key:ValueKey(widget.query.trim()),query:widget.query.trim(),kind:widget.kind)),
           if(_loading&&_items.isEmpty) const SliverToBoxAdapter(child:LinearProgressIndicator()),
           SliverToBoxAdapter(child: Padding(
             padding: const EdgeInsets.fromLTRB(18, 10, 18, 14),
@@ -606,131 +620,11 @@ String _mayaCinemaProgressKey(Uri source) =>
 
 // Official publisher uploads retain YouTube's own player, controls and ads.
 // Other streaming services are opened on their own sites, not extracted.
-class _MayaOfficialHindiScreen extends StatefulWidget {
+class _MayaOfficialHindiScreen extends StatelessWidget {
   const _MayaOfficialHindiScreen();
-  @override
-  State<_MayaOfficialHindiScreen> createState() => _MayaOfficialHindiScreenState();
-}
-
-class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
-  static const _channels = <(String, String, bool)>[
-    ('Shemaroo Movies', 'UCBOmfqgTZi7yDp4-3Lr_3lA', false),
-    ('Ultra Movie Parlour', 'UCYauDsl-rswjQGpA0_-Z9Pw', false),
-    ('Goldmines', 'UCyoXW-Dse7fURq30EWl_CUA', false),
-    ('The Viral Fever', 'UCNJcSUSzUeFm8W9P7UUlSeQ', true),
-    ('Muse India', 'UCYYhAzgWuxPauRXdPpLAX3Q', true),
-    ('Muse Asia', 'UCGbshtvS9t-8CW11W7TooQg', true),
-    ('Ani-One India', 'UC67pLBZ_z4Gd46t6mW7uHjA', true),
-    ('Ani-One Asia', 'UC0wNSTMWIL3qaorLx0jie6A', true),
-    ('Korean Film Archive', 'UCvH6u_Qzn5RQdz9W198umDw', false),
-    ('Mosfilm', 'UCm5U4zqpahzyNXBv5ZT51Jw', false),
-    ('Rajshri', 'UCEKWXRsfUHkan-D_ljU8Asw', false),
-    ('Pen Movies', 'UC3ar28GS6o1p0m_wabfk2zw', false),
-    ('Aditya Movies', 'UCX_uPA_dGf7wXjuMEaSKLJA', false),
-    ('Wamindia Movies', 'UCt7_pnSRPKU3bu2GqmgH8gQ', false),
-    ('RKD Studios', 'UCjBwQ6M9QyCgO5Pp-TQRFUA', false),
-    ('Dice Media', 'UCC89oVFqenaffhBoyqxd6qw', true),
-    ('RVCJ Media', 'UCGyEq-EoY4Gn4RfknRQxWYw', true),
-    ('Arré', 'UC2O-N1R4x56XhndL4qqfKcw', true),
-  ];
-  List<(String, String, String, DateTime)> _videos = [];
-  Timer? _refresh;
-  bool _loading = false;
-  int _unavailable = 0;
-  @override void initState() {
-    super.initState();
-    unawaited(_load());
-    _refresh = Timer.periodic(const Duration(minutes: 2), (_) {
-      if (mounted && ModalRoute.of(context)?.isCurrent == true &&
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) unawaited(_load());
-    });
-  }
-  @override void dispose() { _refresh?.cancel(); super.dispose(); }
-
-  String _field(String entry, String name) =>
-      RegExp('<$name(?:\\s[^>]*)?>([\\s\\S]*?)</$name>').firstMatch(entry)?.group(1)?.trim() ?? '';
-  String _decode(String text) => text.replaceAll('&lt;', '<').replaceAll('&gt;', '>')
-      .replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&amp;', '&');
-
-  Future<void> _load() async {
-    if (!mounted || _loading) return;
-    setState(() => _loading = true);
-    final client = http.Client();
-    final found = <(String, String, String, DateTime)>[];
-    var failed = 0;
-    try {
-      await Future.wait(_channels.map((channel) async {
-        try {
-          final uri = Uri.https('www.youtube.com', '/feeds/videos.xml', {'channel_id':channel.$2});
-          final response = await client.get(uri).timeout(const Duration(seconds: 12));
-          if (response.statusCode != 200 || response.bodyBytes.length > 2 * 1024 * 1024) { failed++; return; }
-          final xml = utf8.decode(response.bodyBytes, allowMalformed: true);
-          if (!xml.contains('<feed')) { failed++; return; }
-          for (final match in RegExp(r'<entry(?:\s[^>]*)?>[\s\S]*?</entry>').allMatches(xml)) {
-            final entry = match.group(0)!;
-            final id = _field(entry, 'yt:videoId');
-            final owner = _field(entry, 'yt:channelId');
-            final title = _decode(_field(entry, 'title'));
-            final date = DateTime.tryParse(_field(entry, 'published'));
-            if (owner != channel.$2 || !RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(id) ||
-                date == null || title.isEmpty) continue;
-            if (RegExp(r'\b(trailers?|teasers?|promos?|promotional|shorts?|clips?|songs?|previews?|highlights?|recaps?|reactions?|interviews?|behind.the.scenes|making.of|mini.animation|sneak.peek|pv\d*|op|ed|opening|ending|announcement|coming.soon|countdown|part\s*\d+|explained|review)\b', caseSensitive:false).hasMatch(title)) continue;
-            // RSS carries title metadata, not runtime or embedding rights.
-            // Reject obvious partial films, sketches and scene compilations.
-            if (RegExp(r'\b(scenes?|compilation|sketch|in\s+parts?|movie\s+parts?|best\s+moments|reaction|bloopers?|deleted\s+scene)\b',caseSensitive:false).hasMatch(title)) continue;
-            final relevant = channel.$3
-              ? RegExp(r'\b(full\s+episodes?|episode\s*\d+|ep\.?\s*\d+|s\d{1,2}\s*e\d{1,3}|e\d{2,3}|complete\s+(?:binge|season|series)|all\s+episodes)\b', caseSensitive:false).hasMatch(title)
-              : RegExp(r'\b(full\s+(?:(?:hindi|english|korean|russian|tamil|telugu|malayalam|bengali|marathi|dubbed)\s+){0,2}(?:movie|film)|(?:movie|film)\s+(?:dubbed\s+in\s+)?(?:hindi\s+)?(?:\d{4}\s+)?full|hindi\s+dubbed\s+full\s+movie)\b|полный\s+фильм|장편\s*영화|पूरी\s+फिल्म|फुल\s+मूवी', caseSensitive:false).hasMatch(title);
-            if (relevant) found.add((title, channel.$1 + ' · YouTube', id, date));
-          }
-        } catch (_) { failed++; }
-      }));
-      final ids = <String>{};
-      if (mounted) setState(() {
-        if (failed < _channels.length) {
-          final previous = failed == 0 ? <(String, String, String, DateTime)>[] : _videos;
-          _videos = [...found, ...previous].where((v) => ids.add(v.$3)).toList()
-            ..sort((a,b) => b.$4.compareTo(a.$4));
-        }
-        _unavailable = failed;
-      });
-    } finally {
-      client.close();
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-  static const _sources = <(String, String, String)>[
-    ('Rajshri', 'Hindi films and playlists', 'https://www.youtube.com/channel/UCEKWXRsfUHkan-D_ljU8Asw'),
-    ('Pen Movies', 'Hindi and Hindi-dubbed movies', 'https://www.youtube.com/channel/UC3ar28GS6o1p0m_wabfk2zw'),
-    ('Aditya Movies', 'Hindi and Hindi-dubbed movies', 'https://www.youtube.com/channel/UCX_uPA_dGf7wXjuMEaSKLJA'),
-    ('Wamindia Movies', 'Hindi and Hindi-dubbed movies', 'https://www.youtube.com/channel/UCt7_pnSRPKU3bu2GqmgH8gQ'),
-    ('RKD Studios', 'Hindi and Hindi-dubbed movies', 'https://www.youtube.com/channel/UCjBwQ6M9QyCgO5Pp-TQRFUA'),
-    ('Dice Media', 'Hindi web series · official episodes', 'https://www.youtube.com/channel/UCC89oVFqenaffhBoyqxd6qw'),
-    ('RVCJ Media', 'Hindi web series · official episodes', 'https://www.youtube.com/channel/UCGyEq-EoY4Gn4RfknRQxWYw'),
-    ('Arré', 'Hindi web series · official episodes', 'https://www.youtube.com/channel/UC2O-N1R4x56XhndL4qqfKcw'),
-    ('Korean Film Archive', 'Official Korean classic films', 'https://www.youtube.com/channel/UCvH6u_Qzn5RQdz9W198umDw'),
-    ('Mosfilm', 'Official Russian films and subtitled editions', 'https://www.youtube.com/channel/UCm5U4zqpahzyNXBv5ZT51Jw'),
-    ('Shemaroo Movies', 'Hindi films', 'https://www.youtube.com/channel/UCBOmfqgTZi7yDp4-3Lr_3lA'),
-    ('Ultra Movie Parlour', 'Hindi films', 'https://www.youtube.com/channel/UCYauDsl-rswjQGpA0_-Z9Pw'),
-    ('Goldmines Movies', 'Hindi and Hindi-dubbed films', 'https://www.youtube.com/channel/UCyoXW-Dse7fURq30EWl_CUA'),
-    ('The Viral Fever', 'Hindi web series', 'https://www.youtube.com/channel/UCNJcSUSzUeFm8W9P7UUlSeQ'),
-    ('Indian Movie Hour', 'Full Hindi films · publisher playback', 'https://indianmoviehour.com/browse/hindi/'),
-    ('Indian Movie Hour Marathi', 'Full Marathi films · publisher playback', 'https://indianmoviehour.com/browse/marathi/'),
-    ('AniLove India', 'Anime, movies and series · full films and listed episodes', 'https://aniloveindia.com/catalogue/'),
-    ('Anime World', 'Hindi dub, English audio and subtitled editions', 'https://aniloveindia.com/discover/anime-world/'),
-    ('Hindi anime movies', 'Full Hindi-dubbed animated films', 'https://aniloveindia.com/discover/hindi-anime-movies/'),
-  ];
-  @override Widget build(BuildContext context) => Scaffold(
-    backgroundColor: AppThemes.kBg,
-    appBar: AppBar(title: const Text('Official Movies, Series & Anime'), actions: [
-      IconButton(
-        tooltip: 'Convert copied MayaJaal catalog link',
-        icon: const Icon(Icons.link),
-        onPressed: () => _mayaConvertCopiedCatalogLink(context),
-      ),
-    ]),
-    body: ListView(padding: const EdgeInsets.all(16), children: [
-      const SizedBox(height: 18),
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:const Text('In-app films')),
+    body:ListView(padding:const EdgeInsets.all(16),children:[
       Card(child: ListTile(
         leading: const Icon(Icons.public),
         title: const Text('Open-license world cinema'),
@@ -738,9 +632,6 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
         trailing: const Icon(Icons.arrow_forward_ios, size: 16),
         onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const _MayaOpenFilmsScreen())),
       )),
-      ListTile(leading: const Icon(Icons.language), title: const Text('WikiFlix · world classics'),
-        subtitle: const Text('Public-domain film discovery · publisher website'),
-        onTap: () => _mayaOpenOfficialLink(context, Uri.parse('https://wikiflix.toolforge.org/'))),
       Card(child: ListTile(
         leading: const Icon(Icons.play_circle_outline),
         title: const Text('Play authorized video URL'),
@@ -748,70 +639,9 @@ class _MayaOfficialHindiScreenState extends State<_MayaOfficialHindiScreen> {
         trailing: const Icon(Icons.arrow_forward_ios, size: 16),
         onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const _MayaDirectMediaScreen())),
       )),
-      const Text('Browse publisher catalogs', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-      const SizedBox(height: 8),
-      const Text('Full-film and episode websites open in the in-app browser. Catalogs and playback remain controlled by their publishers.', style: TextStyle(color: Colors.white70)),
-      for (final source in _sources)
-        ListTile(leading: const Icon(Icons.language), title: Text(source.$1), subtitle: Text(source.$2),
-          trailing: const Icon(Icons.open_in_new),
-          onTap: () => _mayaOpenOfficialCatalog(context, Uri.parse(source.$3))),
-      const SizedBox(height: 20),
-      const Text('Additional catalog discovery', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-      const Text('Browse title information. Native playback and distribution permissions have not been verified for these sources.', style: TextStyle(color: Colors.white70)),
-      for (final source in const <(String, String)>[
-        ('FilmyHub', 'https://filmyhub.org/'),
-        ('SayaFilm', 'https://sayafilm.in/'),
-      ])
-        ListTile(
-          leading: const Icon(Icons.video_library_outlined),
-          title: Text(source.$1),
-          subtitle: const Text('Catalog discovery only'),
-          trailing: const Icon(Icons.open_in_new),
-          onTap: () async {
-            try {
-              if (await launchUrl(Uri.parse(source.$2), mode: LaunchMode.inAppBrowserView)) return;
-            } catch (_) {}
-            if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('This catalog is currently unavailable.')));
-          },
-        ),
-      const SizedBox(height: 20),
-      Row(children: [
-        const Expanded(child: Text('Latest matching official uploads', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
-        IconButton(tooltip: 'Refresh uploads', onPressed: _loading ? null : () => unawaited(_load()), icon: const Icon(Icons.refresh)),
-      ]),
-      if (_loading) const LinearProgressIndicator(),
-      if (_unavailable > 0) Text('$_unavailable publisher feeds unavailable. Try refresh.', style: const TextStyle(color: Colors.amber)),
-      if (!_loading && _videos.isEmpty) const Text('No matching recent uploads. Browse the publisher catalogs below.'),
-      const SizedBox(height: 8),
-      const Text('Upload titles are filtered for movies and episodes; runtime and region availability are not verified. For curated full films and episodes, browse the full-film websites below.', style: TextStyle(color: Colors.white70)),
-      const SizedBox(height: 12),
-      for (final video in _videos)
-        Card(child: ListTile(
-          contentPadding: const EdgeInsets.all(10),
-          leading: SizedBox(width: 128, height: 72, child: _CinemaImage(url: 'https://i.ytimg.com/vi/${video.$3}/hqdefault.jpg')),
-          title: Text(video.$1),
-          subtitle: Text(video.$2),
-          trailing: IconButton(tooltip: 'Share title', icon: const Icon(Icons.share_outlined),
-            onPressed: () => _mayaCatalogShareSheet(context, Uri.https('www.youtube.com', '/watch', {'v': video.$3}), video.$1)),
-          onTap: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => _MayaOfficialYouTubeScreen(title: video.$1, id: video.$3))),
-        )),
-
     ]),
   );
 }
-
-Future<void> _mayaOpenOfficialCatalog(BuildContext context, Uri uri) async {
-  if (const {'indianmoviehour.com', 'aniloveindia.com'}.contains(uri.host)) {
-    try {
-      if (await launchUrl(uri, mode: LaunchMode.inAppBrowserView)) return;
-    } catch (_) {}
-    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('The in-app catalog browser could not open.')));
-    return;
-  }
-  if (context.mounted) await _mayaOpenOfficialLink(context, uri);
-}
-
 
 bool _mayaCatalogReferralLink(Uri? uri, {bool hostedOnly = false}) {
   if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty ||
@@ -825,18 +655,6 @@ bool _mayaCatalogReferralLink(Uri? uri, {bool hostedOnly = false}) {
       RegExp(r'^[a-f0-9]{36}$').hasMatch(uri.queryParameters['ref'] ?? '');
   return hosted || (!hostedOnly && (_isMayaCatalogAlias(uri) ||
       (!uri.hasQuery && RegExp(r'^/cinema-share/[a-f0-9]{36}$').hasMatch(uri.path))));
-}
-
-Future<void> _mayaConvertCopiedCatalogLink(BuildContext context) async {
-  final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
-  if (!context.mounted) return;
-  final uri = Uri.tryParse(clipboard?.text?.trim() ?? '');
-  if (uri == null || !_mayaCatalogReferralLink(uri)) {
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-      content: Text('Copy a MayaJaal catalog referral link first.')));
-    return;
-  }
-  await _mayaCatalogShareSheet(context, uri, 'MayaJaal Cinema');
 }
 
 Future<http.Response> _mayaCatalogRequest(
@@ -959,44 +777,12 @@ Future<void> _mayaCatalogShareSheet(BuildContext context, Uri source, String tit
   }
 }
 
-Future<void> _mayaOpenOfficialLink(BuildContext context, Uri uri) async {
-  try {
-    if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
-  } catch (_) {}
-  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open the official source.')));
+Future<void> _mayaOpenOfficialLink(BuildContext context,Uri uri) async {
+  await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+    title:const Text('Source & license'),content:SelectableText(uri.toString()),
+    actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
 }
 
-class _MayaOfficialYouTubeScreen extends StatefulWidget {
-  final String title, id;
-  const _MayaOfficialYouTubeScreen({required this.title, required this.id});
-  @override State<_MayaOfficialYouTubeScreen> createState() => _MayaOfficialYouTubeScreenState();
-}
-class _MayaOfficialYouTubeScreenState extends State<_MayaOfficialYouTubeScreen> {
-  late final WebViewController _player;
-  @override void initState() {
-    super.initState();
-    _player = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(Colors.black)
-      ..loadRequest(Uri.https('www.youtube.com', '/embed/${widget.id}', {'autoplay':'0','playsinline':'1'}),
-        headers: const {'Referer':'https://com.mayajaal.online'});
-  }
-  @override Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.black,
-    appBar: AppBar(title: Text(widget.title)),
-    body: SafeArea(child: Column(children: [
-      Expanded(child: WebViewWidget(controller: _player)),
-      TextButton.icon(
-        onPressed: () => _mayaOpenOfficialLink(context, Uri.https('www.youtube.com','/watch',{'v':widget.id})),
-        icon: const Icon(Icons.open_in_new), label: const Text('Watch on YouTube'),
-      ),
-    ])),
-  );
-}
-
-
-// Independent, open-license film catalog. Do not extract videos from
-// subscription sites or treat a metadata-only result as playable.
 class _MayaOpenFilm {
   final String title, credit, license, licenseUrl, page, poster;
   final Uri media;
@@ -2687,7 +2473,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
             });
           if(Uri.tryParse(online)?.host=='static.tvmaze.com'){
             return Stack(fit:StackFit.expand,children:[image,Positioned(left:4,bottom:4,child:InkWell(
-              onTap:()=>launchUrl(Uri.https('www.tvmaze.com',mayaPremiereTvmazeId(widget.row)==null?'/':'/shows/${mayaPremiereTvmazeId(widget.row)}'),mode:LaunchMode.externalApplication),
+              onTap:()=>_mayaOpenOfficialLink(context,Uri.https('www.tvmaze.com',mayaPremiereTvmazeId(widget.row)==null?'/':'/shows/${mayaPremiereTvmazeId(widget.row)}')),
               child:const ColoredBox(color:Colors.black87,child:Padding(padding:EdgeInsets.all(3),child:Text('TVmaze',style:TextStyle(fontSize:8,color:Colors.white70))))))]);
           }
           return image;
@@ -2700,7 +2486,8 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
 
 class _MayaPremiereSearchResults extends StatefulWidget{
   final String query;
-  const _MayaPremiereSearchResults({super.key,required this.query});
+  final MayaCatalogKind kind;
+  const _MayaPremiereSearchResults({super.key,required this.query,required this.kind});
   @override State<_MayaPremiereSearchResults> createState()=>_MayaPremiereSearchResultsState();
 }
 class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
@@ -2730,7 +2517,7 @@ class _MayaPremiereSearchResultsState extends State<_MayaPremiereSearchResults>{
   }
   @override Widget build(BuildContext context)=>FutureBuilder<List<Map<String,dynamic>>>(future:_results,builder:(ctx,snapshot){
     if(_uid==null||_auth?.currentUser?.uid!=_uid)return const SizedBox.shrink();
-    final rows=(snapshot.data??[]).where((row)=>!_premiereRowDeleted(_uid,row)).toList();
+    final rows=(snapshot.data??[]).where((row)=>(widget.kind==MayaCatalogKind.all||widget.kind.name==row['category'])&&!_premiereRowDeleted(_uid,row)).toList();
     if(rows.isEmpty)return const SizedBox.shrink();
     return Padding(padding:const EdgeInsets.fromLTRB(12,8,12,12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       Row(children:[const Expanded(child:_MayaPremiereWordmark(fontSize:16)),TextButton(onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>_MayaTelegramCinemaCatalog(initialQuery:widget.query))),child:const Text('View all'))]),
@@ -2780,11 +2567,11 @@ class _SevenPlatforms extends StatefulWidget {
 class _SevenPlatformsState extends State<_SevenPlatforms> {
   late bool series=widget.series;
   late Future<List<String>> names=MayaCatalogBrowser.sevenPlatforms(series:series);
-  SevenPlatformRepository? selected;
+  late SevenPlatformRepository selected=SevenPlatformRepository('',series:series);
   void reload(bool tv){
     setState((){
       series=tv;
-      selected=null;
+      selected=SevenPlatformRepository('',series:tv);
       names=MayaCatalogBrowser.sevenPlatforms(series:tv);
     });
   }
@@ -2796,20 +2583,19 @@ class _SevenPlatformsState extends State<_SevenPlatforms> {
         selected:{series},onSelectionChanged:(values)=>reload(values.single)),
       const SizedBox(height:12),
       FutureBuilder<List<String>>(future:names,builder:(context,snapshot){
-        if(snapshot.connectionState!=ConnectionState.done)return const LinearProgressIndicator();
-        if(snapshot.hasError||snapshot.data==null||snapshot.data!.isEmpty){
-          return TextButton(onPressed:()=>reload(series),child:const Text('Platforms unavailable · Retry'));
-        }
-        final items=snapshot.data!;
-        return DropdownButton<String>(
+        final items=<String>{'',series?'Netflix':'Amazon Prime Video',...?snapshot.data};
+        return Column(children:[
+          if(snapshot.connectionState!=ConnectionState.done)const LinearProgressIndicator(),
+          if(snapshot.hasError)TextButton(onPressed:()=>reload(series),child:const Text('More platforms unavailable · Retry')),
+          DropdownButton<String>(
           padding:const EdgeInsets.symmetric(horizontal:18),isExpanded:true,
-          hint:const Text('Choose a platform'),value:selected?.platform,
-          items:[for(final name in items)DropdownMenuItem(value:name,child:Text(name,overflow:TextOverflow.ellipsis))],
+          hint:const Text('Choose a platform'),value:selected.platform,
+          items:[for(final name in items)DropdownMenuItem(value:name,child:Text(name.isEmpty?'All platforms':name,overflow:TextOverflow.ellipsis))],
           onChanged:(name){
             if(name!=null)setState(()=>selected=SevenPlatformRepository(name,series:series));
-          });
+          })]);
       }),
-      if(selected!=null)Expanded(child:MayaCatalogGrid(
+      Expanded(child:MayaCatalogGrid(
         key:ValueKey(selected),repository:selected,detailsUseRepository:false,
         kind:series?MayaCatalogKind.series:MayaCatalogKind.movies)),
     ])),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 
 typedef TelegramCall = Future<Map<String,dynamic>> Function(String,Map<String,dynamic>);
@@ -17,6 +18,7 @@ class MayaJoinRequests extends StatefulWidget {
 
 class _JoinRequestsState extends State<MayaJoinRequests>{
   final rows=<int,Map<String,dynamic>>{};
+  final photos=<int,String>{}, handles=<int,String>{};
   final names=<int,String>{};
   late final StreamSubscription<Map<String,dynamic>> changes;
   late final StreamSubscription<String> auth;
@@ -33,7 +35,7 @@ class _JoinRequestsState extends State<MayaJoinRequests>{
     });
     auth=widget.auth.listen((value){
       if(mounted&&value!='authorizationStateReady')setState((){
-        ended=true;rows.clear();names.clear();busy=false;error='Telegram session closed.';
+        ended=true;rows.clear();names.clear();photos.clear();handles.clear();busy=false;error='Telegram session closed.';
       });
     });
     unawaited(load());
@@ -74,7 +76,25 @@ class _JoinRequestsState extends State<MayaJoinRequests>{
     try{
       final u=await widget.request('getUser',{'user_id':id});
       final name=[u['first_name'],u['last_name']].whereType<String>().join(' ').trim();
-      if(live&&u['id']==id&&name.isNotEmpty)setState(()=>names[id]=name);
+      if(!live||u['id']!=id||!rows.containsKey(id))return;
+      final usernames=u['usernames'];
+      final active=usernames is Map?usernames['active_usernames']:null;
+      final username=active is List&&active.isNotEmpty?active.first:u['username'];
+      setState((){
+        if(name.isNotEmpty)names[id]=name;
+        if(username is String&&username.isNotEmpty)handles[id]='@$username';
+      });
+      final profile=u['profile_photo'];
+      final photo=profile is Map?profile['small']:null;
+      if(photo is! Map||photo['id'] is! int)return;
+      final local=photo['local'];
+      final file=local is Map&&local['is_downloading_completed']==true?photo:
+        await widget.request('downloadFile',{'file_id':photo['id'],'priority':4,'offset':0,'limit':0,'synchronous':true});
+      if(!live||!rows.containsKey(id)||file['id']!=photo['id'])return;
+      final saved=file['local'];
+      if(saved is Map&&saved['is_downloading_completed']==true&&saved['path'] is String&&saved['path']!=''){
+        setState(()=>photos[id]=saved['path'] as String);
+      }
     }catch(_){}
   }
   Future<void> accept([int? id])async{
@@ -121,9 +141,16 @@ class _JoinRequestsState extends State<MayaJoinRequests>{
         if(i==rows.length)return TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Load more'));
         final id=rows.keys.elementAt(i);
         final bio=rows[id]?['bio']?.toString().trim()??'';
-        return ListTile(key:ValueKey(id),title:Text(names[id]??'User $id',maxLines:1,overflow:TextOverflow.ellipsis),
-          subtitle:Text(bio.isEmpty?'ID $id':'ID $id · $bio',maxLines:2,overflow:TextOverflow.ellipsis),
-          trailing:OutlinedButton(onPressed:busy||error.isNotEmpty?null:()=>accept(id),child:const Text('Accept')));
+        final name=names[id]??'User $id';
+        final path=photos[id];
+        final initial=Text(name.characters.first.toUpperCase(),style:const TextStyle(fontWeight:FontWeight.bold,color:Color(0xff80f0be)));
+        return Card(key:ValueKey(id),margin:const EdgeInsets.fromLTRB(12,4,12,4),color:const Color(0xff101b17),
+          child:ListTile(contentPadding:const EdgeInsets.symmetric(horizontal:12,vertical:5),
+          leading:CircleAvatar(radius:22,backgroundColor:const Color(0xff214338),
+            child:path==null?initial:ClipOval(child:Image.file(File(path),width:44,height:44,cacheWidth:144,fit:BoxFit.cover,errorBuilder:(_,__,___)=>initial))),
+          title:Text(name,style:const TextStyle(fontWeight:FontWeight.w600,color:Colors.white),maxLines:1,overflow:TextOverflow.ellipsis),
+          subtitle:Text([handles[id]??'ID $id',if(bio.isNotEmpty)bio].join(' · '),style:const TextStyle(fontSize:12,color:Color(0xffadc3b9)),maxLines:2,overflow:TextOverflow.ellipsis),
+          trailing:OutlinedButton(onPressed:busy||error.isNotEmpty?null:()=>accept(id),child:const Text('Accept'))));
       })),
     ])));
 }

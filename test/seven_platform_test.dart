@@ -2,6 +2,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_catalog_browser.dart';
 
 void main(){
+  test('all platforms loads without provider discovery',()async{
+    for(final series in [false,true]){
+      final repo=SevenPlatformRepository('',series:series,resolve:(_,{required bool series})async=>throw StateError('unexpected'),
+        document:(u)async{
+          expect(u.path,series?'/series':'/movies');
+          expect(u.queryParameters.containsKey('provider'),false);
+          return '<a href="/movie/111"><img alt="Sample" src="/poster.jpg"></a><a href="/tv/222"><img alt="Other" src="/show.jpg"></a>';
+        });
+      expect((await repo.page()).items.single.title,series?'Other':'Sample');
+    }
+  });
   test('refreshed platform page never substitutes another provider',()async{
     var n=0;
     final ids=<String?>[];

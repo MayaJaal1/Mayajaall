@@ -3,6 +3,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_join_requests.dart';
 
 void main(){
+  testWidgets('request identity stays visible when the Telegram photo is unavailable',(tester)async{
+    final downloads=<int>[];
+    await tester.pumpWidget(MaterialApp(home:MayaJoinRequests(
+      chatId:-55,title:'Team',active:()=>true,changes:const Stream.empty(),auth:const Stream.empty(),
+      request:(method,args)async{
+        if(method=='getChatJoinRequests')return {'total_count':1,'requests':[{'user_id':12}]};
+        if(method=='getUser')return {'id':12,'first_name':'Arun','usernames':{'active_usernames':['arun']},'profile_photo':{'small':{'id':17}}};
+        if(method=='downloadFile')downloads.add(args['file_id'] as int);
+        return {'@type':'error'};
+      })));
+    await tester.pumpAndSettle();
+    expect(downloads,[17]);
+    expect(find.text('@arun'),findsOneWidget);
+    expect(find.text('A'),findsOneWidget);
+    expect(find.text('Accept'),findsOneWidget);
+  });
   test('pending badge respects reviewer rights and clears after approval',(){
     const pending={'total_count':4};
     expect(mayaPendingCount(pending,allowed:true),4);
