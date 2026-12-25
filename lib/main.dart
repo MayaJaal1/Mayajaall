@@ -13042,7 +13042,12 @@ bool mayaCanResumeBuffer({required bool ordinaryReturn,required bool initialized
     required bool failed,required bool active,required bool foreground})=>
     ordinaryReturn && initialized && !failed && active && foreground;
 
+bool mayaSeekForbidden(String hint)=>RegExp(
+  r'\b(?:HTTP(?:/\d(?:\.\d)?)?|response code|status(?: code)?|http status code)\s*[:=]?\s*403\b|\b403 forbidden\b',
+  caseSensitive:false).hasMatch(hint);
+
 bool mayaRetrySeek(int status,String hint){
+  if(mayaSeekForbidden(hint))return false;
   if(status==408||status==502||status==503||status==504)return true;
   if(status!=0&&status!=200&&status!=206)return false;
   return RegExp(r'timed? ?out|connection reset|socketexception|connection closed|broken pipe|unexpected end of stream',caseSensitive:false).hasMatch(hint);
@@ -13118,6 +13123,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final String? Function(String)? telegramReadStatus;
   final String premiereInitialId;
   final List<Map<String,dynamic>> premiereEditions;
+  final Future<Uri> Function(String)? refreshPremiereEdition;
   final Future<Uri> Function(String)? resolvePremiereEdition;
   final Future<void> Function(String)? retainPremiereEdition;
 
@@ -13147,7 +13153,7 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.preferredAudio,
     this.catalogReferral,
     this.telegramReadStatus,
-    this.premiereInitialId='',this.premiereEditions=const [],this.resolvePremiereEdition,this.retainPremiereEdition,
+    this.premiereInitialId='',this.premiereEditions=const [],this.resolvePremiereEdition,this.retainPremiereEdition,this.refreshPremiereEdition,
   });
 
   @override
@@ -14307,7 +14313,23 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     await _initVideo();
   }
 
-  Future<void> _retryVideo({bool automatic = false}) async {
+  Future<bool> _recoverForbiddenSeek(int attempt,String hint)async{
+    final target=_seekTarget;
+    final premiere=widget.privateTelegram && _premiereEditionId.isNotEmpty && widget.refreshPremiereEdition!=null;
+    if(target==null || (!_hostedVideo&&!premiere) || !mayaSeekForbidden(hint) ||
+        _retriedSeek || _refreshingSocialLink || _qualityChanging || _premiereChanging ||
+        _adClock.elapsedMilliseconds-_seekTime>30000 || !mounted || attempt!=_playbackAttempt ||
+        !identical(_activePlaybackScreen,this) || covered || _adBreakRunning ||
+        WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed ||
+        FirebaseAuth.instance.currentUser?.uid!=_watchOwner)return false;
+    _retriedSeek=true;
+    _expiryRecoveryUsed=true;
+    setState((){_hasError=true;_streamError='Refreshing video access…';});
+    await _retryVideo(automatic:true,forbiddenTarget:target);
+    return true;
+  }
+
+  Future<void> _retryVideo({bool automatic = false, Duration? forbiddenTarget}) async {
     if (widget.liveMode) { _failedLiveUrls.clear(); await _initVideo(); return; }
     if (_refreshingSocialLink) return;
     _refreshingSocialLink = true;
@@ -14316,10 +14338,16 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _preparationRetries = 0;
       _failedCatalogHosts.clear();
     }
-    final position = _hasError && _seekTarget!=null && _adClock.elapsedMilliseconds-_seekTime<30000
+    final position = forbiddenTarget ?? (_hasError && _seekTarget!=null && _adClock.elapsedMilliseconds-_seekTime<30000
         ? _seekTarget! : !_isInitialized && _pendingStartPosition>Duration.zero
-        ? _pendingStartPosition : _position;
+        ? _pendingStartPosition : _position);
     try {
+      if(forbiddenTarget!=null&&widget.privateTelegram){
+        final generation=_playbackAttempt;
+        final url=await widget.refreshPremiereEdition!(_premiereEditionId);
+        if(!mounted||generation!=_playbackAttempt||FirebaseAuth.instance.currentUser?.uid!=_watchOwner)return;
+        _qualityUrl=url.toString();
+      }
       if (_cinema) {
         // Resolve a fresh stream within the same player.
         _cinemaSession?.dispose();
@@ -14426,6 +14454,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     Uri uri,
     Map<String, String> headers,
   ) async {
+    if(await _recoverForbiddenSeek(attempt,_decoderHint))return;
+    if(!mounted||attempt!=_playbackAttempt)return;
     if(headers.containsKey(MayaCinemaSession.mediaHeader)) {
       if(mounted && attempt==_playbackAttempt && _hasError)setState(()=>_streamError=
         languageNotifier.value=='Hindi'?'वीडियो का कनेक्शन रुक गया। फिर कोशिश करें या उपलब्ध फ़ाइल डाउनलोड करें।':
@@ -14484,6 +14514,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       client.close();
     }
     if (!mounted || attempt != _playbackAttempt || !_hasError) return;
+    if(status==403 && await _recoverForbiddenSeek(attempt,'HTTP 403'))return;
+    if(!mounted||attempt!=_playbackAttempt)return;
     final original=Uri.tryParse(widget.sourcePageUrl);
     if((_hostedVideo||widget.privateTelegram) && _seekTarget!=null &&
         _adClock.elapsedMilliseconds-_seekTime<30000 && !_retriedSeek &&
@@ -15493,6 +15525,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       else{await _betterPlayerController?.seekTo(target);}
     }catch(e){
       if(!mounted||generation!=_playbackAttempt||_hasError||_seekTarget!=target)return;
+      if(await _recoverForbiddenSeek(generation,e.toString()))return;
+      if(!mounted||generation!=_playbackAttempt)return;
       if((_hostedVideo||widget.privateTelegram)&&_canStart&&!_retriedSeek&&
           WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed&&mayaRetrySeek(0,e.toString())){
         _retriedSeek=true;
