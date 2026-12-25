@@ -3268,8 +3268,7 @@ class FirebaseService {
       final isLiked = likeSnap.snapshot.value != null;
 
       if (isLiked) {
-        await likeRef.remove();
-        return false;
+        return true;
       } else {
         await _rtdb.child('links/$videoId').update({
           'likes/$uid':DateTime.now().millisecondsSinceEpoch,
@@ -10450,7 +10449,7 @@ class _MayaChannelPageState extends State<MayaChannelPage>
         method: 'POST',
         body: {
           'action': action,
-          if (value != null) 'value': post['reaction'] == value ? 0 : value,
+          if (value != null) 'value': mayaVideoVote(post['reaction'],value),
           if (action == 'save') 'saved': post['saved'] != true,
         },
       );
@@ -13030,6 +13029,30 @@ Widget _mayaPlaybackEntry(String source, {Map<dynamic,dynamic>? record}) {
   return StreamPreviewScreen(targetUrl: source);
 }
 
+class MayaSeekGesture {
+  Duration? preview;
+  void drag(double ms){preview=Duration(milliseconds:ms.round());}
+  Duration finish(double ms){
+    preview=null;
+    return Duration(milliseconds:ms.round());
+  }
+}
+
+bool mayaCanResumeBuffer({required bool ordinaryReturn,required bool initialized,
+    required bool failed,required bool active,required bool foreground})=>
+    ordinaryReturn && initialized && !failed && active && foreground;
+
+bool mayaSeekForbidden(String hint)=>RegExp(
+  r'\b(?:HTTP(?:/\d(?:\.\d)?)?|response ?code|status(?: ?code)?|http status code)\s*[:=]?\s*403\b|\b403 forbidden\b',
+  caseSensitive:false).hasMatch(hint);
+
+bool mayaRetrySeek(int status,String hint){
+  if(mayaSeekForbidden(hint))return false;
+  if(status==408||status==502||status==503||status==504)return true;
+  if(status!=0&&status!=200&&status!=206)return false;
+  return RegExp(r'timed? ?out|connection reset|socketexception|connection closed|broken pipe|unexpected end of stream',caseSensitive:false).hasMatch(hint);
+}
+
 bool mayaHoldDisplay({required bool playing,required bool visible,required bool resumed,required bool failed}) =>
     playing && visible && resumed && !failed;
 
@@ -13097,8 +13120,10 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final MayaCinemaSession? preparedPlayback;
   final String? preferredAudio;
   final String? catalogReferral;
+  final String? Function(String)? telegramReadStatus;
   final String premiereInitialId;
   final List<Map<String,dynamic>> premiereEditions;
+  final Future<Uri> Function(String)? refreshPremiereEdition;
   final Future<Uri> Function(String)? resolvePremiereEdition;
   final Future<void> Function(String)? retainPremiereEdition;
 
@@ -13127,7 +13152,8 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.preparedPlayback,
     this.preferredAudio,
     this.catalogReferral,
-    this.premiereInitialId='',this.premiereEditions=const [],this.resolvePremiereEdition,this.retainPremiereEdition,
+    this.telegramReadStatus,
+    this.premiereInitialId='',this.premiereEditions=const [],this.resolvePremiereEdition,this.retainPremiereEdition,this.refreshPremiereEdition,
   });
 
   @override
@@ -13281,7 +13307,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed &&
       ModalRoute.of(context)?.isCurrent==true;
   void _adaptPremiere(){
-    if(widget.resolvePremiereEdition==null || widget.premiereEditions.length<2 ||
+    if(_scrub.preview!=null || _pendingSeeks!=0 || widget.resolvePremiereEdition==null || widget.premiereEditions.length<2 ||
         _premiereChanging || _qualityChanging || !_autoPremiere)return;
     final now=_adClock.elapsedMilliseconds;
     final direct=_directPlayer?.value;
@@ -13321,6 +13347,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<String?>? _firstVideoPreload;
   int? _pendingAdBreak;
   int _pendingAdDeadlineMs = 0;
+  final _scrub=MayaSeekGesture();
+  bool _ordinaryReturn=false;
+  Duration? _seekTarget;
+  int _seekTime=-60000;
+  bool _retriedSeek=false;
   Duration? _resumeAdPosition;
   int? _resumeAdAttempt;
   bool _resumeAdBusy = false;
@@ -13328,8 +13359,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   // Keep the exact content position before an external ad covers the player.
   // Do not rely on the SDK dismissal callback arriving after Android resumes.
-  void _rememberAdPlayback() {
+  void _rememberAdPlayback({bool ordinary=false}) {
     if (!_playing || _resumeAdPosition != null) return;
+    _ordinaryReturn=ordinary;
     _resumeAdPosition = _position;
     _resumeAdAttempt = _playbackAttempt;
   }
@@ -13360,8 +13392,31 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _resumeAdPosition = null;
     _resumeAdAttempt = null;
     _resumeAdBusy = true;
+    final warm=_ordinaryReturn;
+    _ordinaryReturn=false;
     _pendingPlay = true;
     try {
+      if(mayaCanResumeBuffer(ordinaryReturn:warm,initialized:_isInitialized,failed:_hasError,
+          active:_canStart,foreground:WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)){
+        final generation=_playbackAttempt;
+        final direct=_directPlayer,better=_betterPlayerController;
+        try{
+          if(direct!=null){
+            await direct.play().timeout(const Duration(seconds:3));
+          }else if(better!=null){
+            await better.play().timeout(const Duration(seconds:3));
+          }else{throw StateError('Missing video controller');}
+          if(!mounted||generation!=_playbackAttempt||!_canStart)return;
+          if(WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed){
+            _resumeAdPosition=position;_resumeAdAttempt=generation;_ordinaryReturn=true;
+            await direct?.pause();await better?.pause();return;
+          }
+          if(!_hasError){_resetControlTimer();_syncDisplay();return;}
+        }catch(_){
+          if(!mounted||generation!=_playbackAttempt||!_canStart)return;
+        }
+      }
+      if(!_canStart||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
       // Recreate the decoder/texture: play() alone can leave a black surface
       // after an Android full-screen advertising activity returns.
       await _initVideo(startPosition: position, playWhenReady: true);
@@ -13824,7 +13879,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (state != AppLifecycleState.resumed) {
       unawaited(_saveWatchProgress(force:true));
       if (_isInitialized && !_hasError && !_resumeAdBusy &&
-          ModalRoute.of(context)?.isCurrent == true) _rememberAdPlayback();
+          ModalRoute.of(context)?.isCurrent == true) _rememberAdPlayback(ordinary:!_adBreakRunning&&!_downloadOpening);
       _resumeAdTimer?.cancel();
       _directPlayer?.pause();
       _betterPlayerController?.pause();
@@ -14258,7 +14313,23 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     await _initVideo();
   }
 
-  Future<void> _retryVideo({bool automatic = false}) async {
+  Future<bool> _recoverForbiddenSeek(int attempt,String hint)async{
+    final target=_seekTarget;
+    final premiere=widget.privateTelegram && _premiereEditionId.isNotEmpty && widget.refreshPremiereEdition!=null;
+    if(target==null || (!_hostedVideo&&!premiere) || !mayaSeekForbidden(hint) ||
+        _retriedSeek || _refreshingSocialLink || _qualityChanging || _premiereChanging ||
+        _adClock.elapsedMilliseconds-_seekTime>30000 || !mounted || attempt!=_playbackAttempt ||
+        !identical(_activePlaybackScreen,this) || covered || _adBreakRunning ||
+        WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed ||
+        FirebaseAuth.instance.currentUser?.uid!=_watchOwner)return false;
+    _retriedSeek=true;
+    _expiryRecoveryUsed=true;
+    setState((){_hasError=true;_streamError='Refreshing video access…';});
+    await _retryVideo(automatic:true,forbiddenTarget:target);
+    return true;
+  }
+
+  Future<void> _retryVideo({bool automatic = false, Duration? forbiddenTarget}) async {
     if (widget.liveMode) { _failedLiveUrls.clear(); await _initVideo(); return; }
     if (_refreshingSocialLink) return;
     _refreshingSocialLink = true;
@@ -14267,9 +14338,16 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _preparationRetries = 0;
       _failedCatalogHosts.clear();
     }
-    final position = _cinema && !_isInitialized && _pendingStartPosition > Duration.zero
-        ? _pendingStartPosition : _position;
+    final position = forbiddenTarget ?? (_hasError && _seekTarget!=null && _adClock.elapsedMilliseconds-_seekTime<30000
+        ? _seekTarget! : !_isInitialized && _pendingStartPosition>Duration.zero
+        ? _pendingStartPosition : _position);
     try {
+      if(forbiddenTarget!=null&&widget.privateTelegram){
+        final generation=_playbackAttempt;
+        final url=await widget.refreshPremiereEdition!(_premiereEditionId);
+        if(!mounted||generation!=_playbackAttempt||FirebaseAuth.instance.currentUser?.uid!=_watchOwner)return;
+        _qualityUrl=url.toString();
+      }
       if (_cinema) {
         // Resolve a fresh stream within the same player.
         _cinemaSession?.dispose();
@@ -14376,6 +14454,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     Uri uri,
     Map<String, String> headers,
   ) async {
+    if(await _recoverForbiddenSeek(attempt,_decoderHint))return;
+    if(!mounted||attempt!=_playbackAttempt)return;
     if(headers.containsKey(MayaCinemaSession.mediaHeader)) {
       if(mounted && attempt==_playbackAttempt && _hasError)setState(()=>_streamError=
         languageNotifier.value=='Hindi'?'वीडियो का कनेक्शन रुक गया। फिर कोशिश करें या उपलब्ध फ़ाइल डाउनलोड करें।':
@@ -14434,7 +14514,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       client.close();
     }
     if (!mounted || attempt != _playbackAttempt || !_hasError) return;
+    if(status==403 && await _recoverForbiddenSeek(attempt,'HTTP 403'))return;
+    if(!mounted||attempt!=_playbackAttempt)return;
     final original=Uri.tryParse(widget.sourcePageUrl);
+    if((_hostedVideo||widget.privateTelegram) && _seekTarget!=null &&
+        _adClock.elapsedMilliseconds-_seekTime<30000 && !_retriedSeek &&
+        !_refreshingSocialLink && _canStart && !_adBreakRunning &&
+        WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed &&
+        mayaRetrySeek(status,_decoderHint)){
+      _retriedSeek=true;
+      await _retryVideo(automatic:true);
+      return;
+    }
     // A transient provider failure or expired TeraBox stream may be retried
     // once. Access denials and unsupported formats are not bypassed.
     final teraSource = TeraBoxResolver.isTeraBoxLink(widget.sourcePageUrl);
@@ -14551,6 +14642,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }) async {
     _catalogWatchClock.interrupt();
     _sourceWatchClock.reset();
+    _scrub.preview=null;
+    _seekTarget=null;
     _pendingStartPosition = startPosition;
     _pendingPlay = playWhenReady;
     unawaited(_mayaKeepAwake(false));
@@ -14809,8 +14902,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       headers: headers,
       // Keep HLS alternate audio renditions discoverable even for cinema proxy streams.
       useAsmsAudioTracks: true,
-      bufferingConfiguration: const BetterPlayerBufferingConfiguration(
-        minBufferMs: 8000, maxBufferMs: 20000,
+      bufferingConfiguration: BetterPlayerBufferingConfiguration(
+        minBufferMs: 8000, maxBufferMs: !widget.liveMode&&(widget.privateTelegram||_hostedVideo)?45000:20000,
         bufferForPlaybackMs: 1000, bufferForPlaybackAfterRebufferMs: 2500,
       ),
     );
@@ -15098,7 +15191,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (!_isInitialized) {
       if (!widget.liveMode && _openingClock.elapsed.inSeconds >= 12 && !_refreshingSocialLink) {
         return Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
-          Text(_directPlayer!=null?'Trying backup player…':'Waiting for video…'),
+          Text(widget.telegramReadStatus?.call(_premiereEditionId)??(_directPlayer!=null?'Trying backup player…':'Waiting for video…')),
           TextButton.icon(onPressed:()=>_retryVideo(),icon:const Icon(Icons.refresh),label:const Text('Retry')),
         ]));
       }
@@ -15225,7 +15318,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                         children: [
                           if (!widget.liveMode) Slider(
                             value:
-                                _position.inMilliseconds
+                                (_scrub.preview??_position).inMilliseconds
                                     .toDouble()
                                     .clamp(
                                       0.0,
@@ -15239,11 +15332,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                                     .max(1, _duration.inMilliseconds)
                                     .toDouble(),
                             onChangeStart: (_) => _controlsTimer?.cancel(),
-                            onChanged:
-                                (v) => unawaited(
-                                  _seekTo(Duration(milliseconds: v.toInt())),
-                                ),
-                            onChangeEnd: (_) => _resetControlTimer(),
+                            onChanged:(v)=>setState(()=>_scrub.drag(v)),
+                            onChangeEnd:(v){
+                              final target=_scrub.finish(v);
+                              unawaited(_seekTo(target));
+                              _resetControlTimer();
+                            },
                           ),
                           Row(
                             children: [
@@ -15419,10 +15513,26 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         position < Duration.zero
             ? Duration.zero
             : (end > Duration.zero && position > end ? end : position);
+    final generation=_playbackAttempt;
+    _seekTarget=target;
+    _retriedSeek=false;
+    _seekTime=_adClock.elapsedMilliseconds;
+    _adaptive.reset(_seekTime,delay:5000);
     _pendingSeeks++;
     try {
-      await _directPlayer?.seekTo(target);
-      await _betterPlayerController?.seekTo(target);
+      final direct=_directPlayer;
+      if(direct!=null){await direct.seekTo(target);}
+      else{await _betterPlayerController?.seekTo(target);}
+    }catch(e){
+      if(!mounted||generation!=_playbackAttempt||_hasError||_seekTarget!=target)return;
+      if(await _recoverForbiddenSeek(generation,e.toString()))return;
+      if(!mounted||generation!=_playbackAttempt)return;
+      if((_hostedVideo||widget.privateTelegram)&&_canStart&&!_retriedSeek&&
+          WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed&&mayaRetrySeek(0,e.toString())){
+        _retriedSeek=true;
+        setState(()=>_hasError=true);
+        await _retryVideo(automatic:true);
+      }else{_showFeedback('Could not seek. Please retry.');}
     } finally {
       _pendingSeeks--;
       _catalogWatchClock.interrupt();
@@ -15513,14 +15623,66 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     return '$h$m:$s';
   }
 
+  int _reactionVersion=0;
+  bool get _hostedVideo=>!widget.privateTelegram&&!widget.liveMode&&!_channelVideo&&!_social&&!_cinema&&
+      _isMayaVideoLink(Uri.tryParse(widget.sourcePageUrl)??Uri())&&_communityKey.startsWith('maya_');
+  Map<String,dynamic> get _playerReactions=>_hostedVideo
+      ?mayaHostedReactionState(_community,_stats,liked:_isLiked,disliked:_isUnliked):_community;
+  Future<void> _reactHosted(int value)async{
+    if(_likeBusy)return;
+    bool active()=>mounted && FirebaseAuth.instance.currentUser?.uid==_watchOwner;
+    _likeBusy=true;
+    try{
+      if(!await SecurityGuard.validateSession()||!active()){
+        if(mounted)_showFeedback('Sign in again to react');
+        return;
+      }
+      final key=_communityKey;
+      final version=++_reactionVersion;
+      final before=_community.containsKey('reaction')?_community:await MayaCommunityApi.request('/$key');
+      if(!active()||version!=_reactionVersion)return;
+      if(before['reaction'] is! num)throw const HttpException('Reaction unavailable');
+      final old=before['reaction'] as num;
+      if(old==0&&(_isLiked||_isUnliked)){
+        // Existing Firebase reactions must be changed at their original location.
+        final uid=_watchOwner;
+        if(_isLiked&&value==1)return;
+        final next=mayaVideoVote(_isLiked?1:-1,value);
+        await FirebaseDatabase.instance.ref('links/${widget.videoId}').update({
+          'likes/$uid':next==1?DateTime.now().millisecondsSinceEpoch:null,
+          'unlikes/$uid':next==-1?DateTime.now().millisecondsSinceEpoch:null,
+        }).timeout(const Duration(seconds:12));
+        return;
+      }
+      if(old==1&&value==1){
+        setState(()=>_community=before);
+        return;
+      }
+      final next=mayaVideoVote(old,value);
+      final reply=await MayaCommunityApi.request('/$key/reaction',method:'POST',body:{'value':next});
+      if(reply['ok']!=true)throw const HttpException('Reaction unconfirmed');
+      if(!active()||version!=_reactionVersion)return;
+      int total(String field,int sign)=>math.max(0,((before[field] as num?)?.toInt()??0)
+          -(old==sign?1:0)+(next==sign?1:0));
+      setState(()=>_community={...before,'likes':total('likes',1),'dislikes':total('dislikes',-1),'reaction':next});
+      unawaited(_loadCommunity());
+    }catch(e){
+      if(active()){
+        _showFeedback(e is HttpException?e.message:'Reaction not confirmed. Check your connection.');
+        unawaited(_loadCommunity());
+      }
+    }finally{_likeBusy=false;}
+  }
+
   Future<void> _loadCommunity() async {
+    final version=_reactionVersion;
     if(widget.privateTelegram&&!_premiereCommunity){await _nativeTelegramReaction(null);return;}
     try {
       final data =
           _channelVideo
               ? await MayaChannelsApi.request(_channelPostPath)
               : await MayaCommunityApi.request('/$_communityKey');
-      if (mounted)
+      if (mounted && version==_reactionVersion && (!_hostedVideo || FirebaseAuth.instance.currentUser?.uid==_watchOwner))
         setState(() {
           _community =
               _channelVideo ? {...data, 'dislikes': data['unlikes']} : data;
@@ -15531,7 +15693,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   Future<void> _socialReact(int value) async {
     try {
-      final next = _community['reaction'] == value ? 0 : value;
+      if(value==1&&_community['reaction']==1)return;
+      final next = mayaVideoVote(_community['reaction'],value);
       if (_channelVideo) {
         await MayaChannelsApi.request(
           '$_channelPostPath/action',
@@ -15593,6 +15756,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   );
 
   Future<void> _handleLike() async {
+    if(_hostedVideo){await _reactHosted(1);return;}
     if(widget.privateTelegram){if(_premiereCommunity)await _socialReact(1);else await _nativeTelegramReaction(1);return;}
     if (_social || _channelVideo || _cinema) {
       await _socialReact(1);
@@ -15621,6 +15785,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   Future<void> _handleDislike() async {
+    if(_hostedVideo){await _reactHosted(-1);return;}
     if(widget.privateTelegram){if(_premiereCommunity)await _socialReact(-1);else await _nativeTelegramReaction(-1);return;}
     if (_social || _channelVideo || _cinema) {
       await _socialReact(-1);
@@ -16597,37 +16762,37 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 if (!widget.privateTelegram||widget.telegramHistorySource.isNotEmpty) Row(
                   children: [
                     _playerAction(
-                      (_usesPlayerCommunity
-                              ? _community['reaction'] == 1
+                      ((_usesPlayerCommunity||_hostedVideo)
+                              ? _playerReactions['reaction'] == 1
                               : _isLiked)
                           ? Icons.thumb_up
                           : Icons.thumb_up_outlined,
                       _compactCount(
-                        _usesPlayerCommunity
-                            ? _community['likes']
+                        (_usesPlayerCommunity||_hostedVideo)
+                            ? _playerReactions['likes']
                             : _stats['likes'],
                       ),
                       _handleLike,
                       active:
-                          _usesPlayerCommunity
-                              ? _community['reaction'] == 1
+                          (_usesPlayerCommunity||_hostedVideo)
+                              ? _playerReactions['reaction'] == 1
                               : _isLiked,
                     ),
                     _playerAction(
-                      (_usesPlayerCommunity
-                              ? _community['reaction'] == -1
+                      ((_usesPlayerCommunity||_hostedVideo)
+                              ? _playerReactions['reaction'] == -1
                               : _isUnliked)
                           ? Icons.thumb_down
                           : Icons.thumb_down_outlined,
                       _compactCount(
-                        _usesPlayerCommunity
-                            ? _community['dislikes']
+                        (_usesPlayerCommunity||_hostedVideo)
+                            ? _playerReactions['dislikes']
                             : _stats['unlikes'],
                       ),
                       _handleDislike,
                       active:
-                          _usesPlayerCommunity
-                              ? _community['reaction'] == -1
+                          (_usesPlayerCommunity||_hostedVideo)
+                              ? _playerReactions['reaction'] == -1
                               : _isUnliked,
                     ),
                     _playerAction(
@@ -19695,6 +19860,21 @@ class _MayaChannelUploadDialogState extends State<_MayaChannelUploadDialog> {
       );
     },
   );
+}
+
+// Legacy reactions stay in Firebase. New hosted reactions use the existing
+// authenticated video_reactions endpoint, keyed independently of referral URLs.
+int mayaVideoVote(Object? current,int requested)=>requested==1?1:(current==requested?0:requested);
+
+Map<String,int> mayaHostedReactionState(Map<String,dynamic> data,Map<String,int> legacy,
+    {required bool liked,required bool disliked}){
+  int count(String key)=>(data[key] as num?)?.toInt()??0;
+  final mine=count('reaction');
+  return {
+    'likes':math.max(0,count('likes')+(legacy['likes']??0)-(mine!=0&&liked?1:0)),
+    'dislikes':math.max(0,count('dislikes')+(legacy['unlikes']??0)-(mine!=0&&disliked?1:0)),
+    'reaction':mine!=0?mine:liked?1:disliked?-1:0,
+  };
 }
 
 class MayaCommunityApi {

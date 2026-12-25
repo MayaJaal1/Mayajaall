@@ -3,6 +3,10 @@ name: Check playback changes without packaging
   push:
     branches:
     - fix/seven-public-listings-1224
+    - fix/seek-http-403-1225
+    - fix/player-warm-return-1225
+    - fix/hosted-reactions-1224
+    - fix/mayagram-range-start-1224
     - fix/premiere-adaptive-1224
     - fix/player-history-reactions-1224
     - fix/premiere-small-start-1224

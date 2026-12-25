@@ -251,7 +251,15 @@ class MayaTelegramStartBuffer {
   void clear(){_data=null;_used=0;}
 }
 
+class MayaRangeStatus {
+  bool received=false;
+  String? error;
+  String get waiting=>error??(received?'Receiving Telegram data · preparing player…':'Waiting for Telegram data…');
+  void delivered(){received=true;error=null;}
+}
+
 class _TelegramRangeStream {
+  final status=MayaRangeStatus();
   final _prefix=MayaTelegramStartBuffer();
   final bool premiere;
   final _TdSession td;
@@ -279,6 +287,8 @@ class _TelegramRangeStream {
 
   Future<void> _serve(HttpRequest request) async {
     final response = request.response;
+    var disconnected=false;
+    unawaited(response.done.then<void>((_){disconnected=true;},onError:(Object _){disconnected=true;}));
     try {
       if (_closed || request.uri.path != '/'+_nonce ||
           !const ['GET','HEAD'].contains(request.method)) {
@@ -314,16 +324,24 @@ class _TelegramRangeStream {
       response.contentLength=last-first+1;
       if (request.method=='HEAD') return;
       var offset=first;
-      while (!_closed && offset<=last) {
+      while (!_closed && !disconnected && offset<=last) {
         final count=mayaTelegramReadSize(last-offset+1,offset-first,premiere:premiere);
+        if(td.auth!='authorizationStateReady'){status.error='Telegram session unavailable';return;}
+        final header=_prefix.read(offset,count);
+        if(header!=null){
+          response.add(header);
+          await response.flush();
+          offset+=header.length;
+          continue;
+        }
         final previous=_readQueue;
         final gate=Completer<void>();
         _readQueue=gate.future;
         late Uint8List bytes;
         try {
           await previous;
-          if(_closed)return;
-          if(td.auth!='authorizationStateReady')return;
+          if(_closed||disconnected)return;
+          if(td.auth!='authorizationStateReady'){status.error='Telegram session unavailable';return;}
           final cached=_prefix.read(offset,count);
           if(cached!=null){
             bytes=cached;
@@ -337,19 +355,26 @@ class _TelegramRangeStream {
                 Duration(seconds:initial ? 7 : 20));
           } on TimeoutException {
             // Only retry a stalled first read, never an access denial.
-            if (!initial || _closed || td.auth != 'authorizationStateReady') rethrow;
+            if (!initial || _closed || disconnected || td.auth != 'authorizationStateReady') rethrow;
             await td.request('downloadFile', fields, const Duration(seconds:7));
           }
-          if(_closed)return;
-          final data=await td.request('readFilePart',{'file_id':fileId,'offset':offset,'count':count});
+          if(_closed||disconnected)return;
+          final data=await td.request('readFilePart',{'file_id':fileId,'offset':offset,'count':count},const Duration(seconds:5));
           final encoded=data['data'];
           if(encoded is! String)throw StateError('Video range unavailable');
           bytes=base64Decode(encoded);
           if(bytes.isEmpty||bytes.length>count)throw StateError('Invalid video range');
           if(!_closed)_prefix.append(offset,bytes);
           }
+        }on TimeoutException{
+          if(!_closed&&!disconnected)status.error='Telegram read timed out. Retry.';
+          return;
+        }catch(_){
+          if(!_closed&&!disconnected)status.error='Could not read this Telegram file. Reopen the post.';
+          return;
         }finally{gate.complete();}
-        if(_closed)return;
+        if(_closed||disconnected)return;
+        status.delivered();
         response.add(bytes);
         await response.flush();
         offset+=bytes.length;
@@ -3030,9 +3055,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final ids=_editionRanges.keys.where((id)=>id!=keep).toList();
     for(final id in ids){final range=_editionRanges.remove(id);_editionUrls.remove(id);await range?.close();}
   }
-  Future<Uri> _resolvePremiereEdition(String id) async {
+  Future<Uri> _resolvePremiereEdition(String id,{bool refresh=false}) async {
     if(!_valid||FirebaseAuth.instance.currentUser?.uid!=widget.uid||!_premiereEditions.any((x)=>x['id']==id))throw StateError('Edition unavailable');
-    final cached=_editionUrls[id];if(cached!=null)return cached;
+    final cached=_editionUrls[id];if(!refresh&&cached!=null)return cached;
     final generation=_videoOpenGeneration;
     final user=FirebaseAuth.instance.currentUser;
     final token=await user?.getIdToken();
@@ -3059,7 +3084,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     try{
       final url=await range.start();
       if(!_valid||generation!=_videoOpenGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
-      _editionRanges[id]=range;_editionUrls[id]=url;_editionPosts[id]=typed;return url;
+      final previous=_editionRanges[id];
+      _editionRanges[id]=range;_editionUrls[id]=url;_editionPosts[id]=typed;
+      if(previous!=null&&previous!=range)unawaited(previous.close());
+      return url;
     }catch(_){await range.close();rethrow;}
   }
   Future<Map<String,dynamic>> _playerTelegramReaction(Map<String,dynamic> original,int? value,int generation) async {
@@ -3086,6 +3114,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     if(value!=null){
       final emoji=value==1?'👍':'👎';
       final current=counts(post)['reaction'];
+      if(current==1&&value==1)return counts(post);
       final available=await _td.request('getMessageAvailableReactions',{...keys,'row_size':8});
       if(!valid())throw StateError('Post unavailable');
       final allowed=<String>{};
@@ -3350,6 +3379,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
       final communitySource=publicCommunity?Uri.https('www.mayajaal.online','/premiere-community',
         group.isNotEmpty&&episode.isNotEmpty?{'group':group,'episode':episode}:{'id':_startEditionId}).toString():'';
       final player = NativeVideoPlayerScreen(
+        telegramReadStatus:(id)=> (_editionRanges[id]??range).status.waiting,
         telegramHistorySource:historySource,
         telegramCommunitySource:communitySource,
         telegramReaction:publicCommunity?null:(value)=>_playerTelegramReaction(typed,value,generation),
@@ -3385,6 +3415,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         telegramAdsAllowed: _communityAds || widget.premiereAds,
         sourceDuration: Duration(seconds: seconds),
         premiereInitialId:_startEditionId,premiereEditions:_premiereEditions,
+        refreshPremiereEdition:_startEditionId.isNotEmpty?(id)=>_resolvePremiereEdition(id,refresh:true):null,
         resolvePremiereEdition:_premiereEditions.length>1?_resolvePremiereEdition:null,
         retainPremiereEdition:(id)=>_closeEditionRanges(keep:id),
       );

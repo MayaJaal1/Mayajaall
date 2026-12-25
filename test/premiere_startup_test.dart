@@ -1,8 +1,16 @@
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/maya_telegram_native.dart' show mayaTelegramReadSize,MayaTelegramStartBuffer;
+import '../lib/maya_telegram_native.dart' show MayaRangeStatus,mayaTelegramReadSize,MayaTelegramStartBuffer;
 
 void main() {
+  test('Telegram read diagnostics recover and stay isolated',(){
+    final first=MayaRangeStatus(), second=MayaRangeStatus();
+    first.error='Timed out';
+    expect(first.waiting,'Timed out');
+    first.delivered();
+    expect(first.waiting,contains('Receiving'));
+    expect(second.waiting,contains('Waiting'));
+  });
   test('MayaGram header cache is contiguous, bounded and isolated per stream',(){
     final a=MayaTelegramStartBuffer(), b=MayaTelegramStartBuffer();
     a.append(3,Uint8List.fromList([99]));

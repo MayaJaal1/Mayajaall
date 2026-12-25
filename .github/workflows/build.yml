@@ -309,6 +309,12 @@ jobs:
             if updated!=original:path.write_text(updated)
         PYPLUGIN
         python3 tool/patch_player_tracks.py "$PLUGIN_PATH"
+        if [[ "$MAYA_UPDATE_MODE" == shorebird_patch ]]; then
+          targets="${MAYA_OTA_BASES:-${MAYA_PATCH_RELEASE:-}}"
+          if [[ -n "$targets" && "$targets" =~ ^(1\.8\.2\+(1461|1462|1465|1495|1505)([[:space:]]+|$))+$ ]]; then
+            python3 tool/pin_ota_player.py "$PLUGIN_PATH" "$targets"
+          fi
+        fi
     - name: Test cinema catalog, search, episodes and update dialog
       run: |
         node --test test/*_test.cjs
