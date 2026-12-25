@@ -20,8 +20,8 @@ class MayaCatalogBrowser {
     const script=r'''(()=>{
       if(location.origin!=='https://7reels.cc'||document.querySelector('.cf-turnstile,.g-recaptcha,.h-captcha,input[name=cf-turnstile-response]'))return '';
       const label=b=>(b.textContent||b.getAttribute('aria-label')||'').trim().replace(/\s+/g,' ');
-      const buttons=Array.from(document.querySelectorAll('button:not([disabled]):not([aria-disabled="true"])'));
-      const menu=buttons.find(b=>label(b).toLowerCase()==='source');
+      const buttons=Array.from(document.querySelectorAll('button:not([disabled]):not([aria-disabled="true"]),[role=option],[role=menuitem],[role=combobox]'));
+      const menu=buttons.find(b=>/^(source|sources|platform|platforms)$/i.test(label(b)));
       if(menu&&!buttons.some(b=>label(b).toLowerCase()==='all sources')&&
           menu.getAttribute('aria-expanded')!=='true'&&Date.now()-(window.__mayaPlatformOpened||0)>1800){
         window.__mayaPlatformOpened=Date.now();menu.click();return '';
@@ -54,13 +54,13 @@ class MayaCatalogBrowser {
     final script=r'''(()=>{
       if(location.origin!=='https://7reels.cc'||document.querySelector('.cf-turnstile,.g-recaptcha,.h-captcha,input[name=cf-turnstile-response]'))return '';
       const text=b=>(b.textContent||b.getAttribute('aria-label')||'').trim().replace(/\s+/g,' ');
-      const buttons=Array.from(document.querySelectorAll('button:not([disabled]):not([aria-disabled="true"])'));
+      const buttons=Array.from(document.querySelectorAll('button:not([disabled]):not([aria-disabled="true"]),[role=option],[role=menuitem],[role=combobox]'));
       const find=name=>buttons.find(b=>text(b).toLowerCase()===name.toLowerCase());
       const key=value=>value.toLowerCase().replace(/[^a-z0-9]/g,'');
       const state=window.__mayaProvider ||= {};
       if(!state.selected&&!find('All sources')){
         if(state.opened&&Date.now()-state.opened<1800)return '';
-        const menu=find('Source');
+        const menu=find('Source')||find('Sources')||find('Platform')||find('Platforms');
         if(!menu)return '';
         if(menu.getAttribute('aria-expanded')==='true')return '';
         state.opened=Date.now();menu.click();return '';
@@ -71,7 +71,7 @@ class MayaCatalogBrowser {
         const all=find('All sources');
         let box=all.parentElement, choices=[];
         for(let depth=0;depth<4&&box&&box!==document.body;depth++,box=box.parentElement){
-          const menu=find('Source');
+          const menu=find('Source')||find('Sources')||find('Platform')||find('Platforms');
           if((menu&&box.contains(menu))||box.querySelector('[data-movie-card]'))break;
           choices=buttons.filter(b=>b!==all&&box.contains(b)&&text(b));
           if(choices.length)break;
@@ -153,6 +153,11 @@ class SevenPlatformRepository extends MayaCatalogRepository {
   Future<MayaCatalogPage> page({MayaCatalogKind kind=MayaCatalogKind.all,
       String query='',int page=1,bool force=false,String language=''}) async {
     if(force)_providerId=null;
+    if(platform.isEmpty){
+      final uri=Uri.https('7reels.cc',series?'/series':'/movies',page>1?{'page':'$page'}:null);
+      final html=await document(uri);
+      return MayaCatalogProviders.parsePage(html,uri,page:page,kind:series?MayaCatalogKind.series:MayaCatalogKind.movies);
+    }
     final id=_providerId??=await resolve(platform,series:series);
     if(!RegExp(r'^[1-9]\d*$').hasMatch(id))throw const MayaCatalogException('Platform unavailable.');
     final uri=Uri.https('7reels.cc',series?'/series':'/movies',{
