@@ -55,7 +55,7 @@ void main() {
         debugPrint('7REELS ${entry.value} provider=$id');
         var source = Uri.https('7reels.cc',series?'/series':'/movies',{'genre':'0','sort':'popular','country':'ALL','lang':'ALL','provider':id,'page':'1'});
         if(source.path=='/series'||source.path=='/movies'){
-          final doc=await waitWithLiveFrames(tester,MayaCatalogBrowser.load(source),timeout:const Duration(seconds:25));
+          final doc=await waitWithLiveFrames(tester,MayaCatalogBrowser.load(source),timeout:const Duration(seconds:48));
           final items=MayaCatalogProviders.parsePage(doc,source,kind:source.path=="/movies"?MayaCatalogKind.movies:MayaCatalogKind.series).items;
           debugPrint('7REELS ${entry.key} COUNT ${items.length}');
           source=items.first.uri;
