@@ -3055,9 +3055,9 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     final ids=_editionRanges.keys.where((id)=>id!=keep).toList();
     for(final id in ids){final range=_editionRanges.remove(id);_editionUrls.remove(id);await range?.close();}
   }
-  Future<Uri> _resolvePremiereEdition(String id) async {
+  Future<Uri> _resolvePremiereEdition(String id,{bool refresh=false}) async {
     if(!_valid||FirebaseAuth.instance.currentUser?.uid!=widget.uid||!_premiereEditions.any((x)=>x['id']==id))throw StateError('Edition unavailable');
-    final cached=_editionUrls[id];if(cached!=null)return cached;
+    final cached=_editionUrls[id];if(!refresh&&cached!=null)return cached;
     final generation=_videoOpenGeneration;
     final user=FirebaseAuth.instance.currentUser;
     final token=await user?.getIdToken();
@@ -3084,7 +3084,10 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
     try{
       final url=await range.start();
       if(!_valid||generation!=_videoOpenGeneration||FirebaseAuth.instance.currentUser?.uid!=widget.uid)throw StateError('Session closed');
-      _editionRanges[id]=range;_editionUrls[id]=url;_editionPosts[id]=typed;return url;
+      final previous=_editionRanges[id];
+      _editionRanges[id]=range;_editionUrls[id]=url;_editionPosts[id]=typed;
+      if(previous!=null&&previous!=range)unawaited(previous.close());
+      return url;
     }catch(_){await range.close();rethrow;}
   }
   Future<Map<String,dynamic>> _playerTelegramReaction(Map<String,dynamic> original,int? value,int generation) async {
@@ -3412,6 +3415,7 @@ class _MayaTelegramNativeScreenState extends State<MayaTelegramNativeScreen> {
         telegramAdsAllowed: _communityAds || widget.premiereAds,
         sourceDuration: Duration(seconds: seconds),
         premiereInitialId:_startEditionId,premiereEditions:_premiereEditions,
+        refreshPremiereEdition:_startEditionId.isNotEmpty?(id)=>_resolvePremiereEdition(id,refresh:true):null,
         resolvePremiereEdition:_premiereEditions.length>1?_resolvePremiereEdition:null,
         retainPremiereEdition:(id)=>_closeEditionRanges(keep:id),
       );

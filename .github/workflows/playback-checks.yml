@@ -2,6 +2,7 @@ name: Check playback changes without packaging
 'on':
   push:
     branches:
+    - fix/seek-http-403-1225
     - fix/player-warm-return-1225
     - fix/hosted-reactions-1224
     - fix/mayagram-range-start-1224
