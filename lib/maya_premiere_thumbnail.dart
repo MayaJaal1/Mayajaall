@@ -296,7 +296,7 @@ List<Map<String,dynamic>> mayaPremiereGroupRows(Iterable<Map<String,dynamic>> ro
 }
 
 
-// One vote per distinct resolution, regardless of duplicates or file size.
+// Resolve known heights when an edition has no byte count.
 int? mayaPremiereHeight(Map<String,dynamic> row) {
   for (final raw in [row['quality'],row['title']]) {
     final label = (raw ?? '').toString().toLowerCase().replaceAll('_',' ').trim();
@@ -322,19 +322,28 @@ Map<String,dynamic> mayaPremiereStartEdition(
       ? row['languages'] as List : const []).whereType<String>()
       .map((v)=>v.trim().toLowerCase()).where((v)=>v.isNotEmpty).toSet();
   final preferred = languages(current);
-  final byHeight = <int,Map<String,dynamic>>{};
-  for (final row in available) {
-    if (current['editionEpisode'] != null && row['editionEpisode'] != current['editionEpisode']) continue;
-    final height = mayaPremiereHeight(row);
-    if (height == null) continue;
+  final candidates = available.where((row) {
+    if (row['editionEpisode'] != current['editionEpisode'] ||
+        row['premiereGroup'] != current['premiereGroup']) return false;
     final audio = languages(row);
-    if (preferred.isNotEmpty && audio.isNotEmpty && !audio.any(preferred.contains)) continue;
-    final prior = byHeight[height];
-    if (prior == null || row['id'] == current['id'] ||
-        (prior['id'] != current['id'] && !languages(prior).any(preferred.contains) &&
-            audio.any(preferred.contains))) byHeight[height] = row;
-  }
-  if (byHeight.length < 2) return current;
-  final heights = byHeight.keys.toList()..sort();
-  return byHeight[heights[(heights.length-1) ~/ 2]]!;
+    if (preferred.contains('hindi') || preferred.contains('hi')) {
+      return audio.contains('hindi') || audio.contains('hi');
+    }
+    return preferred.isEmpty ? audio.isEmpty : audio.any(preferred.contains);
+  }).toList();
+  if (candidates.isEmpty) return current;
+  candidates.sort((a,b) {
+    final size = mayaPremiereBytes(a).compareTo(mayaPremiereBytes(b));
+    if (size != 0) return size;
+    final height = (mayaPremiereHeight(a)??99999).compareTo(mayaPremiereHeight(b)??99999);
+    if (height != 0) return height;
+    return (a['id']==current['id']?0:1).compareTo(b['id']==current['id']?0:1);
+  });
+  return candidates.first;
+}
+
+int mayaPremiereBytes(Map<String,dynamic> row) {
+  final raw=row['size'];
+  final value=raw is num ? raw : num.tryParse(raw?.toString()??'');
+  return value!=null && value.isFinite && value>=1 ? value.toInt() : 0x7fffffffffffffff;
 }

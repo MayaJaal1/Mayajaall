@@ -2,6 +2,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_catalog_browser.dart';
 
 void main(){
+  test('refreshed platform page never substitutes another provider',()async{
+    var n=0;
+    final ids=<String?>[];
+    final repo=SevenPlatformRepository('Sample',series:true,
+      resolve:(_,{required bool series})async=> (++n).toString(),
+      document:(u)async{
+        ids.add(u.queryParameters['provider']);
+        return '<a href="/tv/22"><img alt="Series" src="/series.jpg"></a>';
+      });
+    await repo.page();
+    await repo.page(page:2);
+    await repo.page(force:true);
+    expect(ids,['1','1','2']);
+  });
   test('platform listings retain the selected filter across movie pages',()async{
     final calls=<Uri>[];
     final repo=SevenPlatformRepository('Amazon Prime Video',series:false,

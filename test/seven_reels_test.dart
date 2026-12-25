@@ -5,6 +5,11 @@ import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_catalog_player_script.dart';
 
 void main() {
+  test('movie and series pagination preserve their own paths',(){
+    final provider=MayaCatalogProviders.forUri(Uri.parse('https://7reels.cc/'))!;
+    expect(provider.pageUri(MayaCatalogKind.movies,'',9).toString(),'https://7reels.cc/movies?page=9');
+    expect(provider.pageUri(MayaCatalogKind.series,'',9).toString(),'https://7reels.cc/series?page=9');
+  });
   test('home combines rendered movie and TV sections despite a failed landing page',() async {
     final previous=MayaCatalogRepository.renderDocument;
     addTearDown(()=>MayaCatalogRepository.renderDocument=previous);
