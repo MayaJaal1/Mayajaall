@@ -127,3 +127,9 @@ class _JoinRequestsState extends State<MayaJoinRequests>{
       })),
     ])));
 }
+
+int mayaPendingCount(Object? pending,{required bool allowed}){
+  if(!allowed||pending is! Map)return 0;
+  final count=pending['total_count'];
+  return count is int&&count>0?count:0;
+}

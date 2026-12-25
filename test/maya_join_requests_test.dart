@@ -3,6 +3,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mayajaal/maya_join_requests.dart';
 
 void main(){
+  test('pending badge respects reviewer rights and clears after approval',(){
+    const pending={'total_count':4};
+    expect(mayaPendingCount(pending,allowed:true),4);
+    expect(mayaPendingCount(pending,allowed:false),0);
+    for(final data in [null,{'total_count':0},{'total_count':-1},{'total_count':'4'}]){
+      expect(mayaPendingCount(data,allowed:true),0);
+    }
+  });
   testWidgets('individual and all approvals stay scoped and require confirmed Telegram responses',(tester)async{
     final ids=[12,13,14];
     final mutations=<String>[];
