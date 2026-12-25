@@ -13043,7 +13043,7 @@ bool mayaCanResumeBuffer({required bool ordinaryReturn,required bool initialized
     ordinaryReturn && initialized && !failed && active && foreground;
 
 bool mayaSeekForbidden(String hint)=>RegExp(
-  r'\b(?:HTTP(?:/\d(?:\.\d)?)?|response code|status(?: code)?|http status code)\s*[:=]?\s*403\b|\b403 forbidden\b',
+  r'\b(?:HTTP(?:/\d(?:\.\d)?)?|response ?code|status(?: ?code)?|http status code)\s*[:=]?\s*403\b|\b403 forbidden\b',
   caseSensitive:false).hasMatch(hint);
 
 bool mayaRetrySeek(int status,String hint){
