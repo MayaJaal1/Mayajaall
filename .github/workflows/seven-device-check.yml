@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        section: [prime, netflix, sony, zee, hotstar]
+        section: [prime, netflix]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

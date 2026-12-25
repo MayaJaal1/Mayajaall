@@ -114,7 +114,12 @@ class MayaCatalogBrowser {
     final provider=uri.queryParameters['provider'];
     final filter=uri.host=='7reels.cc' && provider!=null && RegExp(r'^[1-9]\d*$').hasMatch(provider);
     final guard=filter ? """
-      if(location.origin!=='https://7reels.cc'||location.pathname!=='${uri.path}'||new URL(location.href).searchParams.get('provider')!=='$provider')return '';
+      if(location.origin!=='https://7reels.cc')return '';
+      const listing=new URL(location.href);
+      const pageNo=listing.searchParams.get('page')||'1';
+      const inListing=listing.pathname.replace(/[/]+\$/,'')==='${uri.path}'&&listing.searchParams.get('provider')==='$provider'&&pageNo==='${int.tryParse(uri.queryParameters['page']??'')??1}';
+      const inspecting=window.__mayaPublicCards?.waiting&&/^[/](movie|tv)[/][0-9]+([/]watch)?[/]?\$/.test(listing.pathname);
+      if(!inListing&&!inspecting)return '';
     """ : '';
     final document = await _bridge.invokeMethod<String>('readDocument', {
       'source':uri.toString(),'documentMode':true,'titlePage':MayaCatalogProviders.isTitle(uri),
