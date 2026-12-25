@@ -154,7 +154,7 @@ class _CinemaNetworks extends StatelessWidget {
           selected: value == provider, showCheckmark: false,
           shape:const StadiumBorder(),side:BorderSide.none,
           backgroundColor:const Color(0xff16201d),selectedColor:const Color(0xff65e2ae),
-          labelStyle:TextStyle(fontSize:13,fontWeight:FontWeight.w600,color:value==provider?Colors.black:Colors.white70),
+          labelStyle:TextStyle(color:value==provider?Colors.black:Colors.white70),
           onSelected: (_) => onChanged(provider),
         );
       },
@@ -2473,7 +2473,7 @@ class _MayaOwnerCatalogThumbState extends State<_MayaOwnerCatalogThumb> {
             });
           if(Uri.tryParse(online)?.host=='static.tvmaze.com'){
             return Stack(fit:StackFit.expand,children:[image,Positioned(left:4,bottom:4,child:InkWell(
-              onTap:()=>launchUrl(Uri.https('www.tvmaze.com',mayaPremiereTvmazeId(widget.row)==null?'/':'/shows/${mayaPremiereTvmazeId(widget.row)}'),mode:LaunchMode.externalApplication),
+              onTap:()=>_mayaOpenOfficialLink(context,Uri.https('www.tvmaze.com',mayaPremiereTvmazeId(widget.row)==null?'/':'/shows/${mayaPremiereTvmazeId(widget.row)}')),
               child:const ColoredBox(color:Colors.black87,child:Padding(padding:EdgeInsets.all(3),child:Text('TVmaze',style:TextStyle(fontSize:8,color:Colors.white70))))))]);
           }
           return image;
