@@ -26,7 +26,7 @@ const mayaCatalogCardScript = r'''(()=>{
       state.quiet=before===state.links.size?state.quiet+1:0;
       const scroller=document.scrollingElement;
       if(scroller)scroller.scrollTop=scroller.scrollHeight;
-      if(state.quiet<6&&Date.now()-state.start<12000)return '';
+      if(state.quiet<3&&Date.now()-state.start<6500)return '';
       const output=document.createElement('main');
       for(const a of state.links.values())output.append(a);
       if(document.querySelector("button"))navigation(output);

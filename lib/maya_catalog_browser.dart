@@ -99,21 +99,29 @@ class MayaCatalogBrowser {
     if(id is! String||!RegExp(r'^[1-9]\d*$').hasMatch(id))throw const MayaCatalogException('Platform unavailable.');
     return id;
   }
-  static Future<String> load(Uri uri) => _documents.load(uri, _load);
+  static Future<String> load(Uri uri) => _documents.load(uri, (url)async{
+    try{return await _load(url);}
+    on PlatformException catch(e){
+      if(e.code!='CATALOG_TIMEOUT'||url.host!='7reels.cc'||!const {'/movies','/series'}.contains(url.path)||
+          !RegExp(r'^[1-9]\d*$').hasMatch(url.queryParameters['provider']??''))rethrow;
+      await Future<void>.delayed(const Duration(milliseconds:600));
+      return _load(url);
+    }
+  });
   static Future<String> _load(Uri uri) async {
     final source = MayaCatalogProviders.forUri(uri);
     if (!Platform.isAndroid || source == null) throw const MayaCatalogException('This library is unavailable on this device.');
     final provider=uri.queryParameters['provider'];
     final filter=uri.host=='7reels.cc' && provider!=null && RegExp(r'^[1-9]\d*$').hasMatch(provider);
     final guard=filter ? """
-      if(!window.__mayaPublicCards && new URL(location.href).searchParams.get('provider')!=='$provider')return '';
+      if(location.origin!=='https://7reels.cc'||location.pathname!=='${uri.path}'||new URL(location.href).searchParams.get('provider')!=='$provider')return '';
     """ : '';
     final document = await _bridge.invokeMethod<String>('readDocument', {
       'source':uri.toString(),'documentMode':true,'titlePage':MayaCatalogProviders.isTitle(uri),
-      'documentGroup':MayaCatalogProviders.isTitle(uri)?'detail:${uri.host}:${uri.path}:${['season','episode','s','e'].map((key)=>uri.queryParameters[key]??'').join(':')}':uri.host=='7reels.cc'?'catalog:${uri.host}:${uri.path}':'catalog:${uri.host}',
+      'documentGroup':MayaCatalogProviders.isTitle(uri)?'detail:${uri.host}:${uri.path}:${['season','episode','s','e'].map((key)=>uri.queryParameters[key]??'').join(':')}':uri.host=='7reels.cc'?'catalog:${uri.host}:${uri.path}:${provider??''}:${uri.queryParameters['page']??'1'}':'catalog:${uri.host}',
       if(const {'nightflix.st','7reels.cc'}.contains(uri.host)) ...{
         if(MayaCatalogProviders.isTitle(uri)) 'prepareScript':mayaCinemaPlayerScript(uri,null)
-        else 'catalogScript':mayaCatalogCardScript,
+        else 'catalogScript':filter?mayaCatalogCardScript.replaceFirst('(()=>{','(()=>{'+guard):mayaCatalogCardScript,
       },
     }).timeout(const Duration(seconds:22));
     if (document==null || document.length<100) throw const MayaCatalogException('This library did not return readable titles.');
