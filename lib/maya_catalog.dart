@@ -42,6 +42,9 @@ class _MayaCatalogScreenState extends State<MayaCatalogScreen> with MayaCinemaLo
     appBar: AppBar(
       title: const MayaSectionTitle('Cinema', Icons.movie_filter_rounded),
       actions: [
+        IconButton(tooltip:'7Reels platforms',icon:const Icon(Icons.apps_rounded),
+          onPressed:()=>Navigator.of(context).push<void>(MaterialPageRoute(
+            builder:(_)=>_SevenPlatforms(series:_kind==MayaCatalogKind.series)))),
         IconButton(tooltip: 'Official Hindi movies and series', icon: const Icon(Icons.verified_outlined),
           onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const _MayaOfficialHindiScreen()))),
         IconButton(tooltip: tr('language'), onPressed: () => mayaShowAppLanguage(context), icon: const Icon(Icons.translate_rounded)),
@@ -2765,5 +2768,50 @@ class _MayaPremiereWordmark extends StatelessWidget {
     ]),
     maxLines: 1, overflow: TextOverflow.ellipsis,
     style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w800, letterSpacing: -.2),
+  );
+}
+
+class _SevenPlatforms extends StatefulWidget {
+  final bool series;
+  const _SevenPlatforms({required this.series});
+  @override State<_SevenPlatforms> createState()=>_SevenPlatformsState();
+}
+
+class _SevenPlatformsState extends State<_SevenPlatforms> {
+  late bool series=widget.series;
+  late Future<List<String>> names=MayaCatalogBrowser.sevenPlatforms(series:series);
+  SevenPlatformRepository? selected;
+  void reload(bool tv){
+    setState((){
+      series=tv;
+      selected=null;
+      names=MayaCatalogBrowser.sevenPlatforms(series:tv);
+    });
+  }
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:const Text('7Reels platforms')),
+    body:SafeArea(child:Column(children:[
+      SegmentedButton<bool>(
+        segments:const [ButtonSegment(value:false,label:Text('Movies')),ButtonSegment(value:true,label:Text('Series'))],
+        selected:{series},onSelectionChanged:(values)=>reload(values.single)),
+      const SizedBox(height:12),
+      FutureBuilder<List<String>>(future:names,builder:(context,snapshot){
+        if(snapshot.connectionState!=ConnectionState.done)return const LinearProgressIndicator();
+        if(snapshot.hasError||snapshot.data==null||snapshot.data!.isEmpty){
+          return TextButton(onPressed:()=>reload(series),child:const Text('Platforms unavailable · Retry'));
+        }
+        final items=snapshot.data!;
+        return DropdownButton<String>(
+          padding:const EdgeInsets.symmetric(horizontal:18),isExpanded:true,
+          hint:const Text('Choose a platform'),value:selected?.platform,
+          items:[for(final name in items)DropdownMenuItem(value:name,child:Text(name,overflow:TextOverflow.ellipsis))],
+          onChanged:(name){
+            if(name!=null)setState(()=>selected=SevenPlatformRepository(name,series:series));
+          });
+      }),
+      if(selected!=null)Expanded(child:MayaCatalogGrid(
+        key:ValueKey(selected),repository:selected,detailsUseRepository:false,
+        kind:series?MayaCatalogKind.series:MayaCatalogKind.movies)),
+    ])),
   );
 }

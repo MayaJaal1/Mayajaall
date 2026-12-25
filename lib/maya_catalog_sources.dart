@@ -54,7 +54,11 @@ class MayaCatalogProvider {
       path: query.isNotEmpty ? '/' : kind == MayaCatalogKind.movies ? '/genre/movies/${page>1?'page/$page/':''}' :
         kind == MayaCatalogKind.series ? '/genre/series/${page>1?'page/$page/':''}' : page>1?'/page/$page/':home,
       queryParameters: query.isNotEmpty ? {'s': query} : null);
-    if (host == '7reels.cc') return origin.replace(path: query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/series' : home, queryParameters: query.isNotEmpty ? {'q': query} : null);
+    if (host == '7reels.cc') {
+      final path=query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/series' : home;
+      return origin.replace(path:path,queryParameters:query.isNotEmpty ? {'q':query} :
+          page>1 && path!=home ? {'page':'$page'} : null);
+    }
     if (host == 'nightflix.st') return origin.replace(
       path: query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/tv' : home,
       queryParameters: query.isNotEmpty ? {'q': query} : null);
@@ -123,7 +127,10 @@ class MayaCatalogProviders {
       uri.path.contains('/episodes/') || RegExp(r'-s\d{1,2}(?:-|/|$)').hasMatch(uri.path)
       ? MayaCatalogKind.series : MayaCatalogKind.movies;
   static Uri playbackPage(Uri source) {
-    if(source.host=='7reels.cc' && source.pathSegments.length==2)return source.replace(path:'${source.path}/watch');
+    if(source.host=='7reels.cc' && isTitle(source)){
+      final path=source.pathSegments.where((s)=>s.isNotEmpty).take(2).join('/');
+      return source.replace(path:'/$path/watch');
+    }
     if (source.host == 'nightflix.st' && !source.path.startsWith('/watch/')) {
       return source.replace(path: '/watch${source.path}');
     }
@@ -350,7 +357,8 @@ class MayaCatalogProviders {
     }
     if (uri.host == '7reels.cc') {
       final labels = doc.querySelectorAll('button:not([disabled]):not([aria-disabled="true"])')
-          .map((b) => _clean(b.text).toLowerCase()).toList();
+          .expand((b) => [b.text,b.attributes['aria-label'],b.attributes['title']])
+          .map((value) => _clean(value).toLowerCase()).toList();
       final options = <MayaCatalogServer>[];
       for (final i in [1,0,2,3,4,5]) {
         final name = sevenServers[i];
@@ -501,7 +509,9 @@ class MayaCatalogProviders {
           !d.uri.path.toLowerCase().endsWith('.m3u8') && d.uri != uri).toList() : downloads,
       externalId:uri.host=='nightflix.st'?uri.pathSegments.last:uri.host=='7reels.cc'?uri.pathSegments[1]:uri.host=='cinegram.tv'?(doc.querySelector('.episode[data-tmdbid]')?.attributes['data-tmdbid']??
         RegExp(r'''["']t["']\s*:\s*["'](\d+)["']''').firstMatch(source)?.group(1)??''):'',
-      browserPlayback: (uri.host == '7reels.cc' && servers.any((s) => !s.direct)) || uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
+      browserPlayback: (seven && (servers.any((s) => !s.direct) ||
+          (servers.isEmpty && heading != null && !RegExp(r'access denied|forbidden|verify you|not found|unavailable',caseSensitive:false).hasMatch(title) &&
+              doc.querySelector('.cf-turnstile,.g-recaptcha,.h-captcha,button[disabled],button[aria-disabled="true"]') == null))) || uri.host == 'nightflix.st' || doc.querySelector('video,.video-play-button,iframe[src]:not(#trailerIframeUnique)') != null);
   }
 }
 
@@ -543,6 +553,10 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
           nextPage:found.any((p)=>p.nextPage!=null)?page+1:null);
     }
     final uri = provider.pageUri(kind, query, page);
+    final render = MayaCatalogRepository.renderDocument;
+    if (provider.host=='7reels.cc' && render!=null) {
+      return MayaCatalogProviders.parsePage(await render(uri),uri,kind:kind,page:page);
+    }
     var document = await _get(uri, expectedOrigin: provider.origin);
     try { return MayaCatalogProviders.parsePage(document, _redirectedUri(uri), kind: kind, page: page); }
     catch (_) {
@@ -602,6 +616,21 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     final kind = uri.queryParameters['type'] == 'tv' ? MayaCatalogKind.series : uri.queryParameters['type'] == 'movie' ? MayaCatalogKind.movies : MayaCatalogKind.all;
     final query = uri.queryParameters['q'] ?? '';
     final page = int.tryParse(uri.queryParameters['page'] ?? '') ?? 1;
+    if (page>1 && query.isEmpty && twoSiteFeed && additionalSources &&
+        MayaCatalogRepository.renderDocument!=null && kind!=MayaCatalogKind.anime) {
+      final seven=discoveryProviders.firstWhere((p)=>p.host=='7reels.cc');
+      final parts=await Future.wait([
+        _readPrimaryPage(uri),
+        for(final section in kind==MayaCatalogKind.all ? [MayaCatalogKind.movies,MayaCatalogKind.series] : [kind])
+          _providerPage(seven,section,'',page).catchError((Object _)=>MayaCatalogPage(items:const [],page:page)),
+      ]);
+      final rows=<Uri,MayaCatalogTitle>{};
+      for(final part in parts){
+        for(final item in part.items){rows.putIfAbsent(item.uri,()=>item);}
+      }
+      return MayaCatalogPage(items:rows.values.toList(),page:page,
+          nextPage:parts.any((part)=>part.nextPage!=null)?page+1:null);
+    }
     final additional = discoveryProviders.where((source) =>
         page == 1 || !const {'net11.cc','nightflix.st'}.contains(source.host));
     if (additional.isEmpty) return _readPrimaryPage(uri);
