@@ -121,6 +121,64 @@ class MayaCinemaSession with WidgetsBindingObserver {
   String _requestedLabel = '';
   MayaCatalogServer? _audioServer;
 
+  MayaCinemaSession? _sevenProbe;
+  bool explicitSevenAudio = false;
+  bool _audioProbeOnly = false;
+  int _scanRevision = 0;
+  bool get canScanSeven => !_disposed && source.host == '7reels.cc' &&
+      detail?.title.uri.host == '7reels.cc' && _audioServer != null;
+
+  void stopSevenScan() {
+    _scanRevision++;
+    _sevenProbe?.dispose();
+    _sevenProbe = null;
+  }
+
+  MayaCinemaSession openSevenAudio(MayaCatalogServer server, String code,
+      {String siteLabel = '', bool probe = false}) {
+    final data = detail;
+    if (!canScanSeven || data == null || !data.servers.contains(server) || server.direct) {
+      throw StateError('Stale episode or server');
+    }
+    final next = MayaCinemaSession._(source, repository, _debugDocuments, _debugMinimum,
+        audioLanguage: code);
+    next.detail = data;
+    next._audioProbeOnly = probe;
+    next._requestedLabel = siteLabel;
+    WidgetsBinding.instance.addObserver(next);
+    unawaited(next._prepareAudio(data, [server]));
+    return next;
+  }
+
+  Future<void> scanSevenAudio(bool Function() alive,
+      void Function(MayaCatalogServer, List<MayaNativeAudioTrack>, List<String>) report) async {
+    stopSevenScan();
+    final revision = _scanRevision;
+    final data = detail;
+    if (!canScanSeven || data == null) return;
+    bool current() => revision == _scanRevision && !_disposed && alive() &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    final seen = <int>{_audioServer!.index};
+    for (final server in data.servers) {
+      if (!current()) return;
+      if (server.direct || !seen.add(server.index)) continue;
+      final probe = openSevenAudio(server, 'hi', probe: true);
+      _sevenProbe = probe;
+      try {
+        await probe.media.timeout(const Duration(seconds: 25));
+        if (!current()) return;
+        final tracks = await MayaNativeMediaTracks.audio(probe.previewController?.videoPlayerController?.textureId);
+        if (current()) report(server, tracks.length >= probe.preparedTracks.length
+            ? tracks : probe.preparedTracks, probe.audioLabels);
+      } catch (_) {
+        // A missing mirror must not interrupt the current stream or later checks.
+      } finally {
+        if (identical(probe, _sevenProbe)) _sevenProbe = null;
+        probe.dispose();
+      }
+    }
+  }
+
   MayaCinemaSession? nextServer(String language) {
     final data = detail;
     final current = _audioServer;
@@ -619,6 +677,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
 
     void recordFailure(_MayaCinemaServerAttempt attempt, Object error) {
       failure = error;
+      if (_audioProbeOnly) return;
       final server = attempt.server;
       if (server != null) {
         // Only exclude a server that actually failed during playback.
@@ -713,6 +772,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
                 }
                 if (kDebugMode) debugPrint('MULTI_SELECTED ${server.name} ms=${DateTime.now().difference(created).inMilliseconds} format=${media.format} bytes=${media.fileSizeBytes}');
               }
+              if (_audioProbeOnly) { unawaited(_cancelServerAttempts()); return; }
               _recordServer(data.title.uri, server, attempt.clock.elapsedMilliseconds);
               _workingServers[data.title.uri.host] = server.name;
               _titleServers.remove(titleKey);
@@ -1004,6 +1064,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
   void dispose() {
     if (_disposed) return;_disposed=true;
     WidgetsBinding.instance.removeObserver(this);
+    stopSevenScan();
     _closeNineFiles();
     _stopGhostChecks();
     _fail(const MayaCinemaSourceException('Video preparation closed.'));
