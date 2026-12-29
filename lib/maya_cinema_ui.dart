@@ -203,11 +203,12 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                 await sevenSession.scanSevenAudio(alive, (server, tracks, labels) {
                   if (!alive()) return;
                   update(() {
+                    extra.removeWhere((item) => item.server == server);
                     for (final t in tracks) {
                       final code = _mayaAudioCode(t.language, t.label);
                       final name = t.label.trim().isNotEmpty ? t.label : t.language;
-                      if (name.trim().isEmpty || name == 'und') continue;
-                      extra.add((server: server, code: code, label: name, native: t));
+                      final display = name.trim().isEmpty || name == 'und' ? 'Audio ${t.group + 1}.${t.track + 1}' : name;
+                      extra.add((server: server, code: code, label: display, native: t));
                     }
                     for (final label in labels) {
                       extra.add((server: server, code: _mayaAudioCode('', label), label: label, native: null));
@@ -262,6 +263,8 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
           for (final t in manifestAudio) _mayaAudioCode(t.language ?? '', t.label ?? ''),
         }..remove('');
         final siteOnly = siteLabels.where((label) {
+          if (sevenSession != null) return !nativeRenditions.contains(renditionKey('', label)) &&
+              !manifestAudio.any((t) => t.label == label);
           final code = _mayaAudioCode('', label);
           if (siteLabels.where((l) => _mayaAudioCode('', l) == code).length > 1) {
             return !nativeAudio.any((t) => t.label == label) &&
@@ -278,7 +281,7 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
           for (final label in siteLabels) renditionKey('', label),
         };
         final others = extra.where((t) => keys.add(renditionKey(t.code, t.label))).toList();
-        final count = (unnamedSingle ? 0 : nativeAudio.length) + manifestAudio.length + siteOnly.length;
+        final count = (unnamedSingle ? 0 : nativeAudio.length) + manifestAudio.length + siteOnly.length + others.length;
         Future<void> change(Future<void> Function() action) async {
           if (changing) return;
           selectionRevision++;
@@ -329,7 +332,7 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                       });
                     })), icon: const Icon(Icons.refresh_rounded, color: Colors.white70)),
                 ]),
-                if (count == 0)
+                if (count == 0 && !scanning)
                   _mayaPlaybackChoice(title: cinemaText('original'), selected: false, icon: Icons.music_note_outlined,
                     subtitle: hi ? 'अभी कोई अलग ऑडियो ट्रैक नहीं मिला।' : 'No separate audio tracks detected.'),
                 for (final label in siteOnly)
@@ -346,7 +349,7 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                 for (var i = 0; i < nativeAudio.length; i++)
                   _mayaPlaybackChoice(
                     title: _mayaPlaybackAudioTitle(nativeAudio[i].language, nativeAudio[i].label, i, count),
-                    subtitle: count == 1 ? (hi ? 'एक उपलब्ध ट्रैक' : 'Only available track') : null,
+                    subtitle: count == 1 && !scanning ? (hi ? 'एक उपलब्ध ट्रैक' : 'Only available track') : null,
                     selected: nativeSelected == nativeAudio[i].key,
                     icon: Icons.music_note_outlined,
                     onTap: changing ? null : () {
@@ -382,7 +385,7 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                 for (var i = 0; i < manifestAudio.length; i++)
                     _mayaPlaybackChoice(
                       title: _mayaPlaybackAudioTitle(manifestAudio[i].language ?? '', manifestAudio[i].label ?? '', nativeAudio.length + i, count),
-                      subtitle: count == 1 ? (hi ? 'एक उपलब्ध ट्रैक' : 'Only available track') : null,
+                      subtitle: count == 1 && !scanning ? (hi ? 'एक उपलब्ध ट्रैक' : 'Only available track') : null,
                       selected: nativeSelected == null && controller?.betterPlayerAsmsAudioTrack == manifestAudio[i],
                       icon: Icons.music_note_outlined,
                       onTap: changing || controller == null ? null : () {
