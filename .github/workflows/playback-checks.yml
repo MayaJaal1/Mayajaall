@@ -2,6 +2,7 @@ name: Check playback changes without packaging
 'on':
   push:
     branches:
+    - fix/seven-server-menu-1229
     - fix/seven-archive-1229
     - fix/in-app-catalog-profiles-1225
     - fix/seven-public-listings-1224
