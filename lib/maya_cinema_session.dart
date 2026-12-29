@@ -840,7 +840,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
             final labels = rawLabels is List ? rawLabels.whereType<String>()
                 .where((s) => s.isNotEmpty && s.length <= 64 &&
                     !RegExp(r'[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]').hasMatch(s))
-                .take(32).toSet().toList() : <String>[];
+                .take(data.title.uri.host == '7reels.cc' ? rawLabels.length : 32).toSet().toList() : <String>[];
             final active = event is Map ? event['activeAudio'] : null;
             attempt.audioLabels = List<String>.unmodifiable(labels);
             attempt.activeAudio = active is String && labels.contains(active) ? active : '';
@@ -939,7 +939,10 @@ class MayaCinemaSession with WidgetsBindingObserver {
     // One shared initialization deadline; do not wait twice for the same decoder.
     final initialized = Future.wait<void>([
       controller.setupDataSource(BetterPlayerDataSource(BetterPlayerDataSourceType.network,value.url.toString(),
-        headers:value.headers,useAsmsAudioTracks:!value.headers.containsKey(mediaHeader),videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null,
+        headers:value.headers,
+        useAsmsAudioTracks:detail?.title.uri.host == '7reels.cc' || !value.headers.containsKey(mediaHeader),
+        useAsmsTracks:true,
+        videoFormat:value.format=='hls'?BetterPlayerVideoFormat.hls:null,
         bufferingConfiguration:const BetterPlayerBufferingConfiguration(
           minBufferMs:10000,maxBufferMs:20000,bufferForPlaybackMs:750,bufferForPlaybackAfterRebufferMs:2500,
         ))),

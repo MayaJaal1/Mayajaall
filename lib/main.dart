@@ -8122,6 +8122,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   }
 
   bool get _cinegramPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == 'cinegram.tv';
+  String? get _previewAudio => _sevenPreview && (widget.preferredAudio ?? '').trim().isEmpty
+      ? 'hi' : widget.preferredAudio;
   bool get _sevenPreview => _isCinema && Uri.tryParse(widget.targetUrl)?.host == '7reels.cc';
   MayaCatalogDetail? _catalogInfo;
   String _detectedPreviewTracks='', _ghostFormats='';
@@ -8247,7 +8249,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         uri: Uri.parse(widget.targetUrl), title: _videoTitle))['id'].toString();
       _startCountdown();
       if (!_luxDownload) {
-        _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:widget.preferredAudio??'',exclusive:true);
+        _previewCinema = MayaCinemaSession.prepare(Uri.parse(widget.targetUrl),audioLanguage:_previewAudio??'',exclusive:true);
       }
       unawaited(_loadCinemaPreview());
       if (!_luxDownload) unawaited(_loadPreparedCinemaFacts(_previewCinema!));
@@ -8918,15 +8920,15 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         final existing = _previewCinema;
         // Keep the exact prepared session during navigation, if still usable.
         final session = existing != null && existing.isReusableFor(
-          Uri.parse(widget.targetUrl), widget.preferredAudio ?? '')
+          Uri.parse(widget.targetUrl), _previewAudio ?? '')
             ? existing
-            : MayaCinemaSession.prepare(Uri.parse(widget.targetUrl), audioLanguage: widget.preferredAudio ?? '',exclusive:true);
+            : MayaCinemaSession.prepare(Uri.parse(widget.targetUrl), audioLanguage: _previewAudio ?? '',exclusive:true);
         if (!identical(existing,session)) existing?.dispose();
         _previewCinema = session;
         _previewHandedOff = true;
         await Navigator.of(context).pushReplacement<void,void>(MaterialPageRoute(builder: (_) => NativeVideoPlayerScreen(
           videoUrl: '', title: _videoTitle, uploader: 'Cinema',
-          sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,preferredAudio:widget.preferredAudio,
+          sourcePageUrl: widget.targetUrl, videoId: _rawId, thumbnailUrl: _thumbnailUrl,preferredAudio:_previewAudio,
           preparedPlayback: session, catalogReferral: widget.catalogReferral,
         )));
       } finally {
@@ -13867,6 +13869,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       final prefs=await _initialVideoPreferences().timeout(const Duration(seconds:2));
       if(!mounted||_playbackAttempt!=0)return;
       resume=prefs.position;
+      if (Uri.tryParse(widget.sourcePageUrl)?.host == '7reels.cc' && (_chosenAudio ?? '').trim().isEmpty) {
+        _chosenAudio = 'hi';
+      }
       _chosenAudio??=prefs.audio;
     } catch (_) {
       // A missing or delayed history entry must not block opening the decoder.
@@ -16456,9 +16461,20 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
   }
 
+  String _adaptiveLabel(int? width, int? height, int? bitrate) {
+    final w = width ?? 0, h = height ?? 0, rate = bitrate ?? 0;
+    final resolution = h > 0 ? '${h}p' : w > 0 ? '${w}px wide' : '';
+    return [if (resolution.isNotEmpty) resolution, if (rate > 0) '${(rate / 1000).round()} kbps']
+        .join(' · ');
+  }
+
   void _showQualityDialog() {
     if(widget.resolvePremiereEdition!=null&&widget.premiereEditions.length>1){_showPremiereEditionMenu(language:false);return;}
     final variants = _activeVariants;
+    final player = _betterPlayerController;
+    final seven = _cinema && (_cinemaSession?.detail?.title.uri.host == '7reels.cc' ||
+        Uri.tryParse(widget.sourcePageUrl)?.host == '7reels.cc');
+    final tracks = seven ? player?.betterPlayerAsmsTracks.toList() : null;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -16478,7 +16494,23 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                       'Available source formats · device decoding limits apply',
                     ),
                   ),
-                  if (variants.isEmpty)
+                  if (tracks != null && player != null)
+                    for (final track in tracks)
+                      ListTile(
+                        leading: const Icon(Icons.high_quality),
+                        title: Text(_adaptiveLabel(track.width, track.height, track.bitrate).isEmpty
+                            ? 'Auto' : _adaptiveLabel(track.width, track.height, track.bitrate)),
+                        onTap: _qualityChanging ? null : () {
+                          Navigator.pop(sheet);
+                          if (!mounted || !identical(player, _betterPlayerController)) return;
+                          try {
+                            player.setTrack(track);
+                          } catch (_) {
+                            _showFeedback('Could not select this quality');
+                          }
+                        },
+                      ),
+                  if (variants.isEmpty && (tracks == null || tracks.isEmpty))
                     const ListTile(
                       leading: Icon(Icons.high_quality),
                       title: Text('Original source'),
