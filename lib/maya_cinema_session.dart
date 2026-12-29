@@ -576,10 +576,12 @@ class MayaCinemaSession with WidgetsBindingObserver {
   }
   Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
     final multi = _multi(data.title.uri);
-    final paired = multi && servers.length > 1 && _requestedLabel.isEmpty &&
-        source.host != 'cinegram.tv';
     final seven = data.title.uri.host == '7reels.cc';
-    final staggered = !multi && !(seven && data.title.uri.path.startsWith('/tv/')) && source.host != 'cinegram.tv' && servers.length > 1 &&
+    final sevenPairs = seven && source.host == '7reels.cc' &&
+        servers.length > 1 && _requestedLabel.isEmpty;
+    final paired = sevenPairs || multi && servers.length > 1 && _requestedLabel.isEmpty &&
+        source.host != 'cinegram.tv';
+    final staggered = !sevenPairs && !multi && !(seven && data.title.uri.path.startsWith('/tv/')) && source.host != 'cinegram.tv' && servers.length > 1 &&
         (seven || MayaCatalogSource.sameOrigin(data.title.uri));
     final overlap = paired || staggered;
     final remaining = servers.iterator;
@@ -634,7 +636,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (canStartBackup) await Future.any([backup.future, decoderDone.future]);
       while (!_disposed && !decoderDone.isCompleted) {
         canStartBackup = false;
-        if (running.isEmpty) startNext();
+        // The active decoder still owns one slot in the current pair.
+        if (!sevenPairs && running.isEmpty) startNext();
         if (running.isEmpty) return;
         final outcome = await Future.any<_MayaCinemaAttemptResult?>([
           ...running.values, decoderDone.future,
@@ -720,7 +723,16 @@ class MayaCinemaSession with WidgetsBindingObserver {
           await preparingBackup;
           await finishAttempt(attempt);
         }
-        if (!switchedToBackup) startNext();
+        if (sevenPairs) {
+          // Advance only after both probes (including decoder preparation)
+          // have failed. A successful decoder returns above and closes its peer.
+          if (running.isEmpty) {
+            startNext();
+            startNext();
+          }
+        } else if (!switchedToBackup) {
+          startNext();
+        }
       }
       if (!_disposed) throw failure ?? const MayaCinemaSourceException('No playable stream was returned by this title.');
     } finally {

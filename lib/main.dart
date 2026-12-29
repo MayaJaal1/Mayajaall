@@ -8148,6 +8148,39 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
   String _resolveError = '';
 
 
+  bool _hasPreviewValue(String value) => value.trim().isNotEmpty &&
+      !RegExp(r'^(?:not (?:available|specified|found)|(?:size |quality |duration |audio |language )?unavailable|check available tracks in player|unknown|none|null|undefined|n/?a|0+|[-–—]+)$', caseSensitive: false).hasMatch(value.trim());
+
+  List<Widget> _previewMetadata() {
+    final facts = <Widget>[
+      if (_isCinema && _hasPreviewValue(_previewSourceName))
+        _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
+      if (!_isCinema && _hasPreviewValue(_uploaderName))
+        _previewDetailFact(Icons.person_outline, 'Uploaded by', _uploaderName, verified: _isOwnerVerified),
+      if (_hasPreviewValue(_videoSize))
+        _previewDetailFact(Icons.sd_storage_outlined, 'File size', _videoSize),
+      if (_hasPreviewValue(_previewQuality))
+        _previewDetailFact(Icons.hd_outlined, 'Quality', _previewQuality),
+      if (_hasPreviewValue(_previewDuration))
+        _previewDetailFact(Icons.timer_outlined, 'Duration', _previewDuration),
+    ];
+    final rows = <Widget>[
+      for (int i = 0; i < facts.length; i += 2)
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: facts[i]),
+          if (i + 1 < facts.length) ...[const SizedBox(width: 12), Expanded(child: facts[i + 1])],
+        ]),
+      if (!_isCinema && _hasPreviewValue(_previewSourceName))
+        _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
+      if (_hasPreviewValue(_previewLanguage))
+        _previewDetailFact(Icons.language,_ghostPreview ? 'Languages listed by GhostFlix' : _sevenPreview ? 'Languages listed by 7reels' : _cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language', _previewLanguage),
+    ];
+    return [
+      if (rows.isNotEmpty) ...[const SizedBox(height: 14), const Divider(height: 1, color: Colors.white12)],
+      for (final row in rows) ...[const SizedBox(height: 14), row],
+    ];
+  }
+
   Widget _previewDetailFact(IconData icon, String label, String value, {bool verified = false}) =>
     Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Container(width: 34, height: 34, decoration: BoxDecoration(
@@ -8159,7 +8192,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
           color: Colors.white60, fontWeight: FontWeight.w500)),
         const SizedBox(height: 4),
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Flexible(child: Text(value.trim().isEmpty ? 'Not available' : value,
+          Flexible(child: Text(value.trim(),
             maxLines: 3, overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontFamily: 'Roboto', fontSize: 14,
               color: Colors.white, height: 1.3, fontWeight: FontWeight.w600))),
@@ -9017,26 +9050,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               const Text('File name',style:TextStyle(fontFamily:'Roboto',fontSize:12,color:Colors.white60)),
               const SizedBox(height:5),
               Text(_videoTitle,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontFamily:'Roboto',fontSize:18,fontWeight:FontWeight.w800,height:1.35,color:Colors.white)),
-              const SizedBox(height:14),const Divider(height:1,color:Colors.white12),const SizedBox(height:14),
-              Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                Expanded(child: _isCinema
-                    ? _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName)
-                    : _previewDetailFact(Icons.person_outline, 'Uploaded by', _uploaderName, verified: _isOwnerVerified)),
-                const SizedBox(width:12),
-                Expanded(child:_previewDetailFact(Icons.sd_storage_outlined,'File size',_videoSize)),
-              ]),
-              const SizedBox(height:16),
-              Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                Expanded(child:_previewDetailFact(Icons.hd_outlined,'Quality',_previewQuality)),
-                const SizedBox(width:12),
-                Expanded(child:_previewDetailFact(Icons.timer_outlined,'Duration',_previewDuration)),
-              ]),
-              const SizedBox(height:16),
-              if (!_isCinema && _previewSourceName.isNotEmpty) ...[
-                _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
-                const SizedBox(height: 16),
-              ],
-              _previewDetailFact(Icons.language,_ghostPreview ? 'Languages listed by GhostFlix' : _sevenPreview ? 'Languages listed by 7reels' : _cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language',_previewLanguage.isNotEmpty?_previewLanguage:(widget.preferredAudio?.isNotEmpty==true?'Requested: '+(MayaContentLanguage.names[widget.preferredAudio]??widget.preferredAudio!):'Check available tracks in player')),
+              ..._previewMetadata(),
               if (_isNinePost && _nineTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 _previewDetailFact(Icons.audiotrack_rounded,'Detected audio tracks',_nineTracks),
