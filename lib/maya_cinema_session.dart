@@ -150,6 +150,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
     return next;
   }
 
+  final _sevenFound = <MayaCatalogServer, (List<MayaNativeAudioTrack>, List<String>)>{};
+  int _sevenOffset = 0;
+
   Future<void> scanSevenAudio(bool Function() alive,
       void Function(MayaCatalogServer, List<MayaNativeAudioTrack>, List<String>) report) async {
     stopSevenScan();
@@ -159,17 +162,32 @@ class MayaCinemaSession with WidgetsBindingObserver {
     bool current() => revision == _scanRevision && !_disposed && alive() &&
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     final seen = <int>{_audioServer!.index};
-    for (final server in data.servers) {
+    for (final item in _sevenFound.entries) {
       if (!current()) return;
-      if (server.direct || !seen.add(server.index)) continue;
+      if (data.servers.contains(item.key)) report(item.key, item.value.$1, item.value.$2);
+    }
+    final candidates = data.servers.where((s) => !s.direct && seen.add(s.index)).toList();
+    if (candidates.isEmpty) return;
+    final start = _sevenOffset % candidates.length;
+    for (var i = 0; i < candidates.length; i++) {
+      if (!current()) return;
+      final index = (start + i) % candidates.length;
+      _sevenOffset = index + 1;
+      final server = candidates[index];
       final probe = openSevenAudio(server, 'hi', probe: true);
       _sevenProbe = probe;
       try {
         await probe.media.timeout(const Duration(seconds: 25));
         if (!current()) return;
         final tracks = await MayaNativeMediaTracks.audio(probe.previewController?.videoPlayerController?.textureId);
-        if (current()) report(server, tracks.length >= probe.preparedTracks.length
-            ? tracks : probe.preparedTracks, probe.audioLabels);
+        if (!current()) return;
+        final merged = <String, MayaNativeAudioTrack>{};
+        for (final t in [...probe.preparedTracks, ...tracks]) {
+          merged['${t.key}|${t.language}|${t.label}'] = t;
+        }
+        final found = merged.values.toList();
+        _sevenFound[server] = (found, probe.audioLabels);
+        report(server, found, probe.audioLabels);
       } catch (_) {
         // A missing mirror must not interrupt the current stream or later checks.
       } finally {
@@ -831,7 +849,9 @@ class MayaCinemaSession with WidgetsBindingObserver {
         : mayaCinemaObserverScript;
     final id = await bridge.invokeMethod<int>('open', {
       'source': page.toString(), 'prepareScript': mayaCinemaPlayerScript(page, server?.index),
-      'observerScript': observer.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
+      'observerScript': observer
+        .replaceFirst('const sevenAudio = false;', "const sevenAudio = ${data.title.uri.host == '7reels.cc'};")
+        .replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
         .replaceFirst("const mirrorOrigin = '';", "const mirrorOrigin = ${jsonEncode(_multi(page) && server != null && !server.direct ? server.uri.origin : '')};")
         .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
         .replaceFirst("const requestedLabel = '';",'const requestedLabel = ${jsonEncode(_requestedLabel)};')
