@@ -15,7 +15,11 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
   /// series only links season archives, or a source's embed is unavailable.
   Future<MayaCatalogDetail> libraryDetail(Uri source,{bool force=false, void Function(MayaCatalogDetail)? onMetadata}) async {
     var original=await detail(source,force:force);
+    if (source.host == '7reels.cc' && original.title.uri.host != source.host) {
+      throw const MayaCatalogException('Unexpected 7Reels source.');
+    }
     onMetadata?.call(original);
+    if (source.host == '7reels.cc') return original;
     final primary=MayaCatalogSource.sameOrigin(source,origin);
     final needsEpisodes=original.title.kind==MayaCatalogKind.series && original.episodes.isEmpty;
     // This supplied CinemaLux title is the Hindi S20 season folder. Its
@@ -90,6 +94,7 @@ extension MayaCatalogLibrary on MayaCatalogRepository {
     String? onlyHost,
   }) async* {
     final title = original.title;
+    if (source.host == '7reels.cc' || title.uri.host == '7reels.cc') return;
     var art = '';
     if (title.uri.host == _ghostHost && title.kind == MayaCatalogKind.movies &&
         title.year.isEmpty && original.externalId.isEmpty) {
