@@ -637,19 +637,19 @@ class MayaCinemaSession with WidgetsBindingObserver {
     if (available <= 0) return 0;
     if (selectingAudio || source.host == 'cinegram.tv') return 1;
     final limit = _multi(title) ? (_multi(source) ? 4 : 2)
-        : title.host == '7reels.cc' && source.host == title.host ? 2 : 1;
+        : title.host == '7reels.cc' && source.host == title.host ? 4 : 1;
     return available < limit ? available : limit;
   }
 
   Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
     final multi = _multi(data.title.uri);
     final seven = data.title.uri.host == '7reels.cc';
-    final sevenPairs = seven && source.host == '7reels.cc' &&
+    final sevenWindow = seven && source.host == '7reels.cc' &&
         servers.length > 1 && _requestedLabel.isEmpty;
     final probeCount = initialProbeCount(source, data.title.uri, servers.length,
         selectingAudio: _requestedLabel.isNotEmpty);
     final paired = probeCount > 1;
-    final staggered = !sevenPairs && !multi && !(seven && data.title.uri.path.startsWith('/tv/')) && source.host != 'cinegram.tv' && servers.length > 1 &&
+    final staggered = !sevenWindow && !multi && !(seven && data.title.uri.path.startsWith('/tv/')) && source.host != 'cinegram.tv' && servers.length > 1 &&
         (seven || MayaCatalogSource.sameOrigin(data.title.uri));
     final overlap = paired || staggered;
     final remaining = servers.iterator;
@@ -705,8 +705,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
       if (canStartBackup) await Future.any([backup.future, decoderDone.future]);
       while (!_disposed && !decoderDone.isCompleted) {
         canStartBackup = false;
-        // The active decoder still owns one slot in the current pair.
-        if (!sevenPairs && running.isEmpty) startNext();
+        // The active decoder still owns one slot until it finishes.
+        if (!sevenWindow && running.isEmpty) startNext();
         if (running.isEmpty) return;
         final outcome = await Future.any<_MayaCinemaAttemptResult?>([
           ...running.values, decoderDone.future,
@@ -727,6 +727,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
         }
         recordFailure(outcome.attempt, outcome.error!);
         await finishAttempt(outcome.attempt);
+        if (sevenWindow && !decoderDone.isCompleted) startNext();
       }
     }
 
@@ -793,14 +794,8 @@ class MayaCinemaSession with WidgetsBindingObserver {
           await preparingBackup;
           await finishAttempt(attempt);
         }
-        if (sevenPairs) {
-          // Advance only after both probes (including decoder preparation)
-          // have failed. A successful decoder returns above and closes its peer.
-          if (running.isEmpty) {
-            startNext();
-            startNext();
-          }
-        } else if (!switchedToBackup) {
+        // Refill one freed slot without waiting for slow peers.
+        if (!switchedToBackup) {
           startNext();
         }
       }
