@@ -24,6 +24,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
   String _error = '';
   Uri? _resolvedRoot;
   String _audio='';
+  bool _openedSevenTitle = false;
 
   Uri _playTarget([MayaCatalogEpisode? episode]) {
     final detail = _detail;
@@ -60,7 +61,16 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
         }
       }
     }
-    if(mounted)setState((){_audio=_languages.contains(audio)?audio:'';_continue=last;_progress=progress;});
+    if (mounted) setState(() {
+      if (_root.host == '7reels.cc' && !_openedSevenTitle) {
+        _audio = 'hi';
+        _openedSevenTitle = true;
+      } else {
+        _audio = _languages.contains(audio) ? audio : '';
+      }
+      _continue = last;
+      _progress = progress;
+    });
   }
   Future<void> _chooseAudio(String audio) async {
     if(audio.isNotEmpty&&!_languages.contains(audio))return;
@@ -276,7 +286,7 @@ class _MayaCatalogDetailScreenState extends State<MayaCatalogDetailScreen> with 
                   const SizedBox(height:5),Text(title.kind==MayaCatalogKind.series?'Your choice continues across episodes.':'Choose an available audio language.',style:const TextStyle(color:Colors.white54,fontSize:12)),
                   const SizedBox(height:8),DropdownButtonHideUnderline(child:DropdownButton<String>(
                     key:const ValueKey('cinema_title_audio'),value:_languages.contains(_audio)?_audio:'',isExpanded:true,dropdownColor:AppThemes.kCardBg,
-                    items:[const DropdownMenuItem(value:'',child:Text('Original audio')),
+                    items:[DropdownMenuItem(value:'',child:Text(_root.host == '7reels.cc' ? 'Auto (Hindi preferred)' : 'Original audio')),
                       for(final code in _languages)DropdownMenuItem(value:code,child:Text(MayaContentLanguage.names[code]??code))],
                     onChanged:(value){if(value!=null)unawaited(_chooseAudio(value));},
                   )),
