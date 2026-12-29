@@ -15031,7 +15031,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             await controller.setVolume(_volume);
             await controller.setSpeed(_playbackSpeed);
             try {
-              await mayaRestorePlaybackLanguages(controller, preferred:_chosenAudio,
+              if (_cinemaSession?.explicitSevenAudio != true) await mayaRestorePlaybackLanguages(controller, preferred:_chosenAudio,
                   fastStart: _cinemaSession?.detail?.title.uri.host == '7reels.cc')
                   .timeout(const Duration(seconds:3));
             } catch (_) {
@@ -16284,26 +16284,45 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   String _premiereQualityLabel(Map<String,dynamic> row)=>(row['quality']?.toString()??'').isNotEmpty?row['quality'].toString():'Original';
   MayaCinemaSession? _pendingSiteAudio;
 
-  Future<void> _switchSiteAudio(String label, {bool backup=false}) async {
+  Future<void> _switchSiteAudio(String label, {bool backup=false, _SevenChoice? choice}) async {
     final old = _cinemaSession;
     if (!_cinema || old == null || _qualityChanging || _switchingEpisode ||
-        _pendingSiteAudio != null || (!backup && !old.audioLabels.contains(label))) return;
+        _pendingSiteAudio != null || (choice == null && !backup && !old.audioLabels.contains(label))) return;
     final attempt = _playbackAttempt;
-    final code = _mayaAudioCode('', label);
+    final code = choice?.code ?? _mayaAudioCode('', label);
     MayaCinemaSession? next;
     final messenger = ScaffoldMessenger.of(context);
     _qualityChanging = true;
     messenger.showSnackBar(SnackBar(content: Text('Loading audio · $label'),
         duration: const Duration(seconds: 2)));
     try {
-      next = backup ? old.nextServer(code) : old.withAudio(label, code);
+      old.stopSevenScan();
+      next = choice != null
+          ? old.openSevenAudio(choice.server, code, siteLabel: choice.native == null ? label : '')
+          : backup ? old.nextServer(code) : old.withAudio(label, code);
       if (next == null) throw StateError('No alternate source');
       _pendingSiteAudio = next;
       final media = await next.media.timeout(Duration(seconds: backup ? 95 : 45));
       if (backup && !await next.confirmsLanguage(code)) throw StateError('Unconfirmed audio');
       if (!mounted || covered || attempt != _playbackAttempt ||
           !identical(old, _cinemaSession)) return;
-      if (!backup && (next.activeAudio != label || media.url == old.resolved?.url)) {
+      if (choice != null) {
+        final wanted = choice.native;
+        if (wanted != null) {
+          final id = next.previewController?.videoPlayerController?.textureId;
+          final tracks = await MayaNativeMediaTracks.audio(id);
+          final matches = tracks.where((t) => t.language == wanted.language && t.label == wanted.label);
+          final track = matches.where((t) => t.key == wanted.key).firstOrNull ??
+              (matches.length == 1 ? matches.first : null);
+          if (track == null || (!track.selected && !await MayaNativeMediaTracks.selectVerified(id, track))) {
+            throw StateError('Track changed');
+          }
+        } else if (next.activeAudio != label) {
+          throw StateError('Audio label not confirmed');
+        }
+        if (!mounted || covered || attempt != _playbackAttempt || !identical(old, _cinemaSession)) return;
+        next.explicitSevenAudio = true;
+      } else if (!backup && (next.activeAudio != label || media.url == old.resolved?.url)) {
         throw StateError('No confirmed alternate stream');
       }
       final resume = _position;
@@ -16381,6 +16400,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final session = _cinema ? _cinemaSession : null;
     mayaShowPlaybackLanguages(context,_betterPlayerController,
       onOriginalPlayer: original == null ? null : () => unawaited(_openOriginalPlayer(original)),
+      sevenSession: session?.canScanSeven == true ? session : null,
+      onSevenChoice: (choice) {
+        if (identical(_cinemaSession, session)) unawaited(_switchSiteAudio(choice.label, choice: choice));
+      },
       siteLabels: session?.audioLabels ?? const [],
       activeSiteLabel: session?.activeAudio ?? '',
       onBackupAudio: session?.detail?.title.uri.host == 'm1.multimovies.living'

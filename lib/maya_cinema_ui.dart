@@ -163,13 +163,18 @@ Widget _mayaPlaybackChoice({required String title, String? subtitle, required bo
   ),
 );
 
+typedef _SevenChoice = ({MayaCatalogServer server, String code, String label, MayaNativeAudioTrack? native});
+
 Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerController? controller,{ValueChanged<String>? onAudioChanged,
+    MayaCinemaSession? sevenSession, ValueChanged<_SevenChoice>? onSevenChoice,
     List<String> siteLabels = const [], String activeSiteLabel = '',
     ValueChanged<String>? onBackupAudio, ValueChanged<String>? onSiteAudio, VoidCallback? onOriginalPlayer}) async {
   if (_mayaLanguageSheetOpen) return;
   _mayaLanguageSheetOpen = true;
   try {
     final texture = controller?.videoPlayerController?.textureId;
+    final extra = <_SevenChoice>[];
+    var scanning = sevenSession?.canScanSeven == true;
     var nativeAudio = await MayaNativeMediaTracks.audio(texture, quick: true);
     // Display the first snapshot immediately and keep listening for late renditions.
     bool discoveryStarted = false;
@@ -188,6 +193,32 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
       builder: (sheet) => StatefulBuilder(builder: (sheet, update) {
         if (!discoveryStarted && texture != null) {
           discoveryStarted = true;
+          if (scanning && sevenSession != null) {
+            bool alive() => sheet.mounted && !changing &&
+                controller?.videoPlayerController?.textureId == texture &&
+                ModalRoute.of(sheet)?.isCurrent == true;
+            unawaited(() async {
+              await Future<void>.delayed(Duration.zero);
+              try {
+                await sevenSession.scanSevenAudio(alive, (server, tracks, labels) {
+                  if (!alive()) return;
+                  update(() {
+                    for (final t in tracks) {
+                      final code = _mayaAudioCode(t.language, t.label);
+                      final name = t.label.trim().isNotEmpty ? t.label : t.language;
+                      if (name.trim().isEmpty || name == 'und') continue;
+                      extra.add((server: server, code: code, label: name, native: t));
+                    }
+                    for (final label in labels) {
+                      extra.add((server: server, code: _mayaAudioCode('', label), label: label, native: null));
+                    }
+                  });
+                });
+              } finally {
+                if (sheet.mounted) update(() => scanning = false);
+              }
+            }());
+          }
           unawaited(() async {
             for (var poll = 0; poll < 8; poll++) {
               await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -242,6 +273,11 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
             _mayaAudioCode(t.language, t.label).isNotEmpty);
         final unnamedSingle = nativeAudio.length == 1 && known.isEmpty &&
             manifestAudio.isEmpty && siteOnly.contains(activeSiteLabel);
+        final keys = <String>{...nativeRenditions,
+          for (final t in manifestAudio) renditionKey(t.language ?? '', t.label ?? ''),
+          for (final label in siteLabels) renditionKey('', label),
+        };
+        final others = extra.where((t) => keys.add(renditionKey(t.code, t.label))).toList();
         final count = (unnamedSingle ? 0 : nativeAudio.length) + manifestAudio.length + siteOnly.length;
         Future<void> change(Future<void> Function() action) async {
           if (changing) return;
@@ -371,6 +407,22 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
                           }
                         }));
                       }),
+                for (final choice in others)
+                  _mayaPlaybackChoice(
+                    title: MayaContentLanguage.names[choice.code] ?? choice.label,
+                    subtitle: choice.label == MayaContentLanguage.names[choice.code]
+                        ? choice.server.name : '${choice.label} · ${choice.server.name}',
+                    selected: false, icon: Icons.audiotrack_rounded,
+                    onTap: changing || onSevenChoice == null ? null : () {
+                      if (controller?.videoPlayerController?.textureId != texture) return;
+                      sevenSession?.stopSevenScan();
+                      Navigator.pop(sheet);
+                      onSevenChoice(choice);
+                    }),
+                if (scanning)
+                  ListTile(leading: const SizedBox.square(dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2)),
+                    title: Text(hi ? 'बाकी सर्वरों पर ऑडियो खोज रहे हैं…' : 'Checking other audio tracks…')),
                 if (onOriginalPlayer != null)
                   ListTile(
                     key: const ValueKey('original_movie_audio'),
@@ -427,7 +479,7 @@ Future<void> mayaShowPlaybackLanguages(BuildContext context, BetterPlayerControl
         ));
       }),
     );
-  } finally { _mayaLanguageSheetOpen = false; }
+  } finally { sevenSession?.stopSevenScan(); _mayaLanguageSheetOpen = false; }
 }
 
 Future<void> mayaDownloadCinema(BuildContext context, Uri source, String title, String thumbnail, {
