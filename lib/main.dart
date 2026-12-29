@@ -5325,7 +5325,7 @@ class _MayaOriginalMovieState extends State<_MayaOriginalMovie>
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.black,
-    appBar: AppBar(title: Text(widget.cinegram ? 'Cinegram verification' : 'MultiMovies'), actions: [
+    appBar: AppBar(title: Text(widget.cinegram ? 'Cinegram verification' : widget.title.host == '7reels.cc' ? '7Reels' : 'MultiMovies'), actions: [
       IconButton(icon: const Icon(Icons.refresh), tooltip: 'Reload', onPressed: () {
         setState(() { failed = false; loading = true; stopped = false; });
         web.loadRequest(widget.title);
@@ -15236,6 +15236,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       );
     }
     if (_hasError) {
+      final page = _cinema ? Uri.tryParse(widget.sourcePageUrl) : null;
+      final sevenPage = page != null && page.scheme == 'https' &&
+          page.host == '7reels.cc' && page.userInfo.isEmpty && page.port == 443 &&
+          MayaCatalogProviders.isTitle(page) ? MayaCatalogProviders.playbackPage(page) : null;
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -15245,7 +15249,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
               padding: const EdgeInsets.all(12),
               child: Text(_streamError, textAlign: TextAlign.center),
             ),
-            TextButton(onPressed: _retryVideo, child: const Text('Retry')),
+            Wrap(alignment: WrapAlignment.center, children: [
+              TextButton(onPressed: _retryVideo, child: const Text('Retry')),
+              if (sevenPage != null)
+                TextButton.icon(
+                  onPressed: () => _openOriginalPlayer(sevenPage),
+                  icon: const Icon(Icons.play_circle_outline),
+                  label: const Text('7Reels Player'),
+                ),
+            ]),
           ],
         ),
       );
