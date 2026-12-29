@@ -8153,22 +8153,24 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
 
   bool get _multiPreview => _isCinema &&
       MayaCatalogSource.siteHost(Uri.tryParse(widget.targetUrl)?.host ?? '') == 'm1.multimovies.living';
-  bool _multiFactsDone = false;
+  bool _mediaFactsDone = false;
 
   List<Widget> _previewMetadata() {
+    final checking = _isCinema && !_luxDownload
+        ? !_mediaFactsDone && !_isReadyToPlay
+        : _isResolving || !_isReadyToPlay;
+    final detected = _isNinePost ? _nineTracks : _detectedPreviewTracks;
+    final useDetected = !_hasPreviewValue(_previewLanguage) && _hasPreviewValue(detected);
     String display(String value) => _hasPreviewValue(value) ? value :
-        (_multiFactsDone ? 'Not available' : 'Checking…');
+        (checking ? 'Checking…' : 'Not available');
     final facts = <Widget>[
       if (_isCinema && _hasPreviewValue(_previewSourceName))
         _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
       if (!_isCinema && _hasPreviewValue(_uploaderName))
         _previewDetailFact(Icons.person_outline, 'Uploaded by', _uploaderName, verified: _isOwnerVerified),
-      if (_multiPreview || _hasPreviewValue(_videoSize))
-        _previewDetailFact(Icons.sd_storage_outlined, 'File size', display(_videoSize)),
-      if (_multiPreview || _hasPreviewValue(_previewQuality))
-        _previewDetailFact(Icons.hd_outlined, 'Quality', display(_previewQuality)),
-      if (_multiPreview || _hasPreviewValue(_previewDuration))
-        _previewDetailFact(Icons.timer_outlined, 'Duration', display(_previewDuration)),
+      _previewDetailFact(Icons.sd_storage_outlined, 'File size', display(_videoSize)),
+      _previewDetailFact(Icons.hd_outlined, 'Quality', display(_previewQuality)),
+      _previewDetailFact(Icons.timer_outlined, 'Duration', display(_previewDuration)),
     ];
     final rows = <Widget>[
       for (int i = 0; i < facts.length; i += 2)
@@ -8178,8 +8180,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         ]),
       if (!_isCinema && _hasPreviewValue(_previewSourceName))
         _previewDetailFact(Icons.public_rounded, 'Video source', _previewSourceName),
-      if (_multiPreview || _hasPreviewValue(_previewLanguage))
-        _previewDetailFact(Icons.language,_ghostPreview ? 'Languages listed by GhostFlix' : _sevenPreview ? 'Languages listed by 7reels' : _cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language', display(_previewLanguage)),
+      _previewDetailFact(Icons.language,useDetected ? 'Detected audio tracks' : _ghostPreview ? 'Languages listed by GhostFlix' : _sevenPreview ? 'Languages listed by 7reels' : _cinegramPreview ? 'Languages listed by Cinegram' : _isNinePost ? 'Languages listed by 9xFlix' : 'Audio language', display(useDetected ? detected : _previewLanguage)),
     ];
     return [
       if (rows.isNotEmpty) ...[const SizedBox(height: 14), const Divider(height: 1, color: Colors.white12)],
@@ -8477,27 +8478,16 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               ? '${media.duration.inMinutes} min' : '${media.duration.inSeconds} sec';
         }
       });
-      if (_multiPreview && !_hasPreviewValue(_videoSize)) {
-        // Some adaptive streams report their active dimensions after preparation.
-        for (final delay in const [400, 1000, 2000, 3000]) {
-          await Future<void>.delayed(Duration(milliseconds: delay));
-          if (!mounted || _previewHandedOff || !identical(session, _previewCinema)) return;
-          final measured = _cinemaSizeText(media, session.previewController);
-          if (_hasPreviewValue(measured)) {
-            setState(() => _videoSize = measured);
-            break;
-          }
-        }
-      }
       if (_sevenPreview || _ghostPreview) {
         final controller = session.previewController;
         final id = controller?.videoPlayerController?.textureId;
-        if (id == null) return;
-        final tracks = await MayaNativeMediaTracks.audio(id);
-        if (!mounted || _previewHandedOff || !identical(session, _previewCinema) ||
-            session.previewController?.videoPlayerController?.textureId != id) return;
-        if (tracks.length >= session.preparedTracks.length) {
-          setState(() => _detectedPreviewTracks = _sevenAudioText(tracks, session.audioLabels));
+        if (id != null) {
+          final tracks = await MayaNativeMediaTracks.audio(id);
+          if (!mounted || _previewHandedOff || !identical(session, _previewCinema) ||
+              session.previewController?.videoPlayerController?.textureId != id) return;
+          if (tracks.length >= session.preparedTracks.length) {
+            setState(() => _detectedPreviewTracks = _sevenAudioText(tracks, session.audioLabels));
+          }
         }
       }
       if (_isNinePost) {
@@ -8506,6 +8496,27 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
         if (!mounted || !identical(session,_previewCinema) || _previewHandedOff) return;
         setState(() => _nineTracks = _cinemaAudioText(tracks,session.audioLabels));
       }
+      if (!_hasPreviewValue(_videoSize)) {
+        // Some adaptive streams report their active dimensions after preparation.
+        for (final delay in const [400, 1000, 2000, 3000]) {
+          await Future<void>.delayed(Duration(milliseconds: delay));
+          if (!mounted || _previewHandedOff || !identical(session, _previewCinema)) return;
+          final current = session.previewController?.videoPlayerController?.value;
+          final dimensions = current?.size;
+          final runtime = current?.duration;
+          if (dimensions != null && dimensions.isFinite && !dimensions.isEmpty && !_hasPreviewValue(_previewQuality)) {
+            setState(() => _previewQuality = '${math.min(dimensions.width, dimensions.height).round()}p');
+          }
+          if (runtime != null && runtime > Duration.zero && !_hasPreviewValue(_previewDuration)) {
+            setState(() => _previewDuration = runtime.toString().split('.').first);
+          }
+          final measured = _cinemaSizeText(media, session.previewController);
+          if (_hasPreviewValue(measured)) {
+            setState(() => _videoSize = measured);
+            break;
+          }
+        }
+      }
     } catch (error) {
       if (mounted && _ghostPreview && identical(session,_previewCinema) &&
           !_previewHandedOff && !_ghostReady && _ghostFailure.isEmpty) {
@@ -8513,8 +8524,8 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       }
       // Catalog details can still be shown if stream preparation fails.
     } finally {
-      if (mounted && _multiPreview && !_previewHandedOff && identical(session, _previewCinema)) {
-        setState(() => _multiFactsDone = true);
+      if (mounted && !_previewHandedOff && identical(session, _previewCinema)) {
+        setState(() => _mediaFactsDone = true);
       }
     }
   }
@@ -8542,7 +8553,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
       final detail = await MayaCatalogRepository.shared.detail(uri);
       if (!mounted) return;
       setState(() {
-        if (_multiPreview && !_hasPreviewValue(_videoSize)) {
+        if (!_hasPreviewValue(_videoSize)) {
           final sizes = MayaCatalogProviders.downloadSizes(detail.downloads.map((d) => d.label).join(' '));
           if (sizes.isNotEmpty) _videoSize = sizes.join(' · ');
         }
@@ -9083,7 +9094,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
               const SizedBox(height:5),
               Text(_videoTitle,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontFamily:'Roboto',fontSize:18,fontWeight:FontWeight.w800,height:1.35,color:Colors.white)),
               ..._previewMetadata(),
-              if (_isNinePost && _nineTracks.isNotEmpty) ...[
+              if (_isNinePost && _hasPreviewValue(_previewLanguage) && _nineTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 _previewDetailFact(Icons.audiotrack_rounded,'Detected audio tracks',_nineTracks),
               ],
@@ -9122,7 +9133,7 @@ class _StreamPreviewScreenState extends State<StreamPreviewScreen>
                   Text(info.overview,style:const TextStyle(color:Colors.white,height:1.35)),
                 ],
               ],
-              if ((_ghostPreview || _cinegramPreview || _sevenPreview) && _detectedPreviewTracks.isNotEmpty) ...[
+              if ((_ghostPreview || _cinegramPreview || _sevenPreview) && _hasPreviewValue(_previewLanguage) && _detectedPreviewTracks.isNotEmpty) ...[
                 const SizedBox(height:14),
                 Text('Detected audio tracks',style:Theme.of(context).textTheme.labelMedium),
                 Text(_detectedPreviewTracks),
