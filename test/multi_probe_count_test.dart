@@ -15,9 +15,13 @@ void main() {
     }
   });
 
-  test('Keep paired 7Reels and single audio selection', () {
-    expect(count('7reels.cc', '/tv/1', 8), 2);
-    expect(count('7reels.cc', '/movie/1', 8), 2);
+  test('7Reels races up to four servers and keeps audio selection single', () {
+    for (final path in ['/tv/1', '/movie/1']) {
+      for (var n = 0; n <= 9; n++) {
+        expect(count('7reels.cc', path, n), n > 4 ? 4 : n);
+        expect(count('7reels.cc', path, n, selecting: true), n == 0 ? 0 : 1);
+      }
+    }
     expect(count('m1.multimovies.living', '/movie/sample', 8, selecting: true), 1);
     expect(count('cinegram.tv', '/movie/sample', 8), 1);
   });
