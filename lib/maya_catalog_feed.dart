@@ -123,6 +123,10 @@ extension _MayaFastCatalog on MayaCatalogRepository {
     final received=<int,MayaCatalogPage>{};
     final sources=<Future<MayaCatalogPage> Function()>[
       ()=>_readPrimaryPage(uri),
+      if(twoSiteFeed&&additionalSources&&persist)()=>_sevenArchive(kind,query,page),
+      if(twoSiteFeed&&additionalSources&&kind==MayaCatalogKind.anime&&MayaCatalogRepository.renderDocument!=null)
+        for(final p in discoveryProviders.where((p)=>p.host=='7reels.cc'))
+          ()=>_providerPage(p,kind,query.isEmpty?'anime':query,page),
       if (kind != MayaCatalogKind.anime) ...discoveryProviders.where((p)=>page==1 || !p.rendered)
         .map((provider)=>()=>_providerPage(provider,kind,query,page)),
       if (twoSiteFeed && additionalSources && page==1 && kind==MayaCatalogKind.all &&

@@ -755,6 +755,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     final id = await bridge.invokeMethod<int>('open', {
       'source': page.toString(), 'prepareScript': mayaCinemaPlayerScript(page, server?.index),
       'observerScript': observer.replaceFirst('const minimumDuration = 120;', 'const minimumDuration = $minimum;')
+        .replaceFirst("const mirrorOrigin = '';", "const mirrorOrigin = ${jsonEncode(_multi(page) && server != null && !server.direct ? server.uri.origin : '')};")
         .replaceFirst('const diagnostics = false;', 'const diagnostics = $kDebugMode;')
         .replaceFirst("const requestedLabel = '';",'const requestedLabel = ${jsonEncode(_requestedLabel)};')
         .replaceFirst("const preferredAudio = '';",'const preferredAudio = ${jsonEncode(audioLanguage.isEmpty && (_multi(data.title.uri) || const {'7reels.cc','cinegram.tv'}.contains(page.host)) ? 'hi' : audioLanguage)};') +
@@ -852,7 +853,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
           : source.host=='cinegram.tv' && page.host!='cinegram.tv' && !checking && !allowSlowerServers
           ? 32 : page.host=='cinegram.tv' ? (checking || allowSlowerServers ? 104 : 52) : _multi(data.title.uri) && _requestedLabel.isEmpty
           ? (checking || allowSlowerServers ? 80 : (rank == 3 && server?.name.toLowerCase() == 'gd mirror'
-              ? 88 : const [56, 20, 64, 36][rank]))
+              ? 88 : const [88, 20, 64, 36][rank]))
           : page.host=='7reels.cc' && page.path.startsWith('/tv/') ? (checking ? 84 : 52)
           : (quick && !allowSlowerServers && !checking ? 44 : 72);
       if (attempt.closed || ((lifecycle == null || lifecycle == AppLifecycleState.resumed) && ++activeTicks >= limit)) {

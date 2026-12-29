@@ -211,3 +211,21 @@ test('only the audio player receives a muted start when metadata needs playback'
   assert.equal(starts,1);
   assert.equal(f.messages.length,0);
 });
+test('nested MultiMovies selector only switches stalled named mirrors on the advertised origin',()=>{
+ const actions=[];
+ const context={URL,location:new URL('https://example.org/embed'),setInterval(){},document:{addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]}};
+ context.window=context;
+ const code=source.slice(source.indexOf('  const mirrorOrigin'),source.indexOf('  const tick =')).replace("const mirrorOrigin = '';","const mirrorOrigin = 'https://example.org';");
+ let now=0;
+ context.Date={now:()=>now};
+ const names=['FileSunny','TodayFiles','Vidara','StreamHG','HDPlay4u','VidShared','Download'];
+ const buttons=names.map(textContent=>({textContent,getAttribute:()=>null,closest:()=>null,getClientRects:()=>[1],hasAttribute:()=>false,matches:q=>q.includes('.active')&&textContent==='FileSunny',click:()=>actions.push(textContent)}));
+ let playing=true;
+ context.document.querySelectorAll=q=>q==='video'?(playing?[{readyState:3}]:[]):buttons;
+ vm.runInNewContext(code+';window.check=checkMirror',context);
+ now=3100;context.check();assert.deepEqual(actions,[]);
+ playing=false;context.location=new URL('https://other.example/');context.check();assert.deepEqual(actions,[]);
+ context.location=new URL('https://example.org/');
+ for(let i=0;i<7;i++){now+=3100;context.check()}
+ assert.deepEqual(actions,names.slice(1,6));
+});

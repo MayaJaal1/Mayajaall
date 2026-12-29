@@ -5,6 +5,11 @@ import 'package:mayajaal/maya_catalog_data.dart';
 import 'package:mayajaal/maya_catalog_player_script.dart';
 
 void main() {
+  test("7Reels Anime filter keeps labeled titles only",(){
+    final p=MayaCatalogProviders.parsePage('<a href="/movie/1" data-anime="1"><img alt="A"></a><a href="/tv/2"><img alt="B"></a>',Uri.parse("https://7reels.cc/search?q=anime"),kind:MayaCatalogKind.anime);
+    expect(p.items.single.isAnime,true);
+    expect(p.items.single.uri.path,"/movie/1");
+  });
   test('movie and series pagination preserve their own paths',(){
     final provider=MayaCatalogProviders.forUri(Uri.parse('https://7reels.cc/'))!;
     expect(provider.pageUri(MayaCatalogKind.movies,'',9).toString(),'https://7reels.cc/movies?page=9');

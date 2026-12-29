@@ -118,6 +118,35 @@ const mayaCinemaObserverScript = r'''
     protectedMedia = true;
     if (!sent) emit({type:'protected'});
   }, true);
+  // Only enabled for a MultiMovies session, in the advertised player origin.
+  const mirrorOrigin = '';
+  const mirrorNames=['vidshared','filesunny','todayfiles','vidara','streamhg','hdplay4u'];
+  const tried=new Set();
+  let nextMirrorAt=Date.now()+3000;
+  const checkMirror=()=>{
+    if(!mirrorOrigin || location.origin!==mirrorOrigin || Date.now()<nextMirrorAt ||
+       document.querySelector('.cf-turnstile,.g-recaptcha,.h-captcha') ||
+       Array.from(document.querySelectorAll('video')).some(v=>v.mediaKeys||v.readyState>=2||v.currentTime>0))return;
+    const label=b=>(b.textContent||b.getAttribute('aria-label')||'').toLowerCase().replace(/\s+/g,'').replace(/active$/,'');
+    const usable=b=>!b.disabled && b.getAttribute('aria-disabled')!=='true' && !b.closest('a,form,[data-ad],.ads,.advertisement') && b.getClientRects().length;
+    const buttons=Array.from(document.querySelectorAll('button,[role="option"],[role="menuitem"],[role="button"],[data-server-name],.server-option,.server-item')).filter(usable);
+    const options=buttons.filter(b=>mirrorNames.includes(label(b)));
+    if(!options.length)return;
+    const trigger=options.find(b=>b.hasAttribute('aria-haspopup')||b.hasAttribute('aria-expanded')||b.matches('.server-toggle,.server-dropdown-toggle,[data-bs-toggle="dropdown"]'));
+    if(trigger)tried.add(label(trigger));
+    const list=options.filter(b=>b!==trigger);
+    for(const b of list)if(b.matches('.active,[aria-selected="true"],[aria-checked="true"]')||/active\s*$/i.test(b.textContent))tried.add(label(b));
+    if(list.length<2){
+      if(trigger&&trigger.getAttribute('aria-expanded')!=='true'&&tried.size<mirrorNames.length){
+        nextMirrorAt=Date.now()+500;trigger.click();
+      }
+      return;
+    }
+    const target=list.find(b=>!tried.has(label(b)));
+    if(!target)return;
+    tried.add(label(target));nextMirrorAt=Date.now()+2400;
+    target.click();
+  };
   const tick = () => {
     // Source preparation is intentionally hidden behind the MayaJaal UI. The
     // Android lifecycle, rather than document visibility, owns its lifetime.
@@ -134,6 +163,7 @@ const mayaCinemaObserverScript = r'''
       }
     }
     for (const node of document.querySelectorAll('video,audio')) silence(node);
+    if(mirrorOrigin)try{checkMirror();}catch(_){}
     const choices=readAudio();
     if ((preferredAudio || requestedLabel) && !audioChosen) {
       const names=audioNames[preferredAudio]||[];
