@@ -56,7 +56,7 @@ class MayaCatalogProvider {
       queryParameters: query.isNotEmpty ? {'s': query} : null);
     if (host == '7reels.cc') {
       final path=query.isNotEmpty ? '/search' : kind == MayaCatalogKind.movies ? '/movies' : kind == MayaCatalogKind.series ? '/series' : home;
-      return origin.replace(path:path,queryParameters:query.isNotEmpty ? {'q':query} :
+      return origin.replace(path:path,queryParameters:query.isNotEmpty ? {'q':query,if(page>1)'page':'$page'} :
           page>1 && path!=home ? {'page':'$page'} : null);
     }
     if (host == 'nightflix.st') return origin.replace(
@@ -177,7 +177,8 @@ class MayaCatalogProviders {
       if (!isTitle(target) || !MayaCatalogSource.sameOrigin(target, uri)) continue;
       final itemKind = uri.host == '9xflix.review' && card.querySelector('.category-web-series') != null
         ? MayaCatalogKind.series : MayaCatalogProviders.kind(target);
-      if (kind != MayaCatalogKind.all && kind != itemKind) continue;
+      final anime=uri.host=='7reels.cc'&&(card.attributes['data-anime']=='1'||RegExp(r'\banime\b',caseSensitive:false).hasMatch(card.text));
+      if(kind==MayaCatalogKind.anime ? !anime : kind!=MayaCatalogKind.all&&kind!=itemKind)continue;
       final images = card.querySelectorAll('img');
       if (images.isEmpty) continue;
       final image = images.firstWhere((i) => (i.attributes['alt'] ?? '').contains('poster'), orElse: () => images.first);
@@ -188,11 +189,11 @@ class MayaCatalogProviders {
       final metadata = _clean(card.querySelector('.language,.audio,.poster-audio,[data-language]')?.text);
       final suffix = uri.host == '9xflix.review' && year.isNotEmpty ? name.substring(name.indexOf(year) + year.length) : '';
       found.putIfAbsent(target.toString(), () => MayaCatalogTitle(uri: target, title: name,
-        poster: _imageUri(image.attributes['data-src'] ?? image.attributes['src'], uri), year: year,
+        isAnime:anime,poster: _imageUri(image.attributes['data-src'] ?? image.attributes['src'], uri), year: year,
         rating: _clean((cine ? card.querySelector('.fa-star')?.parent?.text : null) ?? card.querySelector('.rating')?.text), kind: itemKind,
         languages: MayaContentLanguage.detect('$metadata $suffix')));
     }
-    if (found.isEmpty && !source.contains('No results') && !source.contains('Nothing Found') &&
+    if (found.isEmpty && kind!=MayaCatalogKind.anime && !source.contains('No results') && !source.contains('Nothing Found') &&
         !source.contains('No movies found') && !source.contains('No shows found')) {
       throw const MayaCatalogException('This part of the library is temporarily unavailable.');
     }
@@ -612,6 +613,33 @@ extension _MayaCatalogFederation on MayaCatalogRepository {
     }
     return MayaCatalogProviders.parseDetail(source, _redirectedUri(uri));
   }
+  Future<MayaCatalogPage> _sevenArchive(MayaCatalogKind kind,String query,int page) async {
+    final uri=Uri.https('www.mayajaal.online','/api/seven-library',
+      {'kind':kind.name,'page':'$page',if(query.isNotEmpty)'q':query});
+    final res=await _client.get(uri).timeout(const Duration(seconds:5));
+    if(res.statusCode!=200||res.bodyBytes.length>262144)throw const MayaCatalogException('Archive unavailable');
+    final json=jsonDecode(utf8.decode(res.bodyBytes));
+    if(json is! Map||json['items'] is! List||json['page']!=page)throw const MayaCatalogException('Invalid page');
+    final items=<MayaCatalogTitle>[];
+    for(final r in (json['items'] as List).whereType<Map>()){
+      final u=Uri.tryParse(r['source']?.toString()??'');
+      if(u==null||u.scheme!='https'||u.host!='7reels.cc'||u.origin!='https://7reels.cc'||u.userInfo.isNotEmpty||u.hasQuery||u.hasFragment||
+          !MayaCatalogProviders.isTitle(u)||r['ready']!=true||r['title'] is! String)continue;
+      final title=MayaCatalogTitle(uri:u,title:r['title'] as String,kind:MayaCatalogProviders.kind(u),
+        isAnime:r['anime']==true,year:r['year']==0?'':r['year']?.toString()??'',
+        poster:MayaCatalogProviders.publicMediaUri(r['poster']?.toString(),u)?.toString()??'');
+      if(this._matches(title,kind,query,''))items.add(title);
+    }
+    return MayaCatalogPage(items:items,page:page,nextPage:json['nextPage']==page+1?page+1:null);
+  }
+
+  Future<MayaCatalogPage> _withSeven(MayaCatalogPage first,MayaCatalogPage? other)async{
+    if(other==null)return first;
+    final seen=first.items.map((t)=>t.uri).toSet();
+    return MayaCatalogPage(items:[...first.items,...other.items.where((t)=>seen.add(t.uri))],
+      page:first.page,nextPage:first.nextPage??other.nextPage,stale:first.stale);
+  }
+
   Future<MayaCatalogPage> _federated(Uri uri) async {
     final kind = uri.queryParameters['type'] == 'tv' ? MayaCatalogKind.series : uri.queryParameters['type'] == 'movie' ? MayaCatalogKind.movies : MayaCatalogKind.all;
     final query = uri.queryParameters['q'] ?? '';

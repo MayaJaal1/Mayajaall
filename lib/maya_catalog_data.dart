@@ -647,9 +647,21 @@ class MayaCatalogRepository {
     }
     try {
       final isAnime = uri.queryParameters['genre'] == MayaCatalogSource.animeGenres.first;
+      final kind=isAnime?MayaCatalogKind.anime:uri.queryParameters['type']=='tv'?MayaCatalogKind.series:
+          uri.queryParameters['type']=='movie'?MayaCatalogKind.movies:MayaCatalogKind.all;
+      final query=uri.queryParameters['q']??'';
+      final number=int.tryParse(uri.queryParameters['page']??'')??1;
+      Future<MayaCatalogPage?> optional(Future<MayaCatalogPage> input)async{
+        try{return await input;}catch(_){return null;}
+      }
+      final archive=twoSiteFeed&&additionalSources&&persist?optional(this._sevenArchive(kind,query,number)):null;
+      final anime=twoSiteFeed&&additionalSources&&isAnime&&renderDocument!=null?
+          optional(this._providerPage(discoveryProviders.firstWhere((p)=>p.host=='7reels.cc'),kind,query.isEmpty?'anime':query,number)):null;
       var result = additionalSources && !isAnime
           ? await this._federated(uri)
           : await _readPrimaryPage(uri);
+      if(archive!=null)result=await this._withSeven(result,await archive);
+      if(anime!=null)result=await this._withSeven(result,await anime);
       // Index every page, not just the progressive first-page feed. Keep
       // the unfiltered metadata available to subsequent title searches.
       await this._hydrateLocalFeed();
