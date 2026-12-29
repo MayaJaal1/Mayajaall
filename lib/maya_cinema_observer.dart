@@ -23,6 +23,7 @@ const mayaCinemaObserverScript = r'''
     gu:['gujarati','ગુજરાતી'],ur:['urdu','اردو'],id:['indonesian','bahasa indonesia'],th:['thai','ไทย'],
     ko:['korean'],ja:['japanese'],es:['spanish','español'],fr:['french','français'],ar:['arabic'],
     ru:['russian'],pt:['portuguese'],de:['german'],it:['italian'],tr:['turkish'],zh:['chinese','mandarin']};
+  const sevenAudio = false;
   const requestedLabel = '';
   let audioChosen=false,audioChangedAt=0,menuWait=0;
   let menuLabels=[],activeLabel='',oldSource='',priorMaster=null;
@@ -30,20 +31,23 @@ const mayaCinemaObserverScript = r'''
     const controls = document.querySelectorAll(
       '#aL button.pi,#audioOptions button,#audioOptions .panel-item,' +
       'select[aria-label*="audio" i] option,.vjs-audio-button .vjs-menu-item,' +
-      '[role="menu"][aria-label*="audio" i] [role="menuitemradio"]');
+      '[role="menu"][aria-label*="audio" i] [role="menuitemradio"]' +
+      (sevenAudio ? ',.jw-settings-submenu-audioTracks .jw-settings-content-item,' +
+        '[data-plyr="audio"],select[name="audio" i] option,' +
+        '[role="listbox"][aria-label*="audio" i] [role="option"]' : ''));
     const choices = [];
     for (const el of controls) {
       if (el.disabled || el.getAttribute?.('aria-disabled')==='true') continue;
-      const label=(el.querySelector?.('.vjs-menu-item-text')?.textContent || el.textContent || '')
+      const label=(el.querySelector?.('.vjs-menu-item-text')?.textContent || el.textContent?.trim() || (sevenAudio && el.getAttribute?.('aria-label')) || '')
         .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim();
       if (!label || label.length>64 || /^(?:off|auto|choose audio|select language)$/i.test(label)) continue;
       const active=el.selected===true || ['aria-selected','aria-checked','aria-pressed'].some(k=>el.getAttribute?.(k)==='true') ||
-        ['act','active','selected','vjs-selected'].some(k=>el.classList?.contains(k));
+        ['act','active','selected','vjs-selected',...(sevenAudio?['jw-settings-item-active']:[])].some(k=>el.classList?.contains(k));
       if (!choices.some(c=>c.label===label)) choices.push({el,label,active});
-      if (choices.length>=32) break;
+      if (!sevenAudio && choices.length>=32) break;
     }
     if (choices.length) {
-      menuLabels=choices.map(c=>c.label);
+      menuLabels=sevenAudio ? [...new Set([...menuLabels,...choices.map(c=>c.label)])] : choices.map(c=>c.label);
       activeLabel=choices.find(c=>c.active)?.label || '';
     }
     return choices;
