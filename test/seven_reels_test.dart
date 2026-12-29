@@ -47,9 +47,10 @@ void main() {
       '<h1>Sample</h1><button>VidEasy<span>4K</span></button>'
       '<button>VidFast4K</button><button>VidFast</button>'
       '<button disabled>VidBolt</button><button>VidLink</button>'
-      '<button>Download</button>', uri);
+      '<button>VidReal</button><button><img alt="Server status: Down — unreachable">VidNest</button>'
+      '<button>Vidzee</button><button>Download</button>', uri);
     expect(detail.browserPlayback, isTrue);
-    expect(detail.servers.map((s) => s.index), [1,0,5]);
+    expect(detail.servers.map((s) => s.index), [1,0,5,6,8]);
     expect(detail.servers.last.uri.path, '/movie/1515392/watch');
     expect(mayaCinemaPlayerScript(uri,5), contains('VidLink'));
     expect(MayaCatalogRepository.shared.discoveryHosts, contains('7reels.cc'));

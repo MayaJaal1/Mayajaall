@@ -58,7 +58,17 @@ const _playerScript = r'''
     if(location.hostname==='7reels.cc'){
       const wanted=Number.isInteger(__MAYA_SERVER__)?__MAYA_SERVER__:1;
       const names=__SEVEN_NAMES__;
-      const button=Array.from(document.querySelectorAll('button')).find(b=>!b.disabled && b.getAttribute('aria-disabled')!=='true' && [b.textContent,b.getAttribute('aria-label'),b.getAttribute('title')].some(label=>(label||'').trim().toLowerCase().startsWith((names[wanted]||'VidFast').toLowerCase())));
+      const buttons=Array.from(document.querySelectorAll('button'));
+      const labels=b=>[b.textContent,b.getAttribute('aria-label'),b.getAttribute('title')];
+      const known=b=>labels(b).some(v=>names.some(n=>(v||'').trim().replace(/^server status: *online */i,'').toLowerCase().startsWith(n.toLowerCase())));
+      if(!window.__mayaExpanded && buttons.filter(known).length>=3){
+        const more=buttons.find(b=>!b.disabled && /^\+\d+$/.test((b.textContent||'').trim()) &&
+          Array.from(b.parentElement?.querySelectorAll('button')||[]).filter(known).length>=3);
+        if(more){window.__mayaExpanded=true;more.click();return JSON.stringify({ready:false});}
+      }
+      const button=buttons.find(b=>!b.disabled && b.getAttribute('aria-disabled')!=='true' &&
+        !/\b(down|offline|unreachable)\b/i.test([...labels(b),...Array.from(b.querySelectorAll('img[alt]'),e=>e.alt)].join(' ')) &&
+        labels(b).some(label=>(label||'').trim().replace(/^server status: *online */i,'').toLowerCase().startsWith((names[wanted]||'VidFast').toLowerCase())));
       if(button&&window.__mayaSourceServer!==wanted){window.__mayaSourceServer=wanted;button.click();}
     }
     if(location.hostname==='nightflix.st' && location.pathname.startsWith('/watch/tv/')) {

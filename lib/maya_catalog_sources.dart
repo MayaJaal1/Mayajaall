@@ -67,7 +67,7 @@ class MayaCatalogProvider {
 }
 
 class MayaCatalogProviders {
-  static const sevenServers = ['VidEasy','VidFast','AdRock','VidBolt','VidSrc','VidLink'];
+  static const sevenServers = ['VidEasy','VidFast','AdRock','VidBolt','VidSrc','VidLink','VidReal','VidNest','Vidzee'];
   static const all = <MayaCatalogProvider>[
     MayaCatalogProvider('cinegram.tv', '/home'),
     MayaCatalogProvider('cinemalux.motorcycles', '/'),
@@ -358,12 +358,14 @@ class MayaCatalogProviders {
     }
     if (uri.host == '7reels.cc') {
       final labels = doc.querySelectorAll('button:not([disabled]):not([aria-disabled="true"])')
+          .where((b) => !RegExp(r'\b(down|offline|unreachable)\b',caseSensitive:false)
+              .hasMatch([b.text,b.attributes['aria-label'],b.attributes['title'],...b.querySelectorAll('img[alt]').map((e)=>e.attributes['alt'])].join(' ')))
           .expand((b) => [b.text,b.attributes['aria-label'],b.attributes['title']])
           .map((value) => _clean(value).toLowerCase()).toList();
       final options = <MayaCatalogServer>[];
-      for (final i in [1,0,2,3,4,5]) {
+      for (final i in [1,0,2,3,4,5,6,7,8]) {
         final name = sevenServers[i];
-        if (labels.any((label) => label.startsWith(name.toLowerCase()))) {
+        if (labels.any((label) => label.replaceFirst(RegExp(r'^server status: *online *'),'').startsWith(name.toLowerCase()))) {
           options.add(MayaCatalogServer(i, name, playbackPage(uri)));
         }
       }
