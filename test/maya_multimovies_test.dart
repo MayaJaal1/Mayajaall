@@ -177,13 +177,13 @@ void main() {
     expect(requests, [source]);
   });
 
-  test('MultiMovies limits discovery to two concurrent servers and stops on exit', () async {
+  test('MultiMovies limits discovery to four concurrent servers and stops on exit', () async {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final active = <int>{};
     final opened = <int>[];
     final closed = <int>[];
     final channels = <MethodChannel>[];
-    final started = List.generate(4, (_) => Completer<void>());
+    final started = List.generate(6, (_) => Completer<void>());
     final stopped = Completer<void>();
     var maximumActive = 0;
     messenger.setMockMethodCallHandler(MayaCinemaSession.bridge, (call) async {
@@ -204,7 +204,7 @@ void main() {
         final id = (call.arguments as Map)['id'] as int;
         closed.add(id);
         active.remove(id);
-        if (closed.length == 4) stopped.complete();
+        if (closed.length == 6) stopped.complete();
       }
       return null;
     });
@@ -214,7 +214,7 @@ void main() {
       }
       messenger.setMockMethodCallHandler(MayaCinemaSession.bridge, null);
     });
-    final chips = List.generate(4, (index) => '''
+    final chips = List.generate(6, (index) => '''
       <button class="server-chip" data-server-index="$index" data-url="https://server-$index.example/watch">
         <span class="server-name">Mirror $index</span>
       </button>
@@ -228,30 +228,32 @@ void main() {
     addTearDown(session.dispose);
     await started[0].future.timeout(const Duration(seconds: 3));
     await started[1].future.timeout(const Duration(seconds: 3));
-    expect(active, {1, 2});
+    await started[2].future.timeout(const Duration(seconds: 3));
+    await started[3].future.timeout(const Duration(seconds: 3));
+    expect(active, {1, 2, 3, 4});
     await Future<void>.delayed(const Duration(milliseconds:2200));
-    expect(opened,[1, 2]);
+    expect(opened, [1, 2, 3, 4]);
     await messenger.handlePlatformMessage(
       channels[0].name,
       const StandardMethodCodec().encodeMethodCall(const MethodCall('sourceFailed')),
       (_) {},
     );
-    await started[2].future.timeout(const Duration(seconds: 4));
-    expect(opened, [1, 2, 3]);
-    expect(active, {2, 3});
+    await started[4].future.timeout(const Duration(seconds: 4));
+    expect(opened, [1, 2, 3, 4, 5]);
+    expect(active, {2, 3, 4, 5});
     await messenger.handlePlatformMessage(
       channels[1].name,
       const StandardMethodCodec().encodeMethodCall(const MethodCall('sourceFailed')),
       (_) {},
     );
-    await started[3].future.timeout(const Duration(seconds: 3));
-    expect(opened, [1, 2, 3, 4]);
-    expect(active, {3, 4});
+    await started[5].future.timeout(const Duration(seconds: 3));
+    expect(opened, [1, 2, 3, 4, 5, 6]);
+    expect(active, {3, 4, 5, 6});
     session.dispose();
     await stopped.future.timeout(const Duration(seconds: 3));
     expect(active, isEmpty);
-    expect(closed, unorderedEquals([1, 2, 3, 4]));
-    expect(maximumActive, 2);
+    expect(closed, unorderedEquals([1, 2, 3, 4, 5, 6]));
+    expect(maximumActive, 4);
   });
 
   test('a stalled decoder is released before the next server initializes', () async {
