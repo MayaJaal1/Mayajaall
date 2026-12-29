@@ -574,13 +574,23 @@ class MayaCinemaSession with WidgetsBindingObserver {
         (tracks.length==1 && MayaContentLanguage.code(t.language).isEmpty &&
          MayaContentLanguage.code(activeAudio)==code)));
   }
+  // Limit discovery only. Player preparation remains serialized.
+  static int initialProbeCount(Uri source, Uri title, int available, {required bool selectingAudio}) {
+    if (available <= 0) return 0;
+    if (selectingAudio || source.host == 'cinegram.tv') return 1;
+    final limit = _multi(title) ? (_multi(source) ? 4 : 2)
+        : title.host == '7reels.cc' && source.host == title.host ? 2 : 1;
+    return available < limit ? available : limit;
+  }
+
   Future<void> _attemptBrowser(MayaCatalogDetail data, List<MayaCatalogServer?> servers, String titleKey) async {
     final multi = _multi(data.title.uri);
     final seven = data.title.uri.host == '7reels.cc';
     final sevenPairs = seven && source.host == '7reels.cc' &&
         servers.length > 1 && _requestedLabel.isEmpty;
-    final paired = sevenPairs || multi && servers.length > 1 && _requestedLabel.isEmpty &&
-        source.host != 'cinegram.tv';
+    final probeCount = initialProbeCount(source, data.title.uri, servers.length,
+        selectingAudio: _requestedLabel.isNotEmpty);
+    final paired = probeCount > 1;
     final staggered = !sevenPairs && !multi && !(seven && data.title.uri.path.startsWith('/tv/')) && source.host != 'cinegram.tv' && servers.length > 1 &&
         (seven || MayaCatalogSource.sameOrigin(data.title.uri));
     final overlap = paired || staggered;
@@ -589,7 +599,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     Object? failure;
 
     void startNext() {
-      if (_disposed || (paired && _serverAttempts.length >= 2) || !remaining.moveNext()) return;
+      if (_disposed || (paired && _serverAttempts.length >= probeCount) || !remaining.moveNext()) return;
       final attempt = _MayaCinemaServerAttempt(remaining.current);
       _serverAttempts.add(attempt);
       running[attempt] = _observe(attempt, data, quick: overlap).then(
@@ -664,7 +674,7 @@ class MayaCinemaSession with WidgetsBindingObserver {
     if (overlap) status.value = 'Finding a working video server…';
     startNext();
     // Race discovery only. The loop owns a single decoder and its audio.
-    if (paired) startNext();
+    for (var i = 1; i < probeCount; i++) { startNext(); }
     try {
       while (!_disposed && running.isNotEmpty) {
         final ready = await Future.any<_MayaCinemaAttemptResult?>([
